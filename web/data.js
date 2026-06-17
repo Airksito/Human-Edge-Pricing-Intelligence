@@ -1,0 +1,1242 @@
+/* ============================================================
+   KYO — Datos sintéticos + motor de pricing conductual
+   Plain JS. Expone window.KYO = { clients, market, engine, fmt }
+   ============================================================ */
+(function () {
+  // ---- Seeded RNG (deterministic so the demo is stable) ----
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function pick(rng, arr) { return arr[Math.floor(rng() * arr.length)]; }
+  function rnorm(rng, mean, sd) {
+    let u = 0, v = 0;
+    while (u === 0) u = rng();
+    while (v === 0) v = rng();
+    return mean + sd * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  function clamp(x, lo, hi) { return Math.max(lo, Math.min(hi, x)); }
+
+  // ---- Market context ----
+  const market = {
+    pair: "USD/PEN",
+    spot: 3.3565,               // baseline from compra/venta; live API overrides at runtime
+    buy: 3.342,
+    sell: 3.371,
+    change: 0,
+    changePct: 0,
+    regime: "Normal",           // Estable | Normal | Volátil
+    regimeScore: 42,             // 0-100 stress
+    realizedVol: null,           // % anualizado
+    intradayRangeLow: null,
+    intradayRangeHigh: null,
+    bidAsk: 0.029,
+    bidAskSource: "fintech",
+    liquidity: "Media",
+    session: "Tarde · Lima",
+    asOf: "Kambista compra/venta",
+    // Baseline starts with compra/venta; the live /api/market/ticker overrides at runtime.
+    ticker: [
+      { sym: "$ Compra · Kambista", px: "3.342", chg: 0.0, dir: 0 },
+      { sym: "$ Venta · Kambista", px: "3.371", chg: 0.0, dir: 0 },
+      { sym: "EUR/PEN", px: "3.9527", chg: 0.0, dir: 0 },
+      { sym: "GBP/PEN", px: "4.5738", chg: 0.0, dir: 0 },
+      { sym: "DXY", px: "99.45", chg: 0.0, dir: 0 },
+      { sym: "Cobre", px: "6.49 $/lb", chg: 0.53, dir: -1 },
+      { sym: "Oro", px: "4,489 $/oz", chg: 0.22, dir: -1 },
+      { sym: "Brent", px: "95.00 $/bbl", chg: 0.34, dir: -1 },
+    ],
+  };
+
+  // ---- Client archetypes ----
+  // scores 0-100. Drives behavior in the engine.
+  const ARCHS = {
+    sensible:    { label: "Sensible al precio", desc: "Compara cotizaciones, rechaza spreads sobre su rango histórico." },
+    relacional:  { label: "Relacional",         desc: "Valora la ejecución confiable, tolera spreads algo más amplios." },
+    sofisticado: { label: "Sofisticado",        desc: "Usa coberturas, espera justificación técnica del precio." },
+    urgente:     { label: "Urgente",            desc: "Acepta spreads más altos cuando necesita ejecución inmediata." },
+    negociador:  { label: "Negociador",         desc: "Contraoferta de forma sistemática, 2–4 bps bajo la cotización." },
+    oportunista: { label: "Oportunista",        desc: "Opera por timing de mercado, sensible a la volatilidad." },
+  };
+
+  // ---- Base client roster (Peruvian corporates) ----
+  const BASE = [
+    { cu: "CU-10428", name: "Alicorp",                  sector: "Consumo masivo",     segment: "Corporativo",   arch: "sensible",
+      s: { price: 82, rel: 64, soph: 58, urg: 38, neg: 71, risk: 34 }, pair: "USD/PEN", product: "Spot",     trader: "M. Tafur",  pen: 3, vol: 2_400_000 },
+    { cu: "CU-20911", name: "Ferreycorp",               sector: "Bienes de capital",  segment: "Corporativo",   arch: "sofisticado",
+      s: { price: 51, rel: 78, soph: 88, urg: 44, neg: 49, risk: 62 }, pair: "USD/PEN", product: "Forward",  trader: "J. Salas",  pen: 5, vol: 3_100_000 },
+    { cu: "CU-30277", name: "Gloria",                   sector: "Lácteos / Alimentos", segment: "Corporativo",  arch: "relacional",
+      s: { price: 44, rel: 91, soph: 61, urg: 52, neg: 33, risk: 41 }, pair: "USD/PEN", product: "Spot",     trader: "M. Tafur",  pen: 4, vol: 2_800_000 },
+    { cu: "CU-41560", name: "Cementos Pacasmayo",       sector: "Construcción",       segment: "Empresa",       arch: "negociador",
+      s: { price: 69, rel: 55, soph: 47, urg: 41, neg: 86, risk: 45 }, pair: "USD/PEN", product: "Spot",     trader: "C. Rivas",  pen: 2, vol: 980_000 },
+    { cu: "CU-50834", name: "Camposol",                 sector: "Agroexportación",    segment: "Corporativo",   arch: "sofisticado",
+      s: { price: 58, rel: 72, soph: 84, urg: 67, neg: 52, risk: 70 }, pair: "USD/PEN", product: "NDF",      trader: "J. Salas",  pen: 6, vol: 1_900_000 },
+    { cu: "CU-61203", name: "Primax",                   sector: "Energía / Combustibles", segment: "Corporativo", arch: "urgente",
+      s: { price: 47, rel: 68, soph: 55, urg: 89, neg: 40, risk: 58 }, pair: "USD/PEN", product: "Spot",     trader: "C. Rivas",  pen: 3, vol: 4_200_000 },
+    { cu: "CU-70915", name: "Ransa",                    sector: "Logística",          segment: "Empresa",       arch: "relacional",
+      s: { price: 52, rel: 83, soph: 49, urg: 58, neg: 38, risk: 39 }, pair: "USD/PEN", product: "Spot",     trader: "M. Tafur",  pen: 4, vol: 760_000 },
+    { cu: "CU-80442", name: "Aje Group",                sector: "Bebidas",            segment: "Corporativo",   arch: "oportunista",
+      s: { price: 61, rel: 57, soph: 66, urg: 49, neg: 60, risk: 81 }, pair: "USD/PEN", product: "Forward",  trader: "J. Salas",  pen: 4, vol: 2_050_000 },
+    { cu: "CU-90318", name: "San Fernando",             sector: "Avícola / Alimentos", segment: "Empresa",      arch: "sensible",
+      s: { price: 77, rel: 60, soph: 43, urg: 46, neg: 74, risk: 31 }, pair: "USD/PEN", product: "Spot",     trader: "C. Rivas",  pen: 3, vol: 1_150_000 },
+    { cu: "CU-11067", name: "Belcorp",                  sector: "Cosméticos",         segment: "Corporativo",   arch: "negociador",
+      s: { price: 66, rel: 70, soph: 64, urg: 43, neg: 82, risk: 48 }, pair: "USD/PEN", product: "Forward",  trader: "M. Tafur",  pen: 5, vol: 1_680_000 },
+    { cu: "CU-12790", name: "Yura",                     sector: "Cemento",            segment: "Empresa",       arch: "sensible",
+      s: { price: 80, rel: 52, soph: 50, urg: 35, neg: 68, risk: 36 }, pair: "USD/PEN", product: "Spot",     trader: "C. Rivas",  pen: 2, vol: 870_000 },
+    { cu: "CU-13854", name: "Nexa Resources",           sector: "Minería",            segment: "Institucional", arch: "sofisticado",
+      s: { price: 49, rel: 74, soph: 92, urg: 55, neg: 47, risk: 76 }, pair: "USD/PEN", product: "Swap",     trader: "J. Salas",  pen: 7, vol: 5_400_000 },
+  ];
+
+  const PRODUCTS = ["Spot", "Forward", "Swap", "NDF"];
+  const CHANNELS = ["Mesa de dinero", "Plataforma FX", "Teléfono", "Banca relacional"];
+  const TIPO = ["Compra", "Venta"];
+  const TRADERS = ["M. Tafur", "J. Salas", "C. Rivas", "P. León"];
+  // Demo portfolio structure: cada trader tiene una cartera; cada ejecutivo una
+  // sub-cartera. Con Excel real esto viene de "Cartera Actual" / "Ejecutivo".
+  const DEMO_EJECUTIVOS = {
+    "M. Tafur": ["A. Vega", "L. Paz"],
+    "J. Salas": ["R. Soto", "C. Díaz"],
+    "C. Rivas": ["P. Quispe"],
+    "P. León": ["M. Flores"],
+  };
+
+  function deriveStats(c, rng) {
+    // central tendency of accepted spread depends on price sensitivity (sensitive => lower)
+    const med = clamp(rnorm(rng, 18 - c.s.price * 0.11, 1.2), 6, 18);
+    const avgAcc = +(med + rnorm(rng, 0.4, 0.6)).toFixed(1);
+    const threshold = +(med + clamp((100 - c.s.price) * 0.06 + 2.5, 2, 9)).toFixed(1);
+    const avgRej = +(threshold + rnorm(rng, 1.6, 0.8)).toFixed(1);
+    const accRate = clamp(Math.round(78 - c.s.price * 0.22 + c.s.rel * 0.12 - c.s.neg * 0.10), 38, 92);
+    const counterRate = clamp(Math.round(c.s.neg * 0.7 + rnorm(rng, 4, 3)), 4, 78);
+    const totalTx = Math.round(40 + c.vol / 30000 + rng() * 60);
+    const totalQ = Math.round(totalTx / (accRate / 100));
+    return {
+      medianAccepted: +med.toFixed(1),
+      avgAcceptedSpread: avgAcc,
+      avgRejectedSpread: avgRej,
+      spreadThreshold: threshold,
+      acceptanceRate: accRate,
+      rejectionRate: 100 - accRate,
+      counterofferRate: counterRate,
+      totalTransactions: totalTx,
+      totalQuotes: totalQ,
+      totalVolumeUSD: c.vol * (8 + Math.round(rng() * 10)),
+      avgTicketUSD: c.vol,
+      activeDays: Math.round(120 + rng() * 180),
+      relationshipAge: c.pen,
+      mainTrader: c.trader,
+      mainProduct: c.product,
+      mainPair: c.pair,
+    };
+  }
+
+  function genQuotes(c, st, rng, n) {
+    const out = [];
+    const months = ["May", "May", "May", "Abr", "Abr", "Abr", "Mar", "Mar"];
+    for (let i = 0; i < n; i++) {
+      const day = clamp(Math.round(28 - i * 3 - rng() * 2), 1, 28);
+      const isAcc = rng() < st.acceptanceRate / 100;
+      const base = isAcc ? st.avgAcceptedSpread : st.avgRejectedSpread;
+      const quoted = +clamp(base + rnorm(rng, 0, 1.3), 4, 26).toFixed(1);
+      const counter = rng() < st.counterofferRate / 100;
+      const finalSp = isAcc ? +(counter ? quoted - clamp(rnorm(rng, 2.2, 0.8), 0.5, 5) : quoted).toFixed(1) : null;
+      out.push({
+        id: "Q" + (90000 + Math.floor(rng() * 9000)),
+        date: day + " " + months[i % months.length],
+        product: rng() < 0.7 ? c.product : pick(rng, PRODUCTS),
+        pair: c.pair,
+        tipo: pick(rng, TIPO),
+        volumeUSD: Math.round(clamp(rnorm(rng, c.vol, c.vol * 0.45), 150000, c.vol * 2.4) / 10000) * 10000,
+        spreadQuoted: quoted,
+        accepted: isAcc,
+        counteroffer: counter,
+        counterSpread: counter ? +clamp(quoted - rnorm(rng, 2.4, 0.7), 4, quoted).toFixed(1) : null,
+        finalSpread: finalSp,
+        trader: rng() < 0.7 ? c.trader : pick(rng, TRADERS),
+        channel: pick(rng, CHANNELS),
+        volatility: pick(rng, ["Estable", "Normal", "Volátil"]),
+        reason: isAcc ? null : pick(rng, ["Mejor precio competidor", "Fuera de rango histórico", "Sin urgencia", "Esperando mejor nivel", "Cotización tardía"]),
+      });
+    }
+    return out;
+  }
+
+  function spreadHistogram(c, st, rng) {
+    // distribution of accepted spreads, 6 buckets from 4..22
+    const buckets = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 140; i++) {
+      const s = clamp(rnorm(rng, st.avgAcceptedSpread, 2.4), 4, 22);
+      buckets[Math.min(8, Math.floor((s - 4) / 2))]++;
+    }
+    return buckets;
+  }
+
+  const REJECTION_REASONS = ["Mejor precio competidor","Fuera de rango histórico","Sin urgencia","Esperando mejor nivel","Cotización tardía","Monto insuficiente","Otro"];
+  const NOTE_TAGS = ["Relación","Precio","Competencia","Urgencia","Producto","Negociación","Riesgo","Oportunidad"];
+
+  function genRejectedNotes(c, st, rng) {
+    const n = 2 + Math.floor(rng() * 4);
+    const out = [], dates = ["28 May","22 May","15 May","08 May","30 Abr","22 Abr"];
+    const notePool = ["Cliente comparó con otro banco y obtuvo mejor nivel.","No tenía urgencia, dijo que esperaría.","Cotización llegó tarde, ya había cerrado con competencia.","Pidió forward pero no hubo disponibilidad inmediata.","Spread le parecía alto vs. semana pasada.","Tesorero nuevo más exigente con pricing."];
+    for (let i = 0; i < n; i++) {
+      const quoted = +clamp(st.spreadThreshold + rnorm(rng, 2, 1.5), 4, 40).toFixed(1);
+      out.push({ id: "RN" + Math.floor(rng() * 90000 + 10000), date: dates[i % dates.length], product: rng() < 0.6 ? c.product : pick(rng, PRODUCTS), pair: c.pair, spreadQuoted: quoted, reason: pick(rng, REJECTION_REASONS), competitorSpread: rng() < 0.4 ? +clamp(quoted - rnorm(rng, 2.5, 0.8), 3, quoted).toFixed(1) : null, counterSpread: rng() < 0.3 ? +clamp(quoted - rnorm(rng, 3, 1), 3, quoted).toFixed(1) : null, volumeUSD: Math.round(clamp(rnorm(rng, c.vol, c.vol * 0.3), 100000, c.vol * 2) / 10000) * 10000, notes: rng() < 0.5 ? pick(rng, notePool) : "", trader: rng() < 0.7 ? c.trader : pick(rng, TRADERS), tags: [pick(rng, NOTE_TAGS.slice(0, 5))] });
+    }
+    return out;
+  }
+
+  function genNotes(c, rng) {
+    const pool = [
+      { text: "Cliente evaluando cambiar de banco para FX. Priorizar relación.", tags: ["Relación","Riesgo"] },
+      { text: "Prefiere operar antes de las 11am. Después más difícil cerrar.", tags: ["Urgencia"] },
+      { text: "Tesorero nuevo más exigente con spreads.", tags: ["Precio","Negociación"] },
+      { text: "Buena relación con J. Salas. Priorizar que él cotice.", tags: ["Relación"] },
+      { text: "Exposición recurrente fin de mes por importaciones.", tags: ["Producto","Urgencia"] },
+      { text: "Acepta forwards cuando se explica beneficio de cobertura.", tags: ["Producto"] },
+      { text: "Comparó cotización con BCP. Perdimos por 1.5 bps.", tags: ["Competencia","Precio"] },
+      { text: "Operó con nosotros por rapidez de ejecución.", tags: ["Relación","Urgencia"] },
+    ];
+    const n = 1 + Math.floor(rng() * 3), dates = ["01 Jun","28 May","20 May","12 May"];
+    return Array.from({ length: n }, (_, i) => {
+      const note = pool[Math.floor(rng() * pool.length)];
+      return { id: "N" + Math.floor(rng() * 90000 + 10000), date: dates[i % dates.length], author: rng() < 0.6 ? c.trader : pick(rng, TRADERS), text: note.text, tags: note.tags, type: pick(rng, ["General","Rechazo","Negociación","Relación"]) };
+    });
+  }
+
+  /* Synthetic 12-month activity for the redesigned Clientes table (demo mode).
+     The uploaded book gets the real thing from the backend (client_stats). */
+  function genActivity(c, st, rng, today) {
+    const labels = ["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
+    const monthly = [];
+    const freq = 0.45 + (c.s.urg + c.s.rel) / 400; // probability of operating each month
+    let lastActiveIdx = -1;
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
+      const active = rng() < freq;
+      const ops = active ? 1 + Math.floor(rng() * 6) : 0;
+      if (active) lastActiveIdx = 11 - i;
+      monthly.push({
+        month: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"),
+        label: labels[d.getMonth()],
+        active, ops,
+        volumeUsd: active ? Math.round(c.vol * (0.5 + rng())) : 0,
+      });
+    }
+    const monthsSince = lastActiveIdx < 0 ? 12 : 11 - lastActiveIdx;
+    const fxRef = 3.65;
+    const view = (bps) => ({ bps: +bps.toFixed(1), pen: +(fxRef * bps / 10000).toFixed(4), usdPerMillion: Math.round(bps * 100) });
+    const sMin = Math.max(2, st.medianAccepted - 4 - rng() * 3);
+    const sMax = st.spreadThreshold + 2 + rng() * 4;
+    const volumeUsd = st.totalVolumeUSD;
+    const risk = monthsSince >= 2 && monthly.slice(0, 8).filter(m => m.active).length >= 4;
+    return {
+      monthly,
+      activeMonths12m: monthly.filter(m => m.active).length,
+      operatedMonths: monthly.filter(m => m.active).map(m => m.month),
+      totalOps: st.totalTransactions,
+      monthsSinceLast: monthsSince,
+      lastOp: null,
+      risk,
+      riskReason: risk ? "Operaba con frecuencia y lleva " + monthsSince + " meses sin operar." : "",
+      spreadMin: view(sMin),
+      spreadAvg: view(st.avgAcceptedSpread),
+      spreadMax: view(sMax),
+      volumeUsd,
+      volumePen: Math.round(volumeUsd * fxRef),
+      marginUsd: Math.round(volumeUsd * st.avgAcceptedSpread / 10000),
+      marginPen: Math.round(volumeUsd * st.avgAcceptedSpread / 10000 * fxRef),
+      fx: fxRef,
+      compraOps: Math.round(st.totalTransactions * 0.6),
+      ventaOps: Math.round(st.totalTransactions * 0.4),
+    };
+  }
+
+  const clients = BASE.map((c, idx) => {
+    const rng = mulberry32(1000 + idx * 97);
+    const st = deriveStats(c, rng);
+    const quotes = genQuotes(c, st, rng, 7);
+    const hist = spreadHistogram(c, st, rng);
+    // product mix
+    const mix = {};
+    PRODUCTS.forEach((p) => (mix[p] = 0));
+    mix[c.product] += 40 + Math.round(rng() * 25);
+    let rem = 100 - mix[c.product];
+    PRODUCTS.filter((p) => p !== c.product).forEach((p, i, a) => {
+      const v = i === a.length - 1 ? rem : Math.round(rng() * rem * 0.6);
+      mix[p] += v; rem -= v;
+    });
+    const ejecutivos = DEMO_EJECUTIVOS[c.trader] || [];
+    return {
+      ...c,
+      archInfo: ARCHS[c.arch],
+      stats: st,
+      quotes,
+      histogram: hist,
+      productMix: mix,
+      scores: c.s,
+      cartera: c.trader,
+      ejecutivo: ejecutivos.length ? ejecutivos[idx % ejecutivos.length] : "",
+      activity: genActivity(c, st, rng, new Date()),
+      rejectedQuoteNotes: genRejectedNotes(c, st, rng),
+      notes: genNotes(c, rng),
+    };
+  });
+
+  // Demo carteras catalog (mirrors the backend "carteras" payload contract).
+  const DEMO_CARTERAS = TRADERS.map(t => ({ cartera: t, ejecutivos: DEMO_EJECUTIVOS[t] || [] }));
+
+  // ============================================================
+  //  PRICING ENGINE  (deterministic behavioral model)
+  // ============================================================
+  // logistic acceptance model around the client's median accepted spread,
+  // modulated by price sensitivity, urgency, volatility, relationship.
+  function acceptanceProbability(client, q) {
+    const s = client.scores, st = client.stats;
+    const gap = q.spread - st.medianAccepted;          // bps over comfort
+    const sens = 0.18 + (s.price / 100) * 0.42;          // slope per bp
+    const urgencyBoost = (q.urgency / 100) * 1.7;        // urgency tolerates spread
+    const volTol = (q.volatility / 100) * (s.risk / 100) * 1.5; // opportunists tolerate vol
+    const relBoost = (s.rel / 100) * 0.8;
+    const prodAdj = client.productMix[q.product] > 10 ? 0.25 : -0.45; // familiar product
+    const z = 1.15 - sens * gap + urgencyBoost + volTol + relBoost + prodAdj;
+    const p = 1 / (1 + Math.exp(-z));
+    return clamp(p, 0.01, 0.985);
+  }
+
+  function decisionFromProb(p, client) {
+    const negBias = client.scores.neg / 100; // negotiators land in "Negocia" more
+    const hi = 0.66 - negBias * 0.05;
+    const lo = 0.40 + negBias * 0.06;
+    if (p >= hi) return "Acepta";
+    if (p >= lo) return "Negocia";
+    return "Rechaza";
+  }
+
+  function solveSpreadForProb(client, q, target) {
+    // binary search spread that yields probability ~= target
+    let lo = 1, hi = 500;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      const p = acceptanceProbability(client, { ...q, spread: mid });
+      if (p > target) lo = mid; else hi = mid;
+    }
+    return +((lo + hi) / 2).toFixed(1);
+  }
+
+  function counteroffer(client, q) {
+    const s = client.scores, st = client.stats;
+    const willCounter = clamp((s.neg / 100) * 0.9 + Math.max(0, (q.spread - st.medianAccepted)) * 0.05, 0.04, 0.95);
+    const concession = clamp((s.neg / 100) * 2.6 + Math.max(0, q.spread - st.medianAccepted) * 0.25, 0.4, 5.5);
+    const counter = +clamp(q.spread - concession, st.medianAccepted * 0.85, q.spread).toFixed(1);
+    return { prob: willCounter, counter, concession: +concession.toFixed(1) };
+  }
+
+  function relationshipRisk(client, q) {
+    const st = client.stats, s = client.scores;
+    const over = Math.max(0, q.spread - st.spreadThreshold);
+    const raw = over * (0.07 + (s.rel / 100) * 0.06) + (s.price / 100) * over * 0.04;
+    const score = clamp(Math.round(raw * 100), 2, 96);
+    let level = "Bajo";
+    if (score >= 60) level = "Alto"; else if (score >= 32) level = "Medio";
+    return { score, level };
+  }
+
+  function simulate(client, q) {
+    // q: { spread, volumeUSD, product, pair, tipo, urgency(0-100), volatility(0-100), channel, trader, tenor }
+    const p = acceptanceProbability(client, q);
+    const decision = decisionFromProb(p, client);
+    const recommended = solveSpreadForProb(client, q, 0.66);
+    const conservative = solveSpreadForProb(client, q, 0.85);
+    const aggressive = solveSpreadForProb(client, q, 0.50);
+    const co = counteroffer(client, q);
+    const rr = relationshipRisk(client, q);
+    const expRevenue = q.volumeUSD * (q.spread / 10000) * p;
+    const maxRevenue = q.volumeUSD * (q.spread / 10000);
+    const recRevenue = q.volumeUSD * (recommended / 10000) * acceptanceProbability(client, { ...q, spread: recommended });
+
+    // drivers (signed contributions, for explainability bars)
+    const s = client.scores, st = client.stats;
+    const gap = q.spread - st.medianAccepted;
+    const drivers = [
+      { label: "Spread vs. rango del cliente", val: -((0.18 + (s.price / 100) * 0.42) * gap) },
+      { label: "Urgencia de ejecución", val: (q.urgency / 100) * 1.7 },
+      { label: "Sensibilidad al precio", val: -(s.price / 100) * Math.max(0, gap) * 0.3 },
+      { label: "Profundidad de relación", val: (s.rel / 100) * 0.8 },
+      { label: "Régimen de volatilidad", val: (q.volatility / 100) * (s.risk / 100) * 1.5 },
+      { label: "Familiaridad con producto", val: client.productMix[q.product] > 10 ? 0.25 : -0.45 },
+    ].sort((a, b) => Math.abs(b.val) - Math.abs(a.val));
+
+    return {
+      probability: p, decision, recommended, conservative, aggressive,
+      counteroffer: co, relationshipRisk: rr,
+      expRevenue, maxRevenue, recRevenue, drivers,
+      benchmark: st.medianAccepted, threshold: st.spreadThreshold,
+      confidence: clamp(0.55 + client.stats.totalTransactions / 600 + (Math.abs(p - 0.5)) * 0.4, 0.5, 0.95),
+    };
+  }
+
+  // ---- formatters ----
+  const fmt = {
+    usd(n) {
+      if (n >= 1e6) return "$" + (n / 1e6).toFixed(n >= 1e7 ? 1 : 2) + "M";
+      if (n >= 1e3) return "$" + Math.round(n / 1e3) + "K";
+      return "$" + Math.round(n);
+    },
+    usdFull(n) { return "$" + Math.round(n).toLocaleString("en-US"); },
+    pct(x, d = 0) { return (x * 100).toFixed(d) + "%"; },
+    bps(x) { return (Math.round(x * 10) / 10) + " bps"; },
+    pen(n) { return "S/ " + Number(n).toLocaleString("es-PE", { minimumFractionDigits: 4, maximumFractionDigits: 4 }); },
+    sol(n) {
+      const v = Number(n);
+      if (!Number.isFinite(v)) return "—";
+      if (Math.abs(v) >= 1e6) return "S/ " + (v / 1e6).toFixed(v >= 1e7 ? 1 : 2) + "M";
+      if (Math.abs(v) >= 1e3) return "S/ " + Math.round(v / 1e3) + "K";
+      return "S/ " + Math.round(v);
+    },
+    tc(n) { const v = Number(n); return Number.isFinite(v) && v > 0 ? v.toFixed(4) : "—"; },
+  };
+
+  /* ---- FX conversions: spread (bps) ↔ tipo de cambio cotizado ----
+     House convention (same as the Kambista chip in the topbar):
+       Compra → la mesa compra USD → TC bajo el spot  (spot − spread)
+       Venta  → la mesa vende USD  → TC sobre el spot (spot + spread)
+     Used wherever KYO shows a quote: the trader always sees BOTH the spread
+     in bps and the TC it implies (≈ marks values derived with current spot). */
+  const fx = {
+    spot() {
+      const live = window.KYO && window.KYO.liveSpot;
+      return Number(live) > 0 ? Number(live) : market.spot;
+    },
+    impliedTc(spreadBps, tipo, spot) {
+      const s = Number(spot) > 0 ? Number(spot) : fx.spot();
+      const bps = Number(spreadBps);
+      if (!Number.isFinite(bps)) return null;
+      const sign = String(tipo || "").toLowerCase().startsWith("v") ? 1 : -1;
+      return s * (1 + sign * bps / 10000);
+    },
+    impliedSpreadBps(tc, tipo, spot) {
+      const s = Number(spot) > 0 ? Number(spot) : fx.spot();
+      const v = Number(tc);
+      if (!Number.isFinite(v) || v <= 0 || !s) return null;
+      const sign = String(tipo || "").toLowerCase().startsWith("v") ? 1 : -1;
+      return Math.round(sign * ((v / s) - 1) * 10000 * 10) / 10;
+    },
+    /* Completes a quote payload before saving: if the trader only typed one of
+       (spread, tc), derive the other from the current spot so the database
+       always carries both views of the same price. */
+    completeQuote(payload) {
+      const tipo = payload.tipo || "Compra";
+      const spread = Number(payload.spread);
+      const tc = Number(payload.tc);
+      const hasSpread = Number.isFinite(spread) && spread !== 0;
+      const hasTc = Number.isFinite(tc) && tc > 0;
+      if (!hasTc && hasSpread) {
+        const implied = fx.impliedTc(spread, tipo);
+        if (implied) payload.tc = +implied.toFixed(4);
+      }
+      if (hasTc && !hasSpread) {
+        const implied = fx.impliedSpreadBps(tc, tipo);
+        if (implied != null) payload.spread = implied;
+      }
+      return payload;
+    },
+  };
+
+  const DEFAULT_USER = {
+    name: "", team: "Banca Empresa", position: "Trader", role: "Trader", desk: "Banca Empresa",
+    traderName: "", portfolioName: "", ejecutivoName: "", showOnlyOwn: true,
+    stats: { totalQuotes: 847, acceptanceRate: 72, totalRevenue: 2340000, avgSpread: 11.8, clientsAssigned: 8 },
+    assignedClients: ["CU-10428","CU-30277","CU-70915","CU-11067"],
+    pinnedClients: [],
+    recentActivity: [
+      { type: "quote", desc: "Cotización Alicorp USD/PEN $2M", time: "Hace 15 min", result: "Aceptada" },
+      { type: "sim", desc: "Simulación Ferreycorp Forward 90D", time: "Hace 1h" },
+      { type: "chat", desc: "Escenario IA — Gloria spot", time: "Hace 2h" },
+      { type: "quote", desc: "Cotización Belcorp Forward $1.5M", time: "Hace 3h", result: "Negociada" },
+      { type: "data", desc: "Carga Excel — Transacciones Mayo", time: "Ayer" },
+      { type: "quote", desc: "Cotización Ransa USD/PEN $800K", time: "Ayer", result: "Aceptada" },
+    ],
+    preferences: { language: "es", notifications: true, theme: "light" },
+  };
+
+  function loadUserProfile() {
+    try {
+      const raw = localStorage.getItem("kyo_user_profile");
+      if (!raw) return { ...DEFAULT_USER };
+      return { ...DEFAULT_USER, ...JSON.parse(raw) };
+    } catch (_) {
+      return { ...DEFAULT_USER };
+    }
+  }
+
+  function saveUserProfile(next) {
+    const position = next?.position || next?.role || DEFAULT_USER.position;
+    const team = next?.team || next?.desk || DEFAULT_USER.team;
+    const fallbackTrader = TRADERS[0] || "";
+    const portfolio = next?.portfolioName != null ? next.portfolioName : next?.traderName;
+    const allBooks = portfolio === "__all__";
+    const merged = {
+      ...DEFAULT_USER,
+      ...next,
+      role: position,
+      position,
+      desk: team,
+      team,
+      portfolioName: allBooks ? "__all__" : (portfolio || fallbackTrader),
+      traderName: allBooks ? "" : (portfolio || fallbackTrader),
+      ejecutivoName: next?.ejecutivoName || "",
+      showOnlyOwn: allBooks ? false : next?.showOnlyOwn !== false,
+    };
+    localStorage.setItem("kyo_user_profile", JSON.stringify({
+      name: merged.name,
+      team: merged.team,
+      position: merged.position,
+      role: merged.role,
+      desk: merged.desk,
+      portfolioName: merged.portfolioName,
+      traderName: merged.traderName,
+      ejecutivoName: merged.ejecutivoName,
+      showOnlyOwn: merged.showOnlyOwn,
+      assignedClients: merged.assignedClients,
+      pinnedClients: merged.pinnedClients,
+      preferences: merged.preferences,
+    }));
+    window.KYO.user = { ...window.KYO.user, ...merged };
+    return window.KYO.user;
+  }
+
+  function hasUserProfile() {
+    try {
+      const raw = localStorage.getItem("kyo_user_profile");
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      return !!(parsed.name && parsed.team && parsed.position && parsed.portfolioName);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function logoutUser() {
+    localStorage.removeItem("kyo_user_profile");
+    localStorage.removeItem("kyo_data_mode");
+    localStorage.removeItem("kyo_data_filename");
+    fetch("/api/data/reset", { method: "POST" }).catch(() => {});
+    if (window.KYO?.dataStore) window.KYO.dataStore.resetDemo();
+    window.KYO.user = { ...DEFAULT_USER };
+    window.dispatchEvent(new CustomEvent("kyo:logout"));
+    window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: window.KYO.user }));
+    return window.KYO.user;
+  }
+
+  function initials(name) {
+    const parts = String(name || "KYO").trim().split(/\s+/).filter(Boolean);
+    return (parts[0]?.[0] || "K") + (parts.length > 1 ? parts[parts.length - 1][0] : "");
+  }
+
+  const user = loadUserProfile();
+
+  /* ---- Portfolio model (2026-06 redesign) ----
+     La cartera del trader define el universo de la sesión; el ejecutivo es un
+     sub-filtro dentro de la cartera. Ambos se propagan a TODA la app vía
+     getVisibleClients()/getVisibleOperations() (Home, MarketPulse, Leads,
+     Clientes, Cotizador leen siempre de aquí). */
+
+  function getCarteraCatalog() {
+    const fromBackend = window.KYO?.CARTERAS;
+    if (Array.isArray(fromBackend) && fromBackend.length) return fromBackend;
+    // Derive from current clients (uploaded books without "Cartera Actual"
+    // fall back to trader-as-cartera, same rule as the backend).
+    const map = new Map();
+    allCurrentClients().forEach(c => {
+      const cart = clientCartera(c);
+      if (!cart) return;
+      if (!map.has(cart)) map.set(cart, new Set());
+      if (c.ejecutivo) map.get(cart).add(c.ejecutivo);
+    });
+    if (!map.size) return DEMO_CARTERAS;
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([cartera, ejes]) => ({ cartera, ejecutivos: [...ejes].sort() }));
+  }
+
+  function getPortfolioOptions() {
+    return getCarteraCatalog().map(c => c.cartera);
+  }
+
+  function getEjecutivoOptions(cartera) {
+    const cart = cartera || currentPortfolioName();
+    if (!cart || cart === "__all__") {
+      const all = new Set();
+      getCarteraCatalog().forEach(c => (c.ejecutivos || []).forEach(e => all.add(e)));
+      return [...all].sort();
+    }
+    const found = getCarteraCatalog().find(c => c.cartera === cart);
+    return found ? (found.ejecutivos || []) : [];
+  }
+
+  function currentPortfolioName() {
+    const u = window.KYO?.user || user;
+    return String(u.portfolioName || u.traderName || "").trim();
+  }
+
+  function currentEjecutivoName() {
+    const u = window.KYO?.user || user;
+    return String(u.ejecutivoName || "").trim();
+  }
+
+  function currentTraderName() {
+    const u = window.KYO?.user || user;
+    const portfolio = String(u.portfolioName || u.traderName || "").trim();
+    return portfolio === "__all__" ? "" : portfolio;
+  }
+
+  function showOnlyOwnBook() {
+    const u = window.KYO?.user || user;
+    return u.showOnlyOwn !== false && currentPortfolioName() !== "__all__";
+  }
+
+  function allCurrentClients() {
+    return (window.KYO && Array.isArray(window.KYO.clients)) ? window.KYO.clients : clients;
+  }
+
+  function clientTrader(c) {
+    return String(c?.trader || c?.stats?.mainTrader || "").trim();
+  }
+
+  function clientCartera(c) {
+    return String(c?.cartera || c?.trader || c?.stats?.mainTrader || "").trim();
+  }
+
+  function setActivePortfolio(portfolioName) {
+    const portfolio = portfolioName || "__all__";
+    const saved = saveUserProfile({
+      ...window.KYO.user,
+      portfolioName: portfolio,
+      traderName: portfolio === "__all__" ? "" : portfolio,
+      ejecutivoName: "", // changing cartera resets the ejecutivo sub-filter
+      showOnlyOwn: portfolio !== "__all__",
+    });
+    window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
+    return saved;
+  }
+
+  function setActiveEjecutivo(name) {
+    const saved = saveUserProfile({ ...window.KYO.user, ejecutivoName: name || "" });
+    window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
+    return saved;
+  }
+
+  function getVisibleClients() {
+    const cartera = currentTraderName(); // "" cuando es __all__
+    const ejecutivo = currentEjecutivoName();
+    let visible = allCurrentClients();
+    if (showOnlyOwnBook() && cartera) {
+      visible = visible.filter(c => clientCartera(c).toLowerCase() === cartera.toLowerCase());
+    }
+    if (ejecutivo) {
+      visible = visible.filter(c => String(c.ejecutivo || "").toLowerCase() === ejecutivo.toLowerCase());
+    }
+    const pins = new Set((window.KYO?.user?.pinnedClients || user.pinnedClients || []));
+    return [...visible].sort((a, b) => {
+      const ap = pins.has(a.cu) ? 1 : 0;
+      const bp = pins.has(b.cu) ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      return (b.stats?.totalVolumeUSD || 0) - (a.stats?.totalVolumeUSD || 0);
+    });
+  }
+
+  function visibleClientSet() {
+    return new Set(getVisibleClients().map(c => c.cu));
+  }
+
+  function getVisibleOperations() {
+    const allowed = visibleClientSet();
+    return (window.KYO.operations || operations).filter(o => allowed.has(o.cu));
+  }
+
+  function getVisibleQuotes() {
+    const allowed = visibleClientSet();
+    return (window.KYO.allQuotes || allQuotes).filter(q => allowed.has(q.cu));
+  }
+
+  function togglePinnedClient(cu) {
+    const current = new Set(window.KYO.user.pinnedClients || []);
+    if (current.has(cu)) current.delete(cu); else current.add(cu);
+    const saved = saveUserProfile({ ...window.KYO.user, pinnedClients: [...current] });
+    // No kyo:user-updated dispatch here on purpose: pinning is reflected by local
+    // component re-render (roster/profile), and remounting <main> would reset the
+    // open profile tab and reopen the floating panel.
+    return saved.pinnedClients;
+  }
+
+  function isClientPinned(cu) {
+    return (window.KYO?.user?.pinnedClients || []).includes(cu);
+  }
+
+  const savedChats = [
+    { id: "ch1", title: "Simulación Alicorp — spread agresivo", date: "03 Jun", clientCU: "CU-10428", msgCount: 4 },
+    { id: "ch2", title: "Ferreycorp Forward vs NDF", date: "02 Jun", clientCU: "CU-20911", msgCount: 6 },
+    { id: "ch3", title: "Gloria — preservar relación", date: "01 Jun", clientCU: "CU-30277", msgCount: 3 },
+    { id: "ch4", title: "Script para Camposol volátil", date: "28 May", clientCU: "CU-50834", msgCount: 5 },
+    { id: "ch5", title: "Maximizar revenue Primax", date: "27 May", clientCU: "CU-61203", msgCount: 4 },
+  ];
+
+  // ---- Operations data (synthetic Excel-like records) ----
+  const opRng = mulberry32(7777);
+  const operations = [];
+  const OP_MONTHS = [
+    { label: "May 2026", days: 22 }, { label: "Abr 2026", days: 20 },
+    { label: "Mar 2026", days: 21 }, { label: "Feb 2026", days: 18 },
+  ];
+  OP_MONTHS.forEach(mo => {
+    for (let d = 0; d < mo.days; d++) {
+      const nOps = 2 + Math.floor(opRng() * 4);
+      for (let j = 0; j < nOps; j++) {
+        const c = pick(opRng, clients);
+        const tipo = pick(opRng, TIPO);
+        const product = opRng() < 0.6 ? c.stats.mainProduct : pick(opRng, PRODUCTS);
+        const vol = Math.round(clamp(rnorm(opRng, c.vol, c.vol * 0.4), 100000, c.vol * 2.5) / 10000) * 10000;
+        const sp = +clamp(rnorm(opRng, c.stats.avgAcceptedSpread, 2.2), 3, 24).toFixed(1);
+        const day = clamp(d + 1, 1, 28);
+        operations.push({
+          id: "OP" + (10000 + operations.length),
+          fecha: String(day).padStart(2, "0") + " " + mo.label,
+          fechaSort: mo.label.split(" ")[1] + "-" + String(OP_MONTHS.indexOf(mo) + 1).padStart(2,"0") + "-" + String(day).padStart(2,"0"),
+          cu: c.cu, nombre: c.name, producto: product, moneda: c.pair,
+          tipo, volumenUSD: vol, spread: sp,
+          canal: pick(opRng, CHANNELS), ticket: "T" + (100000 + Math.floor(opRng() * 900000)),
+          trader: opRng() < 0.65 ? c.stats.mainTrader : pick(opRng, TRADERS),
+        });
+      }
+    }
+  });
+
+  // ---- All quotes (aggregated from all clients) ----
+  const allQuotes = [];
+  clients.forEach(c => {
+    (c.quotes || []).forEach(q => {
+      allQuotes.push({ ...q, cu: c.cu, clientName: c.name, status: q.accepted ? "Aceptada" : "Rechazada" });
+    });
+    (c.rejectedQuoteNotes || []).forEach(rn => {
+      allQuotes.push({
+        id: rn.id, date: rn.date, product: rn.product, pair: rn.pair || c.pair,
+        tipo: "Compra", volumeUSD: rn.volumeUSD, spreadQuoted: rn.spreadQuoted,
+        accepted: false, counteroffer: !!rn.counterSpread, counterSpread: rn.counterSpread,
+        finalSpread: null, trader: rn.trader, channel: "Mesa de dinero",
+        reason: rn.reason, notes: rn.notes,
+        cu: c.cu, clientName: c.name, status: "Rechazada",
+      });
+    });
+  });
+
+  // ---- Data source mode ----
+  const dataStore = {
+    mode: localStorage.getItem("kyo_data_mode") || "demo",
+    uploadedClients: null,
+    filename: localStorage.getItem("kyo_data_filename") || null,
+    setMode(m) {
+      this.mode = m;
+      localStorage.setItem("kyo_data_mode", m);
+    },
+    getClients() {
+      return this.mode === "uploaded" && this.uploadedClients ? this.uploadedClients : clients;
+    },
+    applyBackendState(state) {
+      if (!state || !Array.isArray(state.clients) || !state.clients.length) return;
+      const nextMode = state.mode === "uploaded" ? "uploaded" : "demo";
+      this.mode = nextMode;
+      this.uploadedClients = state.clients;
+      this.filename = state.filename || null;
+      localStorage.setItem("kyo_data_mode", nextMode);
+      if (nextMode === "uploaded" && this.filename) localStorage.setItem("kyo_data_filename", this.filename);
+      if (nextMode === "demo") localStorage.removeItem("kyo_data_filename");
+
+      window.KYO.clients = state.clients;
+      // Operations are loaded lazily (see loadOperations): the backend ships an
+      // empty array + operationsCount in the state, and the full list is fetched
+      // from /api/operations only when the Operations view opens. If a backend
+      // ever inlines them again, honor that.
+      window.KYO.operations = Array.isArray(state.operations) ? state.operations : [];
+      window.KYO.operationsCount = Number.isFinite(state.operationsCount)
+        ? state.operationsCount : window.KYO.operations.length;
+      this._opsLoaded = window.KYO.operations.length > 0;
+      this._opsLoading = null;
+      window.KYO.allQuotes = Array.isArray(state.allQuotes) ? state.allQuotes : [];
+
+      // Rehydrate per-client fields the backend now omits to keep the payload
+      // small: c.quotes (rebuilt from allQuotes by cu — same rows, deduped on
+      // the wire) and c.archInfo (static ARCHS data derived from c.arch). Views
+      // (client profile, AI notes) keep using c.quotes / c.archInfo unchanged.
+      const quotesByCu = {};
+      for (const q of window.KYO.allQuotes) {
+        (quotesByCu[q.cu] = quotesByCu[q.cu] || []).push(q);
+      }
+      const archFallback = ARCHS[Object.keys(ARCHS)[0]];
+      for (const c of state.clients) {
+        if (!Array.isArray(c.quotes)) c.quotes = quotesByCu[c.cu] || [];
+        if (!c.archInfo) c.archInfo = ARCHS[c.arch] || archFallback;
+      }
+
+      if (Array.isArray(state.products) && state.products.length) window.KYO.PRODUCTS = state.products;
+      if (Array.isArray(state.channels) && state.channels.length) window.KYO.CHANNELS = state.channels;
+      if (Array.isArray(state.tipo) && state.tipo.length) window.KYO.TIPO = state.tipo;
+      if (Array.isArray(state.traders) && state.traders.length) window.KYO.TRADERS = state.traders;
+      window.KYO.CARTERAS = Array.isArray(state.carteras) && state.carteras.length ? state.carteras : null;
+      window.KYO.dataMeta = state.meta || {};
+      window.KYO.modelMeta = state.model || {};
+      window.KYO.featuredCache = {};
+
+      // The active cartera may be a demo one that does not exist in the
+      // uploaded book — switch to "all" so the uploaded data is visible.
+      const uploadedCarteras = new Set(
+        state.clients.map(c => clientCartera(c).toLowerCase()).filter(Boolean)
+      );
+      const active = currentPortfolioName();
+      if (active && active !== "__all__" && !uploadedCarteras.has(active.toLowerCase())) {
+        setActivePortfolio("__all__");
+      }
+    },
+    // Lazy fetch of the full operations list (uploaded mode). The dashboard,
+    // clients, MarketPulse, etc. never need it; only the Operations view does,
+    // so we keep it out of the initial state and load it on demand (once).
+    // Returns a promise resolving to the operations array.
+    loadOperations() {
+      if (this.mode !== "uploaded" && !this.uploadedClients) return Promise.resolve(window.KYO.operations || operations);
+      if (this._opsLoaded) return Promise.resolve(window.KYO.operations || []);
+      if (this._opsLoading) return this._opsLoading;
+      this._opsLoading = fetch("/api/operations")
+        .then(r => (r.ok ? r.json() : Promise.reject()))
+        .then(d => {
+          window.KYO.operations = Array.isArray(d.operations) ? d.operations : [];
+          this._opsLoaded = true;
+          this._opsLoading = null;
+          window.dispatchEvent(new CustomEvent("kyo:operations-loaded"));
+          return window.KYO.operations;
+        })
+        .catch(() => { this._opsLoading = null; return window.KYO.operations || []; });
+      return this._opsLoading;
+    },
+    resetDemo() {
+      this.mode = "demo";
+      this.filename = null;
+      localStorage.setItem("kyo_data_mode", "demo");
+      localStorage.removeItem("kyo_data_filename");
+      if (!this.uploadedClients) {
+        window.KYO.clients = clients;
+        window.KYO.operations = operations;
+        window.KYO.operationsCount = operations.length;
+        this._opsLoaded = true;
+        this._opsLoading = null;
+        window.KYO.allQuotes = allQuotes;
+        window.KYO.PRODUCTS = PRODUCTS;
+        window.KYO.CHANNELS = CHANNELS;
+        window.KYO.TIPO = TIPO;
+        window.KYO.TRADERS = TRADERS;
+        window.KYO.CARTERAS = null;
+        window.KYO.dataMeta = null;
+        window.KYO.modelMeta = null;
+      }
+      window.KYO.featuredCache = {};
+    },
+  };
+
+  let marketPulseInsights = [];
+  let marketPulseMeta = {
+    generatedAt: null,
+    aiMode: "pending",
+    macroAnalysis: "",
+    headlineCount: 0,
+    factors: [],
+    commercialOpportunity: null,
+    suggestedClients: [],
+    marketContexts: {},
+    warnings: [],
+  };
+  let tradeSenseLeads = [];
+  let tradeSenseMeta = {
+    generatedAt: null,
+    aiMode: "pending",
+    summary: "",
+    counts: { total: 0, p1: 0, p2: 0, p3: 0 },
+    warnings: [],
+  };
+  let localAiState = {
+    provider: "ollama",
+    runtime: "Ollama",
+    model: "qwen3.5:4b",
+    url: "http://localhost:11434",
+    ready: false,
+    serverReachable: false,
+    modelInstalled: false,
+    warnings: [],
+  };
+
+  function applyLocalAiState(state) {
+    localAiState = { ...localAiState, ...(state || {}) };
+    if (window.KYO) window.KYO.localAiState = localAiState;
+    window.dispatchEvent(new CustomEvent("kyo:local-ai-updated", { detail: localAiState }));
+    return localAiState;
+  }
+
+  async function loadLocalAiStatus() {
+    const resp = await fetch("/api/local-ai/status");
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo leer la IA local.");
+    return applyLocalAiState(data);
+  }
+
+  async function bootstrapLocalAi() {
+    const resp = await fetch("/api/local-ai/bootstrap", { method: "POST" });
+    const data = await resp.json();
+    if (data.status) applyLocalAiState(data.status);
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo preparar la IA local.");
+    return applyLocalAiState(data.status || data);
+  }
+
+  /* ---- Engine result cache (localStorage) ----
+     MarketPulse/TradeSense results survive reloads: the app boots from this
+     cache and ONLY the explicit "Actualizar" button hits the network/AI/news
+     APIs (protects the serper.dev quota). Cache is per data mode so demo
+     results never leak into an uploaded book. */
+  const ENGINE_CACHE_PREFIX = "kyo_cache:";
+  function saveEngineCache(key, state) {
+    try {
+      localStorage.setItem(ENGINE_CACHE_PREFIX + key, JSON.stringify({
+        savedAt: new Date().toISOString(),
+        mode: localStorage.getItem("kyo_data_mode") || "demo",
+        state,
+      }));
+    } catch (e) { /* quota exceeded → cache skip is harmless */ }
+  }
+  function loadEngineCache(key) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ENGINE_CACHE_PREFIX + key) || "null");
+      if (!raw || !raw.state) return null;
+      const mode = localStorage.getItem("kyo_data_mode") || "demo";
+      if (raw.mode && raw.mode !== mode) return null;
+      return raw;
+    } catch (e) { return null; }
+  }
+
+  function marketPulsePayloadClients() {
+    return getVisibleClients().map(c => ({
+      cu: c.cu,
+      name: c.name,
+      sector: c.sector,
+      segment: c.segment,
+      pair: c.pair || c.stats?.mainPair,
+      product: c.product || c.stats?.mainProduct,
+      trader: c.trader || c.stats?.mainTrader,
+      scores: c.scores,
+      stats: c.stats,
+      productMix: c.productMix,
+    }));
+  }
+
+  function applyMarketPulseState(state, opts = {}) {
+    marketPulseInsights = Array.isArray(state?.insights) ? state.insights : [];
+    marketPulseMeta = {
+      generatedAt: state?.generatedAt || null,
+      aiMode: state?.aiMode || "rules",
+      newsSource: state?.newsSource || "rss",
+      macroAnalysis: state?.macroAnalysis || "",
+      headlineCount: state?.headlineCount || 0,
+      warnings: Array.isArray(state?.warnings) ? state.warnings : [],
+      headlines: Array.isArray(state?.headlines) ? state.headlines : [],
+      topHeadlines: Array.isArray(state?.topHeadlines) ? state.topHeadlines : [],
+      factors: Array.isArray(state?.factors) ? state.factors : [],
+      commercialOpportunity: state?.commercialOpportunity || null,
+      suggestedClients: Array.isArray(state?.suggestedClients) ? state.suggestedClients : [],
+      marketContexts: state?.marketContexts || {},
+    };
+    if (window.KYO) {
+      window.KYO.marketPulseInsights = marketPulseInsights;
+      window.KYO.marketPulseMeta = marketPulseMeta;
+    }
+    if (!opts.fromCache) saveEngineCache("marketpulse", state);
+    window.dispatchEvent(new CustomEvent("kyo:marketpulse-updated", { detail: marketPulseMeta }));
+    return marketPulseInsights;
+  }
+
+  async function refreshMarketPulse(options = {}) {
+    const payload = {
+      clients: options.clients || marketPulsePayloadClients(),
+      useAI: options.useAI !== false,
+      filters: options.filters || {},
+    };
+    const resp = await fetch("/api/marketpulse/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo actualizar MarketPulse.");
+    return applyMarketPulseState(data);
+  }
+
+  function getVisibleMarketPulseInsights(extraFilters = {}) {
+    const allowed = visibleClientSet();
+    let rows = (window.KYO?.marketPulseInsights || marketPulseInsights || []).filter(i => !i.cu || allowed.has(i.cu));
+    if (extraFilters.cu) rows = rows.filter(i => i.cu === extraFilters.cu);
+    if (extraFilters.pair) rows = rows.filter(i => i.pair === extraFilters.pair);
+    if (extraFilters.trader) rows = rows.filter(i => String(i.trader || "").toLowerCase() === String(extraFilters.trader).toLowerCase());
+    return rows.sort((a, b) => {
+      const sev = { high: 3, medium: 2, low: 1 };
+      return (sev[b.severity] || 0) - (sev[a.severity] || 0) || (b.confidence || 0) - (a.confidence || 0);
+    });
+  }
+
+  function applyTradeSenseState(state, opts = {}) {
+    tradeSenseLeads = Array.isArray(state?.leads) ? state.leads : [];
+    tradeSenseMeta = {
+      generatedAt: state?.generatedAt || null,
+      aiMode: state?.aiMode || "rules",
+      summary: state?.summary || "",
+      counts: state?.counts || { total: tradeSenseLeads.length, p1: 0, p2: 0, p3: 0 },
+      warnings: Array.isArray(state?.warnings) ? state.warnings : [],
+    };
+    if (window.KYO) {
+      window.KYO.tradeSenseLeads = tradeSenseLeads;
+      window.KYO.tradeSenseMeta = tradeSenseMeta;
+    }
+    if (!opts.fromCache) saveEngineCache("tradesense", state);
+    window.dispatchEvent(new CustomEvent("kyo:tradesense-updated", { detail: tradeSenseMeta }));
+    return tradeSenseLeads;
+  }
+
+  async function refreshTradeSense(options = {}) {
+    const allowed = visibleClientSet();
+    const payload = {
+      clients: options.clients || marketPulsePayloadClients(),
+      operations: options.operations || getVisibleOperations(),
+      quotes: options.quotes || getVisibleQuotes(),
+      marketpulse: options.marketpulse || getVisibleMarketPulseInsights(),
+      useAI: options.useAI !== false,
+    };
+    payload.operations = payload.operations.filter(o => !o.cu || allowed.has(o.cu));
+    payload.quotes = payload.quotes.filter(q => !q.cu || allowed.has(q.cu));
+    const resp = await fetch("/api/tradesense/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo actualizar TradeSense.");
+    return applyTradeSenseState(data);
+  }
+
+  function getVisibleTradeSenseLeads(extraFilters = {}) {
+    const allowed = visibleClientSet();
+    let rows = (window.KYO?.tradeSenseLeads || tradeSenseLeads || []).filter(i => !i.cu || allowed.has(i.cu));
+    if (extraFilters.cu) rows = rows.filter(i => i.cu === extraFilters.cu);
+    if (extraFilters.priority) rows = rows.filter(i => i.priority === extraFilters.priority);
+    if (extraFilters.trader) rows = rows.filter(i => String(i.trader || "").toLowerCase() === String(extraFilters.trader).toLowerCase());
+    return rows.sort((a, b) => (b.priorityRank || 0) - (a.priorityRank || 0) || (b.score || 0) - (a.score || 0));
+  }
+
+  function activeClients() {
+    return getVisibleClients();
+  }
+
+  /* ---- Featured clients (¿quién cotiza hoy?) ----
+     Uploaded book → GET /api/featured (modelo LogReg+GB cacheado por fecha).
+     Demo → POST con las operaciones visibles (scoring heurístico). Cache en
+     memoria por horizonte para no recomputar al navegar. */
+  async function loadFeatured(horizon = "day") {
+    const cache = (window.KYO.featuredCache = window.KYO.featuredCache || {});
+    const key = horizon + ":" + new Date().toISOString().slice(0, 10) + ":" + (dataStore.mode || "demo");
+    if (cache[key]) return cache[key];
+    let data;
+    if (dataStore.mode === "uploaded") {
+      const resp = await fetch("/api/featured?horizon=" + encodeURIComponent(horizon));
+      data = await resp.json();
+    } else {
+      const ops = (window.KYO.operations || operations);
+      const resp = await fetch("/api/featured", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operations: ops, horizon }),
+      });
+      data = await resp.json();
+      if (data && Array.isArray(data.clients)) {
+        const byCu = {};
+        allCurrentClients().forEach(c => { byCu[c.cu] = c; });
+        data.clients.forEach(row => {
+          const c = byCu[row.cu];
+          if (c) { row.name = c.name; row.cartera = clientCartera(c); row.ejecutivo = c.ejecutivo || ""; }
+        });
+      }
+    }
+    if (!data || data.ok === false) throw new Error((data && data.error) || "Featured no disponible.");
+    cache[key] = data;
+    return data;
+  }
+
+  function getVisibleFeatured(data) {
+    if (!data || !Array.isArray(data.clients)) return [];
+    const allowed = visibleClientSet();
+    return data.clients.filter(r => allowed.has(r.cu));
+  }
+
+  /* ---- Unified leads (Accionables: tags Market Pulse / TradeSense) ---- */
+  async function loadUnifiedLeads(filters = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([k, v]) => { if (v) qs.set(k, v); });
+    const resp = await fetch("/api/leads/unified" + (qs.toString() ? "?" + qs.toString() : ""));
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudieron leer los accionables.");
+    return data;
+  }
+
+  async function generateUnifiedLeads() {
+    // Make sure TradeSense state exists server-side (rules only, no quota) and
+    // index both engines into the unified store.
+    try {
+      await refreshTradeSense({ useAI: false });
+    } catch (e) { /* engine state may already exist server-side */ }
+    const resp = await fetch("/api/leads/unified/generate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    const data = await resp.json();
+    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudieron generar los accionables.");
+    return data;
+  }
+
+  async function updateUnifiedLead(id, changes) {
+    const resp = await fetch("/api/leads/unified/update", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, changes }),
+    });
+    return resp.json();
+  }
+
+  function getVisibleUnifiedLeads(rows) {
+    // Leads without a client always pass; client-tagged leads must belong to
+    // the active cartera/ejecutivo (visibleClientSet). If no clients are loaded
+    // yet, don't over-filter — show everything until the roster arrives.
+    if (!allCurrentClients().length) return rows || [];
+    const allowed = visibleClientSet();
+    return (rows || []).filter(r => !r.cu || allowed.has(r.cu));
+  }
+
+  function generateTracker() {
+    const allowed = new Set(activeClients().map(c => c.cu));
+    const leads = getVisibleTradeSenseLeads ? getVisibleTradeSenseLeads() : [];
+    const fromTradeSense = (leads || []).slice(0, 8).map((lead, idx) => {
+      const priority = lead.priority === "P1" ? "high" : lead.priority === "P2" ? "medium" : "low";
+      return {
+        id: "TSK-" + (lead.id || idx),
+        task: (lead.recommendedAction || lead.summary || "Accionar lead TradeSense").replace(/\.$/, ""),
+        client: lead.clientName || lead.cu,
+        cu: lead.cu,
+        due: lead.priority === "P1" ? "Hoy" : lead.priority === "P2" ? "48h" : "Esta semana",
+        status: "pending",
+        priority,
+        source: "TradeSense",
+        leadType: lead.leadType,
+        score: lead.score,
+      };
+    }).filter(t => !t.cu || allowed.has(t.cu));
+    if (fromTradeSense.length) return fromTradeSense;
+
+    return [
+      { id: "T1", task: "Seguimiento cotización rechazada Alicorp", client: "Alicorp", cu: "CU-10428", due: "05 Jun", status: "pending", priority: "high" },
+      { id: "T2", task: "Renovar forward Ferreycorp 90D", client: "Ferreycorp", cu: "CU-20911", due: "07 Jun", status: "pending", priority: "high" },
+      { id: "T3", task: "Reunión trimestral Gloria", client: "Gloria", cu: "CU-30277", due: "10 Jun", status: "pending", priority: "medium" },
+      { id: "T4", task: "Propuesta NDF Camposol", client: "Camposol", cu: "CU-50834", due: "06 Jun", status: "in-progress", priority: "medium" },
+      { id: "T5", task: "Revisar spread competitivo Belcorp", client: "Belcorp", cu: "CU-11067", due: "08 Jun", status: "pending", priority: "low" },
+      { id: "T6", task: "Onboarding Nexa — Swap structures", client: "Nexa Resources", cu: "CU-13854", due: "12 Jun", status: "in-progress", priority: "high" },
+    ].filter(t => allowed.has(t.cu));
+  }
+
+  // ---- AI Notes Summary generator ----
+  function generateAINotesSummary(c) {
+    const notes = c.notes || [];
+    if (notes.length === 0) return null;
+    const themes = notes.flatMap(n => n.tags || []);
+    const unique = [...new Set(themes)];
+    const hasPrice = unique.includes("Precio") || unique.includes("Competencia");
+    const hasRel = unique.includes("Relación");
+    const hasUrg = unique.includes("Urgencia");
+    const hasProd = unique.includes("Producto");
+    const parts = [];
+    parts.push(c.name + " presenta un perfil " + c.archInfo.label.toLowerCase() + " con " + notes.length + " notas registradas.");
+    if (hasRel) parts.push("Se destaca la importancia de la relación comercial y la confianza en el equipo de mesa.");
+    if (hasPrice) parts.push("Hay sensibilidad competitiva: el cliente compara activamente con otros bancos.");
+    if (hasUrg) parts.push("La ventana horaria es relevante — prefiere operar temprano en la sesión.");
+    if (hasProd) parts.push("Existe apertura a productos de cobertura cuando se explica el beneficio.");
+    parts.push("Recomendación: " + (c.scores.price >= 70 ? "mantener spreads competitivos y justificar técnicamente." : c.scores.rel >= 75 ? "priorizar continuidad de servicio y ejecución confiable." : "monitorear oportunidades de cross-sell y profundizar la relación."));
+    return parts.join(" ");
+  }
+
+  // ---- Per-client reminders (actionable, for the floating panel carousel) ----
+  // Combines tracker tasks for the client + behavior-derived actions + recent
+  // rejected quotes, into a navigable list of next actions.
+  function generateClientReminders(c) {
+    if (!c) return [];
+    const out = [];
+    const s = c.scores || {}, st = c.stats || {};
+
+    // 1) Tracker tasks assigned to this client.
+    (generateTracker() || []).filter(t => t.cu === c.cu && t.status !== "done").forEach(t => {
+      out.push({ id: t.id, icon: "check", tone: "var(--blue)", title: t.task,
+        body: "Vence " + t.due + " · prioridad " + (t.priority === "high" ? "alta" : t.priority === "medium" ? "media" : "baja"),
+        action: "Ver cliente", view: "clients", cu: c.cu, due: t.due, priority: t.priority });
+    });
+
+    // 2) Behavior-derived next actions.
+    if (s.price >= 70) out.push({ id: "R-price-" + c.cu, icon: "target", tone: "var(--reject)",
+      title: "Revisar pricing competitivo", body: "Sensibilidad " + s.price + "/100. Cotizar cerca de " + st.medianAccepted + " bps en la próxima oportunidad.",
+      action: "Simular", view: "simulator", cu: c.cu, priority: "high" });
+    if (s.rel >= 78) out.push({ id: "R-rel-" + c.cu, icon: "shield", tone: "var(--green-700)",
+      title: "Fortalecer la relación", body: "Relación fuerte (" + s.rel + "/100). Agendar revisión y asegurar continuidad de servicio.",
+      action: "Abrir escenario", view: "chat", cu: c.cu, priority: "medium" });
+    if (s.soph >= 80 && (c.productMix?.Forward || 0) < 25) out.push({ id: "R-prod-" + c.cu, icon: "layers", tone: "var(--blue)",
+      title: "Proponer cobertura (Forward/NDF)", body: "Cliente sofisticado con bajo uso de forwards. Oportunidad de cross-sell.",
+      action: "Simular", view: "simulator", cu: c.cu, priority: "medium" });
+    if (s.urg >= 80) out.push({ id: "R-urg-" + c.cu, icon: "zap", tone: "var(--gold-600)",
+      title: "Ofrecer ejecución prioritaria", body: "Cliente urgente; una línea directa puede capturar más volumen.",
+      action: "Ver cliente", view: "clients", cu: c.cu, priority: "low" });
+
+    // 3) Recent rejected quotes → follow up.
+    (c.rejectedQuoteNotes || []).slice(0, 2).forEach((rn, i) => {
+      out.push({ id: "R-rej-" + c.cu + "-" + i, icon: "alert", tone: "var(--negotiate)",
+        title: "Seguimiento de rechazo " + rn.product, body: "Cotizado " + rn.spreadQuoted + " bps · " + (rn.reason || "sin motivo") + ". Reabordar con mejor nivel.",
+        action: "Simular", view: "simulator", cu: c.cu, priority: "high" });
+    });
+
+    return out;
+  }
+
+  window.KYO = {
+    clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user, savedChats,
+    REJECTION_REASONS, NOTE_TAGS, operations, allQuotes, dataStore,
+    marketPulseInsights, marketPulseMeta, tradeSenseLeads, tradeSenseMeta,
+    localAiState,
+    generateTracker, generateAINotesSummary,
+    generateClientReminders,
+    saveUserProfile, hasUserProfile, logoutUser, initials,
+    getVisibleClients, getVisibleOperations, getVisibleQuotes,
+    refreshMarketPulse, getVisibleMarketPulseInsights,
+    refreshTradeSense, getVisibleTradeSenseLeads,
+    loadLocalAiStatus, bootstrapLocalAi,
+    togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
+    currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
+    loadFeatured, getVisibleFeatured,
+    loadUnifiedLeads, generateUnifiedLeads, updateUnifiedLead, getVisibleUnifiedLeads,
+    featuredCache: {},
+    CARTERAS: null,
+    engine: { simulate, acceptanceProbability, decisionFromProb, solveSpreadForProb, counteroffer, relationshipRisk },
+  };
+
+  // Boot from the persisted engine caches: panels render the last MarketPulse/
+  // TradeSense results instantly and no API call happens until the trader
+  // explicitly clicks "Actualizar".
+  const mpCache = loadEngineCache("marketpulse");
+  if (mpCache) applyMarketPulseState(mpCache.state, { fromCache: true });
+  const tsCache = loadEngineCache("tradesense");
+  if (tsCache) applyTradeSenseState(tsCache.state, { fromCache: true });
+})();

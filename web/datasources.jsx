@@ -1,0 +1,365 @@
+// datasources.jsx — Data Sources: Excel upload + rejected quotes management
+const { useState: useStateDS, useRef: useRefDS, useCallback: useCbDS, useEffect: useEffectDS } = React;
+
+function DataSourcesView({ navigate }) {
+  const [activeTab, setActiveTab] = useStateDS("transactions");
+  const [dataMode, setDataMode] = useStateDS(window.KYO.dataStore.mode);
+  const [uploadedFiles, setUploadedFiles] = useStateDS(
+    dataMode === "demo" ? [] : [
+      {
+        name: window.KYO.dataStore.filename || "Excel cargado",
+        date: "Sesión actual",
+        rows: window.KYO.dataMeta?.rows_processed || window.KYO.operations.length,
+        type: "transactions",
+        status: "processed",
+      },
+    ]
+  );
+  const [rejectedFiles, setRejectedFiles] = useStateDS([]);
+  const [dragOver, setDragOver] = useStateDS(false);
+  const [uploading, setUploading] = useStateDS(false);
+  const [uploadSuccess, setUploadSuccess] = useStateDS(null);
+  const [uploadError, setUploadError] = useStateDS(null);
+  const [modelTraining, setModelTraining] = useStateDS(false);
+  const fileRef = useRefDS(null);
+  const modelPollRef = useRefDS(null);
+
+  const startModelPolling = useCbDS(() => {
+    setModelTraining(true);
+    const poll = async () => {
+      try {
+        const r = await fetch("/api/data/model-status");
+        const d = await r.json();
+        if (d.status === "done" || d.status === "error") {
+          clearInterval(modelPollRef.current);
+          modelPollRef.current = null;
+          setModelTraining(false);
+          if (d.status === "done" && d.model) {
+            window.KYO.dataStore.model = d.model;
+            window.dispatchEvent(new CustomEvent("kyo:model-ready", { detail: d.model }));
+          }
+        }
+      } catch (e) {
+        clearInterval(modelPollRef.current);
+        modelPollRef.current = null;
+        setModelTraining(false);
+      }
+    };
+    modelPollRef.current = setInterval(poll, 3000);
+  }, []);
+
+  useEffectDS(() => {
+    return () => {
+      if (modelPollRef.current) clearInterval(modelPollRef.current);
+    };
+  }, []);
+
+  const tabs = [
+    { id: "transactions", label: "Transacciones", icon: "database", desc: "Detalle de operaciones realizadas" },
+    { id: "rejected", label: "Cotizaciones rechazadas", icon: "x", desc: "Registrar rechazos por cliente" },
+  ];
+
+  const readFileBase64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+    reader.onload = () => {
+      const value = String(reader.result || "");
+      resolve(value.includes(",") ? value.split(",")[1] : value);
+    };
+    reader.readAsDataURL(file);
+  });
+
+  const uploadTransactions = useCbDS(async (file) => {
+    setUploading(true);
+    setUploadSuccess(null);
+    setUploadError(null);
+    try {
+      const contentBase64 = await readFileBase64(file);
+      const resp = await fetch("/api/data/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, contentBase64 }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo procesar el archivo.");
+      const state = { ...data };
+      delete state.ok;
+      delete state.modelStatus;
+      window.KYO.dataStore.applyBackendState(state);
+      window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+      const rows = data.meta?.rows_processed || data.operations?.length || 0;
+      const newFile = { name: file.name, date: "Hoy", rows, type: "transactions", status: "processed" };
+      setUploadedFiles(prev => [newFile, ...prev]);
+      setDataMode("uploaded");
+      setUploadSuccess(file.name);
+      setTimeout(() => setUploadSuccess(null), 3000);
+      if (data.modelStatus === "training") startModelPolling();
+    } catch (err) {
+      setUploadError(err.message || "Error procesando el archivo.");
+    } finally {
+      setUploading(false);
+    }
+  }, []);
+
+  const simulateRejectedUpload = useCbDS((fileName) => {
+    setUploading(true);
+    setUploadSuccess(null);
+    setUploadError(null);
+    setTimeout(() => {
+      const newFile = { name: fileName, date: "Hoy", rows: Math.floor(Math.random() * 200 + 50), type: "rejected", status: "processed", client: "Varios" };
+      setRejectedFiles(prev => [newFile, ...prev]);
+      setUploading(false);
+      setUploadSuccess(fileName);
+      setTimeout(() => setUploadSuccess(null), 3000);
+    }, 900);
+  }, []);
+
+  const handleDrop = useCbDS((e) => {
+    e.preventDefault();
+    setDragOver(false);
+    const files = e.dataTransfer?.files;
+    if (files && files[0]) {
+      if (activeTab === "transactions") uploadTransactions(files[0]);
+      else simulateRejectedUpload(files[0].name);
+    }
+  }, [activeTab, uploadTransactions, simulateRejectedUpload]);
+
+  const handleFileSelect = useCbDS((e) => {
+    const files = e.target?.files;
+    if (files && files[0]) {
+      if (activeTab === "transactions") uploadTransactions(files[0]);
+      else simulateRejectedUpload(files[0].name);
+    }
+    e.target.value = "";
+  }, [activeTab, uploadTransactions, simulateRejectedUpload]);
+
+  const currentFiles = activeTab === "transactions" ? uploadedFiles : rejectedFiles;
+
+  // Expected columns
+  const txColumns = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
+  const rejColumns = ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor", "Contraoferta", "Volumen USD", "Trader", "Notas"];
+  const downloadTemplate = (kind) => {
+    window.location.href = "/api/data/template?dataset=" + encodeURIComponent(kind);
+  };
+
+  return (
+    <div className="fade-up" style={{ maxWidth: 1060, margin: "0 auto" }}>
+      <div style={{ marginBottom: 22 }}>
+        <div className="eyebrow">Data Sources</div>
+        <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Fuentes de datos</h1>
+        <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Carga archivos Excel con transacciones ejecutadas y cotizaciones rechazadas para alimentar los modelos de KYO.</p>
+      </div>
+
+      {/* Tabs */}
+      <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)" }}>
+        {tabs.map(tab => (
+          <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
+            display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, fontWeight: activeTab === tab.id ? 700 : 500,
+            color: activeTab === tab.id ? "var(--green-700)" : "var(--muted)",
+            borderBottom: activeTab === tab.id ? "2px solid var(--green)" : "2px solid transparent",
+            marginBottom: -1, transition: "all .15s",
+          }}>
+            <Icon name={tab.icon} size={16} strokeWidth={activeTab === tab.id ? 2 : 1.7} />{tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Data source mode toggle */}
+      <div className="card" style={{ padding: 18, marginBottom: 18, display: "flex", alignItems: "center", gap: 16 }}>
+        <div style={{ width: 42, height: 42, borderRadius: 12, display: "grid", placeItems: "center", background: dataMode === "demo" ? "var(--gold-soft)" : "var(--green-tint)", color: dataMode === "demo" ? "var(--gold-600)" : "var(--green-700)" }}>
+          <Icon name={dataMode === "demo" ? "sparkles" : "database"} size={20} strokeWidth={1.8} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 2 }}>
+            {dataMode === "demo" ? "Usando datos demo realistas" : "Usando datos del Excel cargado"}
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>
+            {dataMode === "demo"
+              ? "KYO está usando el detalle FX demo con el mismo formato esperado para el Excel oficial."
+              : "Los perfiles, operaciones y simulaciones provienen del pipeline Python ejecutado sobre el Excel cargado."}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {dataMode === "uploaded" && (
+            <button onClick={async () => {
+              setDataMode("demo");
+              setUploadedFiles([]);
+              try {
+                await fetch("/api/data/reset", { method: "POST" });
+                const state = await fetch("/api/data/state").then(r => r.json());
+                window.KYO.dataStore.applyBackendState(state);
+                window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+              } catch (e) {
+                window.KYO.dataStore.resetDemo();
+                window.dispatchEvent(new CustomEvent("kyo:data-updated"));
+              }
+            }} style={{
+              display: "flex", alignItems: "center", gap: 6, padding: "9px 14px", borderRadius: 10, fontSize: 12.5, fontWeight: 700,
+              color: "var(--muted)", background: "var(--surface-2)", border: "1px solid var(--line)",
+            }}>
+              <Icon name="refresh" size={14} strokeWidth={2} />Volver a demo
+            </button>
+          )}
+          <span className="pill" style={{
+            background: dataMode === "demo" ? "var(--gold-soft)" : "var(--green-tint)",
+            color: dataMode === "demo" ? "var(--gold-600)" : "var(--green-700)",
+            fontSize: 12, fontWeight: 700, padding: "6px 14px",
+          }}>
+            {dataMode === "demo" ? "Demo" : "Excel oficial"}
+          </span>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: 20, alignItems: "start" }}>
+        {/* Left: Upload + file list */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {/* Upload zone */}
+          <div className="card" style={{ padding: 0, overflow: "hidden" }}
+            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}>
+            <div style={{
+              padding: "36px 28px", textAlign: "center", cursor: "pointer",
+              background: dragOver ? "var(--green-tint)" : "var(--surface-2)",
+              border: dragOver ? "2px dashed var(--green)" : "2px dashed var(--line)",
+              borderRadius: 14, margin: 12, transition: "all .2s",
+            }} onClick={() => fileRef.current?.click()}>
+              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={handleFileSelect} />
+              <div style={{ width: 56, height: 56, borderRadius: 16, background: dragOver ? "var(--green-soft)" : "var(--surface-3)", display: "grid", placeItems: "center", margin: "0 auto 14px" }}>
+                {uploading ? (
+                  <span className="spin"><Icon name="refresh" size={24} strokeWidth={1.7} style={{ color: "var(--green-700)" }} /></span>
+                ) : (
+                  <Icon name="upload" size={24} strokeWidth={1.7} style={{ color: dragOver ? "var(--green-700)" : "var(--muted)" }} />
+                )}
+              </div>
+              {uploading ? (
+                <div style={{ fontSize: 15, fontWeight: 700, color: "var(--green-700)" }}>Procesando archivo…</div>
+              ) : (
+                <>
+                  <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
+                    {dragOver ? "Suelta el archivo aquí" : "Arrastra un archivo Excel o haz clic para seleccionar"}
+                  </div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                    Formatos: .xlsx, .xls, .csv · Máx. 50MB
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Success toast */}
+          {uploadSuccess && (
+            <div className="fade-up" style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderRadius: 12, background: "var(--accept-soft)", border: "1px solid var(--green-soft)" }}>
+              <Icon name="check" size={18} strokeWidth={2.5} style={{ color: "var(--green-700)" }} />
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--green-700)" }}>"{uploadSuccess}" procesado correctamente</span>
+            </div>
+          )}
+
+          {uploadError && (
+            <div className="fade-up" style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderRadius: 12, background: "var(--reject-soft)", border: "1px solid color-mix(in srgb, var(--reject) 22%, #fff)" }}>
+              <Icon name="alert" size={18} strokeWidth={2.2} style={{ color: "var(--reject)" }} />
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--reject)" }}>{uploadError}</span>
+            </div>
+          )}
+
+          {modelTraining && (
+            <div className="fade-up" style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderRadius: 12, background: "var(--gold-soft)", border: "1px solid var(--gold-200, #f9e4a0)" }}>
+              <span className="spin" style={{ display: "inline-flex" }}><Icon name="refresh" size={18} strokeWidth={2} style={{ color: "var(--gold-600)" }} /></span>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--gold-600)" }}>Entrenando modelo IA en segundo plano…</span>
+            </div>
+          )}
+
+          {/* File list */}
+          <div className="card" style={{ overflow: "hidden" }}>
+            <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Archivos cargados</h3>
+              <span className="pill" style={{ background: "var(--surface-2)", color: "var(--muted)", fontSize: 12 }}>{currentFiles.length} archivos</span>
+            </div>
+            {currentFiles.length === 0 ? (
+              <div style={{ padding: "40px 20px", textAlign: "center", color: "var(--muted)" }}>
+                <Icon name="database" size={28} strokeWidth={1.5} style={{ color: "var(--muted-2)", marginBottom: 10, display: "block", marginLeft: "auto", marginRight: "auto" }} />
+                <div style={{ fontSize: 14 }}>No hay archivos cargados aún</div>
+              </div>
+            ) : (
+              currentFiles.map((f, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 20px", borderBottom: i < currentFiles.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                  <span style={{ width: 38, height: 38, borderRadius: 10, flexShrink: 0, display: "grid", placeItems: "center", background: "var(--green-tint)", color: "var(--green-700)" }}>
+                    <Icon name="doc" size={18} strokeWidth={1.8} />
+                  </span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>{f.name}</div>
+                    <div style={{ fontSize: 12, color: "var(--muted)", display: "flex", gap: 12 }}>
+                      <span>{f.date}</span>
+                      <span>·</span>
+                      <span>{f.rows.toLocaleString()} filas</span>
+                      {f.client && <><span>·</span><span>{f.client}</span></>}
+                    </div>
+                  </div>
+                  <span className="pill" style={{ fontSize: 11, padding: "3px 10px", background: f.status === "processed" ? "var(--accept-soft)" : "var(--negotiate-soft)", color: f.status === "processed" ? "var(--accept)" : "var(--negotiate)" }}>
+                    {f.status === "processed" ? "Procesado" : "Pendiente"}
+                  </span>
+                  <button style={{ width: 32, height: 32, borderRadius: 8, display: "grid", placeItems: "center", color: "var(--muted-2)" }}
+                    onMouseEnter={e => { e.currentTarget.style.background = "var(--reject-soft)"; e.currentTarget.style.color = "var(--reject)"; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--muted-2)"; }}>
+                    <Icon name="trash" size={15} strokeWidth={1.8} />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Right: Schema info */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 18, position: "sticky", top: 20 }}>
+          <div className="card" style={{ padding: 20 }}>
+            <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+              <Icon name="info" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
+              Columnas esperadas
+            </h3>
+            <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
+              {activeTab === "transactions" ? "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:" : "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"}
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {(activeTab === "transactions" ? txColumns : rejColumns).map((col, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                  <span style={{ width: 6, height: 6, borderRadius: 99, background: "var(--green)", flexShrink: 0 }} />
+                  <span className="mono" style={{ fontWeight: 600, color: "var(--ink-2)" }}>{col}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {activeTab === "rejected" && (
+            <div className="card" style={{ padding: 20 }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+                <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--gold-600)" }} />
+                ¿Por qué importa?
+              </h3>
+              <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.6 }}>
+                Las cotizaciones rechazadas permiten a KYO pasar de "este spread se ve históricamente normal" a "este cliente tiene 68% de probabilidad de aceptar 12 bps bajo las condiciones de hoy". Es la mejora más impactante para el modelo.
+              </p>
+            </div>
+          )}
+
+          <div className="card" style={{ padding: 20 }}>
+            <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Plantillas y exportables</h3>
+            <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
+              Descarga plantillas de carga o exporta los datasets procesados.
+            </p>
+            <button onClick={() => downloadTemplate("operations")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla operaciones CSV
+            </button>
+            <button onClick={() => downloadTemplate("quotes")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 12 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla rechazos CSV
+            </button>
+            <button onClick={() => { window.location.href = "/api/data/export?dataset=operations"; }} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--green-700)", background: "var(--green-tint)", border: "1px solid var(--green-soft)", width: "100%" }}>
+              <Icon name="download" size={16} strokeWidth={2} />Operaciones ejecutadas CSV
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+Object.assign(window, { DataSourcesView });

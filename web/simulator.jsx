@@ -1,0 +1,829 @@
+// simulator.jsx — Cotizador: resumen del cliente · rangos de spread/TC · notas IA
+const { useState: useStateSim, useEffect: useEffectSim, useRef: useRefSim, useCallback: useCbSim, useMemo: useMemoSim } = React;
+
+/* ---- Form field helpers ---- */
+function SimField({ label, children, hint }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+      <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-2)" }}>{label}</label>
+      {children}
+      {hint && <span style={{ fontSize: 11, color: "var(--muted-2)" }}>{hint}</span>}
+    </div>
+  );
+}
+
+function SimSelect({ value, onChange, options, placeholder }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={{
+      width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)",
+      background: "var(--surface)", fontSize: 14, fontWeight: 500, color: value ? "var(--ink)" : "var(--muted)",
+      fontFamily: "var(--font)", outline: "none", cursor: "pointer" }}>
+      {placeholder && <option value="">{placeholder}</option>}
+      {options.map(o => {
+        const v = typeof o === "object" ? o.value : o;
+        const l = typeof o === "object" ? o.label : o;
+        return <option key={v} value={v}>{l}</option>;
+      })}
+    </select>
+  );
+}
+
+/* ---- Spread zone tag: returns label, color (kept for the profile dash) ---- */
+function getSpreadZone(spread, client) {
+  if (!client) return { label: "—", color: "var(--muted)", bg: "var(--surface-3)" };
+  const med = client.stats.medianAccepted;
+  const thr = client.stats.spreadThreshold;
+  if (spread <= med) return { label: "Óptimo", color: "var(--accept)", bg: "var(--accept-soft)" };
+  if (spread <= thr) return { label: "Aceptable", color: "var(--negotiate)", bg: "var(--negotiate-soft)" };
+  if (spread <= thr * 1.5) return { label: "Riesgoso", color: "var(--reject)", bg: "var(--reject-soft)" };
+  return { label: "Muy alto", color: "var(--reject)", bg: "var(--reject-soft)" };
+}
+
+/* ---- Gradient spread slider with zone indicators (used by the profile dash) ---- */
+function SpreadSlider({ value, onChange, min, max, step, client, tipo, spot }) {
+  const pct = ((value - min) / (max - min)) * 100;
+  const zone = getSpreadZone(value, client);
+  const impliedTc = window.KYO.fx ? window.KYO.fx.impliedTc(value, tipo, spot) : null;
+
+  let gradientBar = "var(--surface-3)";
+  if (client) {
+    const med = client.stats.medianAccepted;
+    const thr = client.stats.spreadThreshold;
+    const dangerEnd = thr * 1.5;
+    const medPct = Math.min(100, Math.max(0, ((med - min) / (max - min)) * 100));
+    const thrPct = Math.min(100, Math.max(0, ((thr - min) / (max - min)) * 100));
+    const danPct = Math.min(100, Math.max(0, ((dangerEnd - min) / (max - min)) * 100));
+    gradientBar = `linear-gradient(to right, #05BE50 0%, #05BE50 ${medPct}%, #E89B2E ${medPct}%, #E89B2E ${thrPct}%, #D64550 ${thrPct}%, #D64550 ${danPct}%, #8B2530 ${danPct}%, #8B2530 100%)`;
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span className="mono" style={{ fontSize: 24, fontWeight: 700, letterSpacing: "-0.02em", color: zone.color }}>{value}</span>
+        <span style={{ fontSize: 13, color: "var(--muted)", fontWeight: 500 }}>bps</span>
+        {impliedTc != null && (
+          <span className="mono" title="TC cotizado implícito" style={{ fontSize: 14, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", borderRadius: 8, padding: "3px 9px" }}>
+            TC {window.KYO.fmt.tc(impliedTc)}
+          </span>
+        )}
+        <span className="pill" style={{ background: zone.bg, color: zone.color, fontSize: 12, fontWeight: 700, padding: "4px 12px", transition: "all .2s" }}>
+          {zone.label}
+        </span>
+      </div>
+      <div style={{ position: "relative", height: 10 }}>
+        <div style={{ height: 10, borderRadius: 99, background: gradientBar, opacity: 0.85 }} />
+        <div style={{
+          position: "absolute", top: -3, left: `calc(${pct}% - 8px)`,
+          width: 16, height: 16, borderRadius: 99, background: "#fff", border: "3px solid " + zone.color,
+          boxShadow: "0 2px 6px rgba(0,0,0,.15)", transition: "left .1s, border-color .2s",
+        }} />
+        <input type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(Number(e.target.value))}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0, cursor: "pointer" }} />
+      </div>
+      {client && (
+        <div style={{ position: "relative", height: 20, fontSize: 10, color: "var(--muted-2)" }}>
+          <span style={{ position: "absolute", left: 0 }}>{min}</span>
+          {(() => {
+            const med = client.stats.medianAccepted;
+            const thr = client.stats.spreadThreshold;
+            const medPct = ((med - min) / (max - min)) * 100;
+            const thrPct = ((thr - min) / (max - min)) * 100;
+            return (
+              <>
+                <span style={{ position: "absolute", left: medPct + "%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <span style={{ width: 1, height: 6, background: "var(--green-700)" }} />
+                  <span style={{ fontWeight: 700, color: "var(--green-700)" }}>{med}</span>
+                </span>
+                <span style={{ position: "absolute", left: thrPct + "%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <span style={{ width: 1, height: 6, background: "var(--reject)" }} />
+                  <span style={{ fontWeight: 700, color: "var(--reject)" }}>{thr}</span>
+                </span>
+              </>
+            );
+          })()}
+          <span style={{ position: "absolute", right: 0 }}>{max}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---- Precision spread input: stepper + zone bar with historical markers ---- */
+function PrecisionSpreadInput({ value, onChange, min, max, client }) {
+  const step = 1;
+  const bump = (d) => onChange(Math.min(max, Math.max(min, Math.round(value + d))));
+  const zone = getSpreadZone(value, client);
+
+  let bar = "var(--surface-3)";
+  if (client) {
+    const med = client.stats.medianAccepted, thr = client.stats.spreadThreshold;
+    const p = (x) => Math.min(100, Math.max(0, ((x - min) / (max - min)) * 100));
+    const medP = p(med), thrP = p(thr), danP = p(thr * 1.5);
+    bar = `linear-gradient(to right, #05BE50 0%, #05BE50 ${medP}%, #E89B2E ${medP}%, #E89B2E ${thrP}%, #D64550 ${thrP}%, #D64550 ${danP}%, #8B2530 ${danP}%, #8B2530 100%)`;
+  }
+
+  const act = client?.activity;
+  const histMin = act?.spreadMin?.bps;
+  const histAvg = act?.spreadAvg?.bps;
+  const histMax = act?.spreadMax?.bps;
+  const pct = ((value - min) / (max - min)) * 100;
+  const posOf = (v) => `${Math.min(98, Math.max(2, ((v - min) / (max - min)) * 100))}%`;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {/* Big spread display — span (no locale comma) */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", background: "var(--surface-2)", border: "2px solid " + (client ? zone.color : "var(--line)"), borderRadius: 14, transition: "border-color .2s" }}>
+        <button onClick={() => bump(-step)} style={stepBtn}>−</button>
+        <div style={{ flex: 1, display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8 }}>
+          <span className="mono" style={{ fontSize: 36, fontWeight: 900, color: client ? zone.color : "var(--ink)", lineHeight: 1 }}>{value}</span>
+          <span style={{ fontSize: 16, color: "var(--muted)", fontWeight: 600 }}>bps</span>
+        </div>
+        <button onClick={() => bump(step)} style={stepBtn}>+</button>
+      </div>
+
+      {/* Zone pill only — TC goes below as separate row */}
+      {client && <span className="pill" style={{ background: zone.bg, color: zone.color, fontSize: 12, fontWeight: 700, padding: "4px 12px", alignSelf: "flex-start" }}>{zone.label}</span>}
+
+      {/* Gradient bar + historical markers */}
+      <div style={{ paddingBottom: act && histMin != null ? 24 : 6 }}>
+        <div style={{ position: "relative", height: 10, borderRadius: 99 }}>
+          <div style={{ height: 10, borderRadius: 99, background: bar, opacity: 0.88 }} />
+          <div style={{ position: "absolute", top: -4, left: `calc(${pct}% - 9px)`, width: 18, height: 18, borderRadius: 99, background: "#fff", border: "3px solid " + (client ? zone.color : "var(--green)"), boxShadow: "0 2px 6px rgba(0,0,0,.2)", transition: "left .1s, border-color .2s" }} />
+          {act && histMin != null && (
+            <>
+              <div style={{ position: "absolute", left: posOf(histMin), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                <div style={{ width: 1.5, height: 8, background: "var(--green-700)" }} />
+                <span className="mono" style={{ fontSize: 9.5, color: "var(--green-700)", fontWeight: 800, whiteSpace: "nowrap" }}>Mín {histMin}</span>
+              </div>
+              {histAvg != null && (
+                <div style={{ position: "absolute", left: posOf(histAvg), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <div style={{ width: 1.5, height: 8, background: "var(--ink-2)" }} />
+                  <span className="mono" style={{ fontSize: 9.5, color: "var(--ink-2)", fontWeight: 800, whiteSpace: "nowrap" }}>Prom {histAvg}</span>
+                </div>
+              )}
+              {histMax != null && (
+                <div style={{ position: "absolute", left: posOf(histMax), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+                  <div style={{ width: 1.5, height: 8, background: "var(--gold-600)" }} />
+                  <span className="mono" style={{ fontSize: 9.5, color: "var(--gold-600)", fontWeight: 800, whiteSpace: "nowrap" }}>Máx {histMax}</span>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {!act && (
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 10, color: "var(--muted-2)" }}>
+            <span className="mono">{min}</span><span className="mono">{max} bps</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+const stepBtn = { width: 40, height: 48, borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 22, fontWeight: 700, color: "var(--ink-2)", flexShrink: 0 };
+
+/* ---- Interactive result range picker: Piso/Rec/Techo + live revenue ---- */
+function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt, client }) {
+  const piso = result.conservative;
+  const rec = result.recommended;
+  const techo = result.aggressive;
+  const span = (techo - piso) || 1;
+  const lo = Math.max(1, piso - span * 0.15);
+  const hi = techo + span * 0.15;
+  const posOf = (v) => Math.min(96, Math.max(4, ((v - lo) / (hi - lo)) * 100));
+
+  const zone = getSpreadZone(spread, client);
+  const fx = window.KYO.fx;
+  const tcOf = (v) => fx ? fx.impliedTc(v, tipo, spot) : null;
+  const liveROF = spread > 0 && volumeUSD > 0 ? Math.round(spread * volumeUSD / 10000) : 0;
+  const liveExp = spread > 0 && volumeUSD > 0 ? Math.round(result.probability * spread * volumeUSD / 10000) : 0;
+  const maxROF = Math.round(result.probability * techo * volumeUSD / 10000);
+
+  const handleBarClick = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const val = Math.round(lo + pct * (hi - lo));
+    onSpread(Math.max(piso, Math.min(techo, val)));
+  };
+
+  const MARKERS = [
+    { label: "Piso", value: piso, color: "var(--green-700)", sub: "acepta sin negociar" },
+    { label: "Recomendado", value: rec, color: "var(--blue)", sub: "óptimo según modelo" },
+    { label: "Techo", value: techo, color: "var(--reject)", sub: "negociará" },
+  ];
+  const TC_CARDS = [
+    { label: "Techo", value: tcOf(techo), color: "var(--reject)", bg: "var(--reject-soft)" },
+    { label: "Recomendado", value: tcOf(rec), color: "var(--blue)", bg: "var(--blue-tint)" },
+    { label: "Piso", value: tcOf(piso), color: "var(--green-700)", bg: "var(--green-soft)" },
+  ];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+      {/* == SPREAD BAR == */}
+      <div style={{ paddingBottom: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+          <div className="eyebrow" style={{ fontSize: 10.5 }}>Rango de spread — haz clic para ajustar</div>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <span className="mono" style={{ fontSize: 30, fontWeight: 900, color: zone.color, transition: "color .15s" }}>{spread}</span>
+            <span style={{ fontSize: 14, color: "var(--muted)", fontWeight: 600 }}>bps</span>
+            {tcOf(spread) && (
+              <span className="mono" style={{ fontSize: 12, color: "var(--muted)", background: "var(--surface-2)", padding: "3px 8px", borderRadius: 7, fontWeight: 700 }}>
+                TC {fmt.tc(tcOf(spread))}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Clickable gradient bar */}
+        <div style={{ position: "relative", paddingTop: 28, paddingBottom: 36, cursor: "pointer" }} onClick={handleBarClick}>
+          <div style={{ height: 14, borderRadius: 99, background: "linear-gradient(to right, var(--green) 0%, var(--gold-600) 52%, var(--reject) 100%)", opacity: 0.9 }} />
+
+          {/* Named markers */}
+          {MARKERS.map(m => {
+            const p = posOf(m.value);
+            return (
+              <div key={m.label} style={{ position: "absolute", left: p + "%", top: 0, bottom: 0, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", pointerEvents: "none" }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, color: m.color, whiteSpace: "nowrap", marginBottom: 2 }}>{m.label}</span>
+                <div style={{ width: 2, height: 10, background: m.color, borderRadius: 2 }} />
+                <div style={{ width: 14, height: 14, borderRadius: 99, background: "#fff", border: "3px solid " + m.color, marginTop: 14, boxShadow: "0 2px 5px rgba(0,0,0,.12)" }} />
+                <span className="mono" style={{ fontSize: 12.5, fontWeight: 800, color: m.color, marginTop: 6, whiteSpace: "nowrap" }}>{m.value}</span>
+              </div>
+            );
+          })}
+
+          {/* Live spread handle */}
+          <div style={{ position: "absolute", left: posOf(spread) + "%", top: "50%", transform: "translateX(-50%) translateY(-50%)", marginTop: 1, width: 24, height: 24, borderRadius: 99, background: zone.color, border: "3.5px solid #fff", boxShadow: "0 3px 10px rgba(0,0,0,.25)", transition: "left .1s, background .15s", pointerEvents: "none" }} />
+        </div>
+
+        {/* Quick-select chips */}
+        <div style={{ display: "flex", gap: 8 }}>
+          {MARKERS.map(m => (
+            <button key={m.label} onClick={() => onSpread(m.value)} style={{
+              flex: 1, padding: "8px 6px", borderRadius: 9, fontSize: 12, fontWeight: 700,
+              color: m.color, background: spread === m.value ? "color-mix(in srgb," + m.color + " 12%, #fff)" : "var(--surface-2)",
+              border: "1.5px solid " + (spread === m.value ? m.color : "var(--line)"), transition: "all .12s",
+            }}>
+              {m.label} · {m.value} bps
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* == TC RANGE == */}
+      <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16, paddingBottom: 18 }}>
+        <div className="eyebrow" style={{ fontSize: 10.5, marginBottom: 12 }}>
+          Rango de tipo de cambio (TC){spot ? " · base " + fmt.tc(spot) : ""}
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+          {TC_CARDS.map(m => (
+            <div key={m.label} style={{ padding: "12px 14px", borderRadius: 11, background: m.bg }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: m.color, marginBottom: 5 }}>{m.label}</div>
+              <div className="mono" style={{ fontSize: 18, fontWeight: 800, color: m.color }}>{m.value ? fmt.tc(m.value) : "—"}</div>
+            </div>
+          ))}
+        </div>
+        {tcOf(spread) && (
+          <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--muted)", display: "flex", alignItems: "center", gap: 6 }}>
+            <span>TC al spread seleccionado:</span>
+            <span className="mono" style={{ fontWeight: 800, color: zone.color }}>{fmt.tc(tcOf(spread))}</span>
+          </div>
+        )}
+      </div>
+
+      {/* == REVENUE LIVE == */}
+      <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
+        <div className="eyebrow" style={{ fontSize: 10.5, marginBottom: 10 }}>Revenue estimado — actualiza al ajustar el spread</div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
+          <div style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
+            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>Revenue esperado</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--ink)" }}>{fmt.usd(liveExp)}</div>
+            <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>prob × spread × vol</div>
+          </div>
+          <div style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
+            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>Revenue máximo</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--muted)" }}>{fmt.usd(maxROF)}</div>
+            <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>si acepta sin negociar ({techo} bps)</div>
+          </div>
+          <div style={{ padding: "14px 16px", borderRadius: 12, border: "1.5px solid " + zone.color, background: "color-mix(in srgb," + zone.color + " 8%, #fff)" }}>
+            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6, color: zone.color }}>ROF seleccionado</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: zone.color }}>{fmt.usd(liveROF)}</div>
+            <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>al spread {spread} bps · {Math.round(result.probability * 100)}% prob</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---- Visual range bar with named extremes (Piso · Recomendado · Techo) ---- */
+function RangeBar({ markers, fmt, unit, gradient }) {
+  const vals = markers.map(m => m.value).filter(v => Number.isFinite(v));
+  if (!vals.length) return null;
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = (hi - lo) || 1;
+  const pad = span * 0.18;
+  const min = lo - pad, max = hi + pad;
+  const posOf = (v) => Math.min(98, Math.max(2, ((v - min) / (max - min)) * 100));
+  return (
+    <div style={{ paddingTop: 26, paddingBottom: 30, position: "relative" }}>
+      <div style={{ height: 10, borderRadius: 99, background: gradient || "linear-gradient(to right, var(--green) 0%, var(--gold-600) 55%, var(--reject) 100%)" }} />
+      {markers.map(m => {
+        const p = posOf(m.value);
+        return (
+          <div key={m.label} style={{ position: "absolute", left: p + "%", top: 0, bottom: 0, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center" }}>
+            <div style={{ fontSize: 10.5, fontWeight: 800, color: m.color, whiteSpace: "nowrap", marginBottom: 2 }}>{m.label}</div>
+            <div style={{ width: 2.5, height: 8, background: m.color, borderRadius: 2 }} />
+            <div style={{ width: 14, height: 14, borderRadius: 99, background: "#fff", border: "3px solid " + m.color, marginTop: 13, marginBottom: 4, boxShadow: "0 2px 5px rgba(0,0,0,.12)" }} />
+            <div className="mono" style={{ fontSize: 12.5, fontWeight: 800, color: m.color, whiteSpace: "nowrap" }}>{fmt(m.value)}{unit ? " " + unit : ""}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ---- Revenue comparison ---- */
+function RevenueCompare({ result, fmt }) {
+  const items = [
+    { label: "Revenue esperado", value: result.expRevenue, sub: "prob × spread × vol", col: "var(--ink)" },
+    { label: "Revenue máximo", value: result.maxRevenue, sub: "si acepta sin negociar", col: "var(--muted)" },
+    { label: "Revenue recomendado", value: result.recRevenue, sub: `al spread ${result.recommended} bps`, col: "var(--green-700)" },
+  ];
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
+      {items.map((it, i) => (
+        <div key={i} style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
+          <div className="eyebrow" style={{ fontSize: 10, marginBottom: 6 }}>{it.label}</div>
+          <div className="mono" style={{ fontSize: 19, fontWeight: 700, color: it.col, letterSpacing: "-0.02em" }}>{fmt.usd(it.value)}</div>
+          <div style={{ fontSize: 11.5, color: "var(--muted-2)", marginTop: 3 }}>{it.sub}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ---- Post-quote feedback → quotes DB (re-trains the model) ---- */
+function SimulatorFeedback({ client, simParams, result }) {
+  const { fmt, fx } = window.KYO;
+  const [estado, setEstado] = useStateSim("Aceptada");
+  const [spreadReal, setSpreadReal] = useStateSim(String(simParams.spread ?? ""));
+  const [tcReal, setTcReal] = useStateSim(simParams.tc ? String(simParams.tc) : "");
+  const [contraoferta, setContraoferta] = useStateSim("");
+  const [motivo, setMotivo] = useStateSim("");
+  const [spreadCompetidor, setSpreadCompetidor] = useStateSim("");
+  const [notas, setNotas] = useStateSim("");
+  const [saving, setSaving] = useStateSim(false);
+  const [saved, setSaved] = useStateSim(false);
+  const [error, setError] = useStateSim("");
+
+  const estadoColors = { Aceptada: "var(--accept)", Rechazada: "var(--reject)", Negociada: "#6B5BD2" };
+  const impliedTc = !tcReal && spreadReal !== "" ? fx.impliedTc(parseFloat(spreadReal), simParams.tipo, simParams.tc) : null;
+  const inp = { height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontFamily: "var(--mono)", width: "100%" };
+  const lbl = { fontSize: 11.5, fontWeight: 600, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 4 };
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const payload = fx.completeQuote({
+        cu: client.cu, cliente: client.name,
+        producto: simParams.product, moneda: client.pair || "USD/PEN", tipo: simParams.tipo,
+        volumen_usd: Number(simParams.volumeUSD) || null,
+        spread: spreadReal === "" ? null : parseFloat(spreadReal),
+        tc: tcReal === "" ? null : parseFloat(tcReal),
+        estado,
+        trader: simParams.trader || (client.stats && client.stats.mainTrader) || "Mesa FX",
+        canal: "Mesa de dinero",
+        motivo_rechazo: estado === "Rechazada" ? motivo : null,
+        spread_competidor: spreadCompetidor === "" ? null : parseFloat(spreadCompetidor),
+        contraoferta: contraoferta === "" ? null : parseFloat(contraoferta),
+        notas,
+        source: "simulator",
+        sim_meta: JSON.stringify({
+          simSpread: simParams.spread, recommended: result.recommended,
+          conservative: result.conservative, aggressive: result.aggressive,
+          probability: result.probability, decision: result.decision, confidence: result.confidence,
+        }),
+      });
+      const d = await fetch("/api/quotes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => r.json());
+      if (!d.ok) throw new Error(d.error || "No se pudo guardar.");
+      setSaved(true);
+    } catch (e) {
+      setError(e.message || "No se pudo guardar.");
+    }
+    setSaving(false);
+  };
+
+  if (saved) {
+    return (
+      <div className="card fade-up" style={{ padding: 20, border: "1px solid color-mix(in srgb, var(--green) 30%, #fff)", background: "var(--green-tint)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ width: 34, height: 34, borderRadius: 10, display: "grid", placeItems: "center", background: "var(--green)", color: "#fff" }}>
+            <Icon name="check" size={18} strokeWidth={2.6} />
+          </span>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>Resultado registrado</div>
+            <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Guardado en la base local: alimenta el re-entrenamiento del modelo y el perfil del cliente.</div>
+          </div>
+          <button onClick={() => { setSaved(false); setNotas(""); }} style={{ fontSize: 12.5, fontWeight: 700, color: "var(--green-700)", background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 9, padding: "8px 14px" }}>
+            Registrar otro
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card fade-up" style={{ padding: 22 }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+        <Icon name="gauge" size={17} strokeWidth={2} style={{ color: "var(--gold-600)" }} />¿Cómo terminó esta cotización?
+      </h3>
+      <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--muted)" }}>
+        KYO sugirió <b className="mono" style={{ color: "var(--blue)" }}>{result.recommended} bps</b>
+        <span className="mono"> (TC {fmt.tc(fx.impliedTc(result.recommended, simParams.tipo, simParams.tc))})</span> con probabilidad {Math.round(result.probability * 100)}%.
+        Registra qué cotizaste y qué hizo el cliente — esto re-entrena el modelo.
+      </p>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {["Aceptada", "Rechazada", "Negociada"].map(s => (
+          <button key={s} onClick={() => setEstado(s)} className="pill" style={{
+            cursor: "pointer", padding: "7px 15px", fontSize: 12.5, fontWeight: 700,
+            background: estado === s ? "color-mix(in srgb," + estadoColors[s] + " 12%, #fff)" : "var(--surface)",
+            color: estado === s ? estadoColors[s] : "var(--muted)",
+            border: "1.5px solid " + (estado === s ? estadoColors[s] : "var(--line)"),
+          }}>{s}</button>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
+        <label style={lbl}>Spread cotizado real (bps)
+          <input type="number" step="0.1" value={spreadReal} onChange={e => setSpreadReal(e.target.value)} style={inp} />
+        </label>
+        <label style={lbl}>TC cotizado real
+          <input type="number" step="0.0001" placeholder={impliedTc ? `≈ ${fmt.tc(impliedTc)}` : "3.7150"} value={tcReal} onChange={e => setTcReal(e.target.value)} style={inp} />
+        </label>
+        <label style={lbl}>{estado === "Aceptada" ? "Contraoferta (si hubo)" : "Contraoferta del cliente (bps)"}
+          <input type="number" step="0.1" placeholder="opcional" value={contraoferta} onChange={e => setContraoferta(e.target.value)} style={inp} />
+        </label>
+      </div>
+      {estado === "Rechazada" && (
+        <div className="fade-up" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
+          <label style={lbl}>Motivo del rechazo
+            <select value={motivo} onChange={e => setMotivo(e.target.value)} style={{ ...inp, fontFamily: "var(--font)" }}>
+              <option value="">Seleccionar…</option>
+              {(window.KYO.REJECTION_REASONS || ["Precio", "Competencia", "Timing", "Otro"]).map(r => <option key={r}>{r}</option>)}
+            </select>
+          </label>
+          <label style={lbl}>Spread del competidor (bps)
+            <input type="number" step="0.1" placeholder="opcional" value={spreadCompetidor} onChange={e => setSpreadCompetidor(e.target.value)} style={inp} />
+          </label>
+        </div>
+      )}
+      <label style={{ ...lbl, marginBottom: 12 }}>Notas
+        <input placeholder="Contexto: con quién se fue, condiciones, etc." value={notas} onChange={e => setNotas(e.target.value)} style={{ ...inp, fontFamily: "var(--font)" }} />
+      </label>
+      {error && <div style={{ marginBottom: 10, padding: "9px 12px", borderRadius: 9, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12.5, fontWeight: 600 }}>{error}</div>}
+      <button onClick={save} disabled={saving} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 20px", borderRadius: 10, fontSize: 13.5, fontWeight: 700, color: "#fff", background: saving ? "var(--muted-2)" : "var(--green)", boxShadow: saving ? "none" : "0 4px 12px rgba(5,190,80,.25)" }}>
+        <Icon name="check" size={16} strokeWidth={2.5} />{saving ? "Guardando…" : "Guardar resultado real"}
+      </button>
+    </div>
+  );
+}
+
+/* ---- Cuadro blanco: resumen de notas IA + agregar nota de cliente ---- */
+function CotizadorNotes({ client }) {
+  const [notes, setNotes] = useStateSim(client.notes || []);
+  const [adding, setAdding] = useStateSim(false);
+  const [text, setText] = useStateSim("");
+  const c = { ...client, notes };
+
+  const addNote = () => {
+    if (!text.trim()) return;
+    const note = { id: "N" + Date.now(), date: "Hoy", author: (window.KYO.user && window.KYO.user.name) || "Trader", text: text.trim(), tags: [], type: "General" };
+    setNotes(prev => [note, ...prev]);
+    // Persist to the lead timeline so it is not lost (append-only memory).
+    fetch("/api/leads/note", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cu: client.cu, tipo: "nota", detalle: text.trim(), trader: (window.KYO.user && window.KYO.user.name) || "" }),
+    }).catch(() => {});
+    setText(""); setAdding(false);
+  };
+
+  return (
+    <div className="card" style={{ padding: 22, background: "#fff" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
+        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+          <Icon name="note" size={17} strokeWidth={2} style={{ color: "var(--blue)" }} />Notas IA del cliente
+        </h3>
+        <button onClick={() => setAdding(!adding)} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: adding ? "var(--ink-2)" : "#fff", background: adding ? "var(--surface-2)" : "var(--green)", border: adding ? "1px solid var(--line)" : "none", borderRadius: 9, padding: "8px 13px" }}>
+          <Icon name={adding ? "x" : "plus"} size={14} strokeWidth={2.2} />{adding ? "Cancelar" : "Agregar notas de cliente"}
+        </button>
+      </div>
+      {adding && (
+        <div className="fade-up" style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+          <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addNote(); }} autoFocus
+            placeholder="Ej. Tesorero prefiere cerrar antes de las 11am; sensible si superamos 14 bps…"
+            style={{ flex: 1, height: 38, padding: "0 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontFamily: "var(--font)" }} />
+          <button onClick={addNote} disabled={!text.trim()} style={{ padding: "0 16px", borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: "#fff", background: text.trim() ? "var(--green)" : "var(--muted-2)" }}>Guardar</button>
+        </div>
+      )}
+      {notes.length > 0 ? <AINotesSummary c={c} /> : (
+        <div style={{ padding: "18px 14px", borderRadius: 11, background: "var(--surface-2)", color: "var(--muted)", fontSize: 12.5, textAlign: "center" }}>
+          Sin notas registradas para {client.name}. Agrega la primera para que KYO genere el resumen.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ==== COTIZADOR VIEW ==== */
+function SimulatorView({ navigate, initialCU }) {
+  const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
+  const { fmt, fx, engine } = window.KYO;
+  // Productos del Cotizador: Spot, Forward, NDF (sin Swap).
+  const PRODUCTS = ["Spot", "Forward", "NDF"];
+  const URGENCIES = [
+    { key: "Baja", val: 20, color: "var(--green-700)", bg: "var(--green-soft)" },
+    { key: "Normal", val: 50, color: "var(--gold-600)", bg: "var(--gold-soft)" },
+    { key: "Alta", val: 85, color: "var(--reject)", bg: "var(--reject-soft)" },
+  ];
+
+  const [cu, setCu] = useStateSim(initialCU || "");
+  const [product, setProduct] = useStateSim("Spot");
+  const [tipo, setTipo] = useStateSim("Compra");
+  const [spread, setSpread] = useStateSim(12);
+  const [volumeUSD, setVolumeUSD] = useStateSim(2000000);
+  const [urgency, setUrgency] = useStateSim("Normal");
+  const [tcManual, setTcManual] = useStateSim("");
+  const [result, setResult] = useStateSim(null);
+  const [animating, setAnimating] = useStateSim(false);
+  const [simError, setSimError] = useStateSim(null);
+
+  const client = useMemoSim(() => clients.find(c => c.cu === cu), [cu, clients.length]);
+  const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
+
+  const spreadRange = useMemoSim(() => {
+    if (!client) return { min: 1, max: 60 };
+    const med = client.stats.medianAccepted;
+    const thr = client.stats.spreadThreshold;
+    return { min: Math.max(1, Math.floor(med * 0.3)), max: Math.min(1000, Math.ceil(thr * 3)) };
+  }, [client]);
+
+  useEffectSim(() => {
+    if (client) {
+      setProduct(PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
+      setSpread(client.stats.medianAccepted);
+    }
+  }, [cu]);
+
+  const runSim = useCbSim(async () => {
+    if (!client) return;
+    setAnimating(true);
+    setSimError(null);
+    const urg = (URGENCIES.find(u => u.key === urgency) || URGENCIES[1]).val;
+    try {
+      let r;
+      if (window.KYO.dataStore.mode === "uploaded") {
+        const resp = await fetch("/api/pricing/simulate", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cu: client.cu, spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo cotizar con el modelo Python.");
+        r = data.result;
+      } else {
+        await new Promise(res => setTimeout(res, 350));
+        r = engine.simulate(client, { spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, volatility: window.KYO.market.regimeScore, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" });
+      }
+      setResult(r);
+    } catch (err) {
+      setSimError(err.message || "Error al cotizar.");
+    } finally {
+      setAnimating(false);
+    }
+  }, [client, spread, volumeUSD, product, tipo, urgency]);
+
+  const act = client?.activity;
+  const tcOf = (bps) => fx.impliedTc(bps, tipo, spotUsed);
+  // ROF (revenue on face): spread_bps × volume / 10_000
+  const rof = volumeUSD > 0 && spread > 0 ? Math.round((spread * volumeUSD) / 10000) : 0;
+
+  return (
+    <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 14, marginBottom: 22, flexWrap: "wrap" }}>
+        <div>
+          <div className="eyebrow" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            Cotizador <span className="pill" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 10.5, padding: "2px 8px" }}>Escenarios (IA)</span>
+          </div>
+          <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Cotizador</h1>
+          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Rangos de spread y tipo de cambio según el perfil del cliente, con notas IA.</p>
+        </div>
+        {window.PortfolioSelector && <PortfolioSelector compact />}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "420px 1fr", gap: 22, alignItems: "start" }}>
+        {/* LEFT: Form */}
+        <div className="card" style={{ padding: 22, position: "sticky", top: 20 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <SimField label="Cliente">
+              <SimSelect value={cu} onChange={setCu} placeholder="Seleccionar cliente…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
+            </SimField>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <SimField label="Producto"><SimSelect value={product} onChange={setProduct} options={PRODUCTS} /></SimField>
+              <SimField label="Tipo"><SimSelect value={tipo} onChange={setTipo} options={["Compra", "Venta"]} /></SimField>
+            </div>
+
+            {/* TC: arriba del volumen para línea visual lógica */}
+            <SimField label="Tipo de cambio (TC)" hint="Ref. Kambista · edita si está desactualizado">
+              <input type="number" step="0.0001" value={tcManual} onChange={e => setTcManual(e.target.value)}
+                placeholder={"Spot: " + fmt.tc(window.KYO.liveSpot || window.KYO.market.spot)}
+                className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
+            </SimField>
+
+            {/* Volumen: número libre + ROF en tiempo real */}
+            <SimField label="Volumen USD">
+              <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
+                <input type="number" min={0} step={100000} value={volumeUSD}
+                  onChange={e => setVolumeUSD(Math.max(0, Number(e.target.value) || 0))}
+                  className="mono" style={{ flex: 1, height: 48, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 15, fontWeight: 700, color: "var(--ink)", outline: "none" }} />
+                <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-end", padding: "6px 14px", borderRadius: 11, border: "1.5px solid var(--green-soft)", background: "var(--green-tint)", minWidth: 88 }}>
+                  <span className="eyebrow" style={{ fontSize: 8.5, color: "var(--green-700)", letterSpacing: 0.5 }}>ROF estimado</span>
+                  <span className="mono" style={{ fontSize: 15, fontWeight: 900, color: "var(--green-700)", marginTop: 1 }}>{rof > 0 ? fmt.usd(rof) : "—"}</span>
+                </div>
+              </div>
+            </SimField>
+
+            {/* Spread propuesto: stepper entero sin coma */}
+            <SimField label="Spread propuesto" hint={client ? `Rango ${spreadRange.min}–${spreadRange.max} bps · Mediana ${client.stats.medianAccepted}` : "Selecciona un cliente"}>
+              <PrecisionSpreadInput value={spread} onChange={setSpread} min={spreadRange.min} max={spreadRange.max} client={client} />
+            </SimField>
+
+            {/* TC implícito: debajo del spread, no dentro del box */}
+            {spotUsed || window.KYO.fx ? (() => {
+              const itc = window.KYO.fx ? window.KYO.fx.impliedTc(spread, tipo, spotUsed) : null;
+              return itc ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: -8 }}>
+                  <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>TC implícito</span>
+                  <span className="mono" style={{ fontSize: 13.5, fontWeight: 800, color: "var(--blue)", background: "var(--blue-soft)", padding: "3px 10px", borderRadius: 8 }}>
+                    {window.KYO.fmt.tc(itc)}
+                  </span>
+                </div>
+              ) : null;
+            })() : null}
+
+            {/* Urgencia: 3 botones */}
+            <SimField label="Urgencia de ejecución">
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                {URGENCIES.map(u => {
+                  const on = urgency === u.key;
+                  return (
+                    <button key={u.key} onClick={() => setUrgency(u.key)} style={{
+                      padding: "10px 0", borderRadius: 10, fontSize: 13, fontWeight: 700,
+                      color: on ? "#fff" : u.color, background: on ? u.color : u.bg,
+                      border: "1.5px solid " + (on ? u.color : "transparent"), transition: "all .15s",
+                    }}>{u.key}</button>
+                  );
+                })}
+              </div>
+            </SimField>
+
+            <button onClick={runSim} disabled={!client || animating} style={{
+              width: "100%", height: 48, borderRadius: 12, fontSize: 15, fontWeight: 700, color: "#fff",
+              background: client ? "var(--green)" : "var(--muted-2)", boxShadow: client ? "0 4px 14px rgba(5,190,80,.28)" : "none",
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 10, opacity: animating ? 0.7 : 1,
+            }}>
+              {animating ? <span className="spin"><Icon name="refresh" size={18} /></span> : <Icon name="gauge" size={18} strokeWidth={2.2} />}
+              {animating ? "Cotizando…" : "Cotizar"}
+            </button>
+          </div>
+        </div>
+
+        {/* RIGHT: Arriba resumen cliente · Centro rangos · Abajo notas */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {/* ARRIBA: resumen del cliente (mismos datos que la tabla) */}
+          {client ? (() => {
+            const mpSignals = ((window.KYO.marketPulseMeta?.insights || []).concat(window.KYO.marketPulseMeta?.suggestedClients || [])).filter(s => s.cu === client.cu).slice(0, 2);
+            return (
+              <div className="card" style={{ padding: 20 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
+                  <Avatar name={client.name} size={42} />
+                  <div style={{ flex: 1, lineHeight: 1.3 }}>
+                    <div style={{ fontSize: 15.5, fontWeight: 800 }}>{client.name}</div>
+                    <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>{client.cu}{client.ejecutivo ? " · " + client.ejecutivo : ""} · {client.sector || "Cliente"}</div>
+                    {act?.rof && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--blue-tint)", color: "var(--blue)", fontWeight: 700, marginTop: 4, display: "inline-block" }}>{act.rof}</span>}
+                  </div>
+                  <button onClick={() => navigate("clients", { cu: client.cu })} style={{ fontSize: 12, fontWeight: 700, color: "var(--blue)", display: "flex", alignItems: "center", gap: 4 }}>
+                    Perfil <Icon name="arrowR" size={12} strokeWidth={2.2} />
+                  </button>
+                </div>
+                {act && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12, paddingTop: 14, borderTop: "1px solid var(--line)", marginBottom: 14 }}>
+                    <div><div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>Meses activos</div><div className="mono" style={{ fontSize: 18, fontWeight: 800, color: act.risk ? "var(--reject)" : "var(--ink)" }}>{act.activeMonths12m}/12</div></div>
+                    <div><div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>Volumen total</div><div className="mono" style={{ fontSize: 18, fontWeight: 800 }}>{fmt.usd(act.volumeUsd)}</div></div>
+                    <div><div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>Última op.</div><div className="mono" style={{ fontSize: 18, fontWeight: 800 }}>{act.monthsSinceLast != null ? (act.monthsSinceLast <= 1 ? "Este mes" : act.monthsSinceLast + " m.") : "—"}</div></div>
+                  </div>
+                )}
+                {/* Spread histórico visual */}
+                {act && act.spreadAvg?.bps != null && (
+                  <div style={{ paddingBottom: 14, marginBottom: 14, borderBottom: "1px solid var(--line)" }}>
+                    <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8 }}>Spread histórico</div>
+                    {window.SpreadRangeCell
+                      ? <SpreadRangeCell activity={act} />
+                      : <div className="mono" style={{ fontSize: 13 }}>{act.spreadMin?.bps ?? "—"} · {act.spreadAvg?.bps ?? "—"} · {act.spreadMax?.bps ?? "—"} bps</div>}
+                  </div>
+                )}
+                {act && (
+                  <div><ActivityHeatmap activity={act} size={12} /></div>
+                )}
+                {/* MarketPulse signal para este cliente */}
+                {mpSignals.length > 0 && (
+                  <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+                    <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
+                      <Icon name="globe" size={11} style={{ color: "var(--blue)" }} />MarketPulse · señal para este cliente
+                    </div>
+                    {mpSignals.map((s, i) => (
+                      <div key={i} style={{ padding: "9px 12px", borderRadius: 10, background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", marginBottom: i < mpSignals.length - 1 ? 6 : 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--blue)", marginBottom: 3 }}>{s.clientName || s.pair || "Señal macro"}</div>
+                        <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.4 }}>{s.summary || s.reason || ""}</div>
+                        {s.recommendedAction && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{s.recommendedAction}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })() : (
+            <div className="card" style={{ padding: "50px 40px", textAlign: "center" }}>
+              <div style={{ width: 60, height: 60, borderRadius: 16, background: "var(--surface-2)", display: "grid", placeItems: "center", margin: "0 auto 16px" }}>
+                <Icon name="gauge" size={28} strokeWidth={1.5} style={{ color: "var(--muted-2)" }} />
+              </div>
+              <h3 style={{ margin: "0 0 8px", fontSize: 18, fontWeight: 700, color: "var(--ink-2)" }}>Selecciona un cliente para cotizar</h3>
+              <p style={{ margin: "0 auto", maxWidth: 420, fontSize: 14, color: "var(--muted)", lineHeight: 1.55 }}>
+                El Cotizador calculará los rangos de spread y tipo de cambio recomendados según el perfil del cliente.
+              </p>
+            </div>
+          )}
+
+          {simError && (
+            <div className="card" style={{ padding: "14px 18px", background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13.5, fontWeight: 700, display: "flex", alignItems: "center", gap: 10 }}>
+              <Icon name="alert" size={18} strokeWidth={2.2} />{simError}
+            </div>
+          )}
+
+          {result && client && (
+            <>
+              {/* CENTRO: rangos de spread y TC (visual, prominente) */}
+              <div className="card fade-up" style={{ padding: 24 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 8 }}>
+                  <ProbGauge value={result.probability} size={104} label="Prob. hoy" />
+                  <div>
+                    <DecisionChip decision={result.decision} size="lg" />
+                    <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
+                    {result.vol && result.vol.available && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
+                        Vol USD/PEN 30d <b className="mono" style={{ color: "var(--ink-2)" }}>{result.vol.annualizedVolPct}%</b> · {result.vol.regime}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ borderTop: "1px solid var(--line)", paddingTop: 18, marginTop: 8 }}>
+                  <LiveSpreadPicker
+                    spread={spread}
+                    onSpread={setSpread}
+                    result={result}
+                    volumeUSD={volumeUSD}
+                    tipo={tipo}
+                    spot={spotUsed}
+                    fmt={fmt}
+                    client={client}
+                  />
+                </div>
+
+                <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+                  <button onClick={() => navigate("chat", { cu: client.cu, spread, product })} style={{ flex: 1, height: 42, borderRadius: 11, fontSize: 13.5, fontWeight: 700, color: "#fff", background: "var(--blue)", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                    <Icon name="chat" size={16} strokeWidth={2} />Abrir escenario IA
+                  </button>
+                  <button onClick={() => navigate("clients", { cu: client.cu })} style={{ flex: 1, height: 42, borderRadius: 11, fontSize: 13.5, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+                    <Icon name="user" size={16} />Ver perfil
+                  </button>
+                </div>
+              </div>
+
+              {/* ABAJO: notas IA del cliente + agregar */}
+              <CotizadorNotes client={client} />
+
+              {/* Feedback → re-entrena el modelo */}
+              <SimulatorFeedback
+                key={"fb-" + client.cu + "-" + spread + "-" + (result.probability || 0)}
+                client={client}
+                simParams={{ spread, volumeUSD, product, tipo, trader: client.stats.mainTrader, tc: spotUsed }}
+                result={result}
+              />
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes });
