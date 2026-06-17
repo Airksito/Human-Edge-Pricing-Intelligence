@@ -138,18 +138,6 @@ def _background_phase(result: dict) -> None:
         except Exception:
             logger.exception("[pipeline] marketpulse failed")
 
-    # TradeSense (solo si no hay cache)
-    if not app_state.tradesense_cache:
-        try:
-            from src.tradesense import build_tradesense
-            ts = build_tradesense(
-                app_state.payload.get("clients", []),
-                operations=[], quotes=app_state.payload.get("allQuotes", []),
-            )
-            app_state.tradesense_cache = ts
-            logger.info("[pipeline] tradesense generated")
-        except Exception:
-            logger.exception("[pipeline] tradesense failed")
 
 
 def _persist_upload(file_bytes: bytes, filename: str) -> None:

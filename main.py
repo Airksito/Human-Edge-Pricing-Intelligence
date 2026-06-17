@@ -21,7 +21,7 @@ from pipeline.orchestrator import restore_last_upload
 from state import app_state
 
 # Importar routers
-from api import data, market, marketpulse, tradesense, featured, leads, quotes, pricing, ai
+from api import data, market, marketpulse, featured, quotes, pricing, ai
 
 logging.basicConfig(
     level=logging.INFO,
@@ -70,9 +70,7 @@ if config.WEB_DIR.exists():
 app.include_router(data.router)
 app.include_router(market.router)
 app.include_router(marketpulse.router)
-app.include_router(tradesense.router)
 app.include_router(featured.router)
-app.include_router(leads.router)
 app.include_router(quotes.router)
 app.include_router(pricing.router)
 app.include_router(ai.router)

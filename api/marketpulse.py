@@ -6,8 +6,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from state import app_state
-from db.connection import get_conn
-import db.uleads as udb
 
 router = APIRouter()
 
@@ -26,9 +24,9 @@ async def get_insights(request: Request):
 
 @router.post("/api/marketpulse/refresh")
 async def refresh(request: Request):
-    data     = await request.json()
-    use_ai   = data.get("use_ai", True)
-    filters  = data.get("filters", {})
+    data    = await request.json()
+    use_ai  = data.get("use_ai", True)
+    filters = data.get("filters", {})
     try:
         from src.marketpulse import build_marketpulse
         result = build_marketpulse(_clients(), filters=filters, use_ai=use_ai)
@@ -51,9 +49,6 @@ async def suggest(request: Request):
         from src.marketpulse import build_suggested_clients
         sugg = build_suggested_clients(_clients(), data.get("insights", []))
         app_state.mp_suggestions = sugg
-        # Upsert en DB
-        if sugg:
-            udb.upsert(get_conn(), sugg)
         return {"suggestions": sugg, "count": len(sugg)}
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
@@ -61,7 +56,7 @@ async def suggest(request: Request):
 
 @router.get("/api/marketpulse/export")
 async def export_mp():
-    cache = app_state.marketpulse_cache or {}
+    cache    = app_state.marketpulse_cache or {}
     insights = cache.get("insights", [])
     if not insights:
         raise HTTPException(404, "No insights to export")

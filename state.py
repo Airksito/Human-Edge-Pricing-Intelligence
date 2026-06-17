@@ -44,7 +44,6 @@ class AppState:
 
     # Caches IA (refresco bajo demanda)
     marketpulse_cache: dict | None = None
-    tradesense_cache:  dict | None = None
     mp_suggestions:    list | None = None
 
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -63,7 +62,7 @@ class AppState:
             self.profiles = self.payload = None
             self.model = self.model_results = None
             self.featured_model = self.featured_cache = None
-            self.marketpulse_cache = self.tradesense_cache = None
+            self.marketpulse_cache = None
             self.mp_suggestions = None
 
     def to_status_dict(self) -> dict:

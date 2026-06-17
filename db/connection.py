@@ -40,25 +40,9 @@ MIGRATIONS = [
       tipo TEXT, volumen_usd REAL, spread REAL, tc REAL, estado TEXT, trader TEXT, canal TEXT,
       motivo_rechazo TEXT, spread_competidor REAL, contraoferta REAL, notas TEXT,
       sim_meta TEXT, source TEXT, created_at TEXT, updated_at TEXT)""",
-    """CREATE TABLE IF NOT EXISTS lead_ops (
-      id TEXT PRIMARY KEY, fecha TEXT, cu TEXT, cliente TEXT, moneda TEXT, producto TEXT,
-      tipo_op TEXT, monto_usd REAL, trader TEXT, segmento TEXT, subsegmento TEXT, rof TEXT)""",
-    """CREATE TABLE IF NOT EXISTS lead_tracking (
-      cu TEXT PRIMARY KEY, estado TEXT, notas TEXT, proxima_accion TEXT,
-      fecha_accion TEXT, trader TEXT, updated_at TEXT)""",
-    """CREATE TABLE IF NOT EXISTS lead_events (
-      id TEXT PRIMARY KEY, cu TEXT, fecha TEXT, tipo TEXT, detalle TEXT,
-      estado TEXT, proxima_accion TEXT, fecha_accion TEXT, trader TEXT, created_at TEXT)""",
-    """CREATE TABLE IF NOT EXISTS unified_leads (
-      id TEXT PRIMARY KEY, tag TEXT, cu TEXT, cliente TEXT, producto TEXT, moneda TEXT,
-      insight TEXT, urgencia TEXT, confianza REAL, fuente TEXT, explicacion TEXT, accion TEXT,
-      lead_type TEXT, trader TEXT, cartera TEXT, ejecutivo TEXT, estado TEXT,
-      created_at TEXT, updated_at TEXT)""",
     """CREATE TABLE IF NOT EXISTS chats (
       id TEXT PRIMARY KEY, cu TEXT, nombre_cliente TEXT, contenido TEXT, fecha TEXT, created_at TEXT)""",
-    "CREATE INDEX IF NOT EXISTS idx_quotes_cu     ON quotes(cu)",
-    "CREATE INDEX IF NOT EXISTS idx_ulead_cu      ON unified_leads(cu)",
-    "CREATE INDEX IF NOT EXISTS idx_ulead_estado  ON unified_leads(estado)",
+    "CREATE INDEX IF NOT EXISTS idx_quotes_cu ON quotes(cu)",
 ]
 
 
