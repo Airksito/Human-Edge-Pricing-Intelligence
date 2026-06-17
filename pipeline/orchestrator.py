@@ -120,10 +120,12 @@ def _background_phase(result: dict) -> None:
 
     # Featured
     try:
-        from src.featured import build_featured_predictions, load_or_train_featured_model
-        fm = load_or_train_featured_model(cl.df, tx)
+        from src.featured import train_featured_models, predict_featured, save_cached_featured
+        fm = train_featured_models(cl.df)
         app_state.featured_model = fm
-        app_state.featured_cache = build_featured_predictions(cl.df, fm)
+        cache = predict_featured(cl.df, fm)
+        app_state.featured_cache = cache
+        save_cached_featured(cache)
         logger.info("[pipeline] featured done")
     except Exception:
         logger.exception("[pipeline] featured failed")

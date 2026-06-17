@@ -84,14 +84,14 @@ def build_client_activity(
         margin=("_margin", "sum"), compra=("_compra", "sum"),
     )
 
-    rof_by_cu: dict = {}
-    if "rof" in df.columns:
-        rof_df = df[["cu", "rof"]].copy()
-        rof_df["rof"] = rof_df["rof"].astype(str).str.strip()
-        rof_df = rof_df[~rof_df["rof"].isin({"", "nan", "None", "NaN"})]
-        for cu_val, grp in rof_df.groupby("cu"):
-            modes = grp["rof"].mode()
-            if len(modes): rof_by_cu[str(cu_val)] = str(modes.iloc[0])
+    # Stats últimos 3 meses
+    cutoff_3m = pd.Timestamp(_shift_month(today, -3))
+    df3 = df[df["fecha_laboral"] >= cutoff_3m]
+    g3  = df3.groupby("cu", sort=False)
+    agg3 = g3.agg(
+        spread_min=("spread", "min"), spread_avg=("spread", "mean"), spread_max=("spread", "max"),
+        vol_sum=("volumen_usd", "sum"), margin=("_margin", "sum"),
+    ) if len(df3) else pd.DataFrame()
 
     for cu, row in agg.iterrows():
         cu = str(cu)
@@ -117,6 +117,12 @@ def build_client_activity(
         margin_usd = float(row["margin"] or 0.0)
         total      = int(row["total"])
         compra     = int(row["compra"])
+
+        # 3-month stats
+        r3 = agg3.loc[cu] if cu in agg3.index else None
+        vol3 = float(r3["vol_sum"]) if r3 is not None and pd.notna(r3["vol_sum"]) else 0.0
+        margin3 = float(r3["margin"]) if r3 is not None and pd.notna(r3["margin"]) else 0.0
+
         out[cu] = {
             "monthly": monthly, "activeMonths12m": sum(1 for m in monthly if m["active"]),
             "operatedMonths": all_active, "totalOps": total,
@@ -126,12 +132,15 @@ def build_client_activity(
             "spreadMin": sv(float(row["spread_min"]) if pd.notna(row["spread_min"]) else None),
             "spreadAvg": sv(float(row["spread_avg"]) if pd.notna(row["spread_avg"]) else None),
             "spreadMax": sv(float(row["spread_max"]) if pd.notna(row["spread_max"]) else None),
+            "spreadMin3m": sv(float(r3["spread_min"]) if r3 is not None and pd.notna(r3["spread_min"]) else None),
+            "spreadAvg3m": sv(float(r3["spread_avg"]) if r3 is not None and pd.notna(r3["spread_avg"]) else None),
+            "spreadMax3m": sv(float(r3["spread_max"]) if r3 is not None and pd.notna(r3["spread_max"]) else None),
             "volumeUsd": round(vol_usd, 2),
             "volumePen": round(vol_usd * fx, 2) if fx else None,
-            "marginUsd": round(margin_usd, 2),
-            "marginPen": round(margin_usd * fx, 2) if fx else None,
+            "volumeUsd3m": round(vol3, 2),
+            "totalRevenue": round(margin_usd, 2),
+            "totalRevenue3m": round(margin3, 2),
             "fx": round(fx, 4) if fx else None,
             "compraOps": compra, "ventaOps": total - compra,
-            "rof": rof_by_cu.get(cu),
         }
     return out

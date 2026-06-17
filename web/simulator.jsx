@@ -131,7 +131,7 @@ function PrecisionSpreadInput({ value, onChange, min, max, client }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      {/* Big spread display — span (no locale comma) */}
+      {/* Big spread display */}
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", background: "var(--surface-2)", border: "2px solid " + (client ? zone.color : "var(--line)"), borderRadius: 14, transition: "border-color .2s" }}>
         <button onClick={() => bump(-step)} style={stepBtn}>−</button>
         <div style={{ flex: 1, display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8 }}>
@@ -140,42 +140,8 @@ function PrecisionSpreadInput({ value, onChange, min, max, client }) {
         </div>
         <button onClick={() => bump(step)} style={stepBtn}>+</button>
       </div>
-
-      {/* Zone pill only — TC goes below as separate row */}
+      {/* Zone pill */}
       {client && <span className="pill" style={{ background: zone.bg, color: zone.color, fontSize: 12, fontWeight: 700, padding: "4px 12px", alignSelf: "flex-start" }}>{zone.label}</span>}
-
-      {/* Gradient bar + historical markers */}
-      <div style={{ paddingBottom: act && histMin != null ? 24 : 6 }}>
-        <div style={{ position: "relative", height: 10, borderRadius: 99 }}>
-          <div style={{ height: 10, borderRadius: 99, background: bar, opacity: 0.88 }} />
-          <div style={{ position: "absolute", top: -4, left: `calc(${pct}% - 9px)`, width: 18, height: 18, borderRadius: 99, background: "#fff", border: "3px solid " + (client ? zone.color : "var(--green)"), boxShadow: "0 2px 6px rgba(0,0,0,.2)", transition: "left .1s, border-color .2s" }} />
-          {act && histMin != null && (
-            <>
-              <div style={{ position: "absolute", left: posOf(histMin), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-                <div style={{ width: 1.5, height: 8, background: "var(--green-700)" }} />
-                <span className="mono" style={{ fontSize: 9.5, color: "var(--green-700)", fontWeight: 800, whiteSpace: "nowrap" }}>Mín {histMin}</span>
-              </div>
-              {histAvg != null && (
-                <div style={{ position: "absolute", left: posOf(histAvg), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-                  <div style={{ width: 1.5, height: 8, background: "var(--ink-2)" }} />
-                  <span className="mono" style={{ fontSize: 9.5, color: "var(--ink-2)", fontWeight: 800, whiteSpace: "nowrap" }}>Prom {histAvg}</span>
-                </div>
-              )}
-              {histMax != null && (
-                <div style={{ position: "absolute", left: posOf(histMax), bottom: -20, transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-                  <div style={{ width: 1.5, height: 8, background: "var(--gold-600)" }} />
-                  <span className="mono" style={{ fontSize: 9.5, color: "var(--gold-600)", fontWeight: 800, whiteSpace: "nowrap" }}>Máx {histMax}</span>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-        {!act && (
-          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 10, color: "var(--muted-2)" }}>
-            <span className="mono">{min}</span><span className="mono">{max} bps</span>
-          </div>
-        )}
-      </div>
     </div>
   );
 }
@@ -708,7 +674,7 @@ function SimulatorView({ navigate, initialCU }) {
                   <div style={{ flex: 1, lineHeight: 1.3 }}>
                     <div style={{ fontSize: 15.5, fontWeight: 800 }}>{client.name}</div>
                     <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>{client.cu}{client.ejecutivo ? " · " + client.ejecutivo : ""} · {client.sector || "Cliente"}</div>
-                    {act?.rof && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--blue-tint)", color: "var(--blue)", fontWeight: 700, marginTop: 4, display: "inline-block" }}>{act.rof}</span>}
+                    {act?.totalRevenue > 0 && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--green-soft)", color: "var(--green-700)", fontWeight: 700, marginTop: 4, display: "inline-block" }}>ROF Total: {fmt.usd(act.totalRevenue)}</span>}
                   </div>
                   <button onClick={() => navigate("clients", { cu: client.cu })} style={{ fontSize: 12, fontWeight: 700, color: "var(--blue)", display: "flex", alignItems: "center", gap: 4 }}>
                     Perfil <Icon name="arrowR" size={12} strokeWidth={2.2} />
@@ -721,13 +687,39 @@ function SimulatorView({ navigate, initialCU }) {
                     <div><div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>Última op.</div><div className="mono" style={{ fontSize: 18, fontWeight: 800 }}>{act.monthsSinceLast != null ? (act.monthsSinceLast <= 1 ? "Este mes" : act.monthsSinceLast + " m.") : "—"}</div></div>
                   </div>
                 )}
-                {/* Spread histórico visual */}
+                {/* Spread histórico: 3 tarjetas histórico + 3 tarjetas 3 meses */}
                 {act && act.spreadAvg?.bps != null && (
                   <div style={{ paddingBottom: 14, marginBottom: 14, borderBottom: "1px solid var(--line)" }}>
                     <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8 }}>Spread histórico</div>
-                    {window.SpreadRangeCell
-                      ? <SpreadRangeCell activity={act} />
-                      : <div className="mono" style={{ fontSize: 13 }}>{act.spreadMin?.bps ?? "—"} · {act.spreadAvg?.bps ?? "—"} · {act.spreadMax?.bps ?? "—"} bps</div>}
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+                      {[
+                        { label: "Mín cobrado", val: act.spreadMin?.bps, color: "var(--accept)" },
+                        { label: "Promedio", val: act.spreadAvg?.bps, color: "var(--ink-2)" },
+                        { label: "Máx histórico", val: act.spreadMax?.bps, color: "var(--gold-600)" },
+                      ].map(({ label, val, color }) => (
+                        <div key={label} style={{ background: "var(--surface-2)", borderRadius: 10, padding: "8px 10px", textAlign: "center" }}>
+                          <div className="eyebrow" style={{ fontSize: 9, color: "var(--muted)", marginBottom: 4 }}>{label}</div>
+                          <div className="mono" style={{ fontSize: 15, fontWeight: 800, color }}>{val != null ? val.toFixed(1) : "—"} <span style={{ fontSize: 10, fontWeight: 500 }}>bps</span></div>
+                        </div>
+                      ))}
+                    </div>
+                    {act.spreadAvg3m?.bps != null && (
+                      <>
+                        <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, color: "var(--blue)" }}>Últimos 3 meses</div>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                          {[
+                            { label: "Mín cobrado", val: act.spreadMin3m?.bps, color: "var(--accept)" },
+                            { label: "Promedio", val: act.spreadAvg3m?.bps, color: "var(--ink-2)" },
+                            { label: "Máx histórico", val: act.spreadMax3m?.bps, color: "var(--gold-600)" },
+                          ].map(({ label, val, color }) => (
+                            <div key={label} style={{ background: "var(--blue-tint)", borderRadius: 10, padding: "8px 10px", textAlign: "center" }}>
+                              <div className="eyebrow" style={{ fontSize: 9, color: "var(--muted)", marginBottom: 4 }}>{label}</div>
+                              <div className="mono" style={{ fontSize: 15, fontWeight: 800, color }}>{val != null ? val.toFixed(1) : "—"} <span style={{ fontSize: 10, fontWeight: 500 }}>bps</span></div>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
                 {act && (

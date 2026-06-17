@@ -3,6 +3,7 @@ Migrado de web_server._build_frontend_payload + helpers.
 """
 
 from __future__ import annotations
+import math
 import numpy as np
 import pandas as pd
 
@@ -40,7 +41,9 @@ def build(
 
     df = clean.df
     products = [p for p in config.PRODUCT_CATALOG if p in set(df["producto"].dropna().astype(str))] if "producto" in df else config.PRODUCT_CATALOG
-    traders  = sorted(df["trader"].dropna().unique().tolist()) if "trader" in df else config.TRADERS
+    # Si no hay columna trader pero sí cartera, usar cartera como dimensión de filtro
+    trader_col = "trader" if "trader" in df.columns else ("cartera" if "cartera" in df.columns else None)
+    traders  = sorted(df[trader_col].dropna().unique().tolist()) if trader_col else config.TRADERS
     channels = sorted(set(df["canal"].dropna().astype(str).tolist()) | set(config.CHANNELS)) if "canal" in df else config.CHANNELS
     tipo     = sorted(set(df["tipo_ope"].dropna().astype(str).tolist()) | set(config.TIPO)) if "tipo_ope" in df else config.TIPO
 
@@ -136,13 +139,20 @@ def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: i
     def _num(name, nd=None):
         if name not in df.columns:
             return [0.0] * n
-        v = pd.to_numeric(df[name], errors="coerce").fillna(0.0)
+        v = pd.to_numeric(df[name], errors="coerce").fillna(0.0).replace([np.inf, -np.inf], 0.0)
         return (v.round(nd) if nd is not None else v).astype(float).tolist()
+
+    def _safe_float(v):
+        try:
+            f = float(v)
+            return 0.0 if (math.isnan(f) or math.isinf(f)) else f
+        except Exception:
+            return 0.0
 
     fecha_dt = pd.to_datetime(df["fecha_laboral"], errors="coerce") if "fecha_laboral" in df.columns else pd.Series([pd.NaT]*n)
     date_disp = fecha_dt.dt.strftime("%d %b").where(fecha_dt.notna(), "—").tolist()
     cu     = [str(x) for x in df["cu"].tolist()]
-    ticket = df["ticket"].astype(str).tolist() if "ticket" in df.columns else [""] * n
+    ticket = _str("ticket", "")
     prod, pair, tipo = _str("producto","Spot"), _str("moneda","USD/PEN"), _str("tipo_ope","Compra")
     vol, spread      = _num("volumen_usd"), _num("spread", 1)
     trader, canal    = _str("trader","Mesa FX"), _str("canal","Mesa de dinero")

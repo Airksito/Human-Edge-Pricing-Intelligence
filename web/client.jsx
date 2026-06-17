@@ -231,10 +231,13 @@ function ClientsRoster({ navigate }) {
               </div>
             </div>
             <ActivityHeatmap activity={act} />
-            <div>
-              {act?.rof ? (
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 8px", background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)", fontWeight: 700 }}>{act.rof}</span>
+            <div style={{ lineHeight: 1.3 }}>
+              {act?.totalRevenue > 0 ? (
+                <span className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--green-700)" }}>{fmt.usd(act.totalRevenue)}</span>
               ) : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>}
+              {act?.totalRevenue3m > 0 && (
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>3M: {fmt.usd(act.totalRevenue3m)}</div>
+              )}
             </div>
             <SpreadRangeCell activity={act} />
             <div style={{ lineHeight: 1.3 }}>

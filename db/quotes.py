@@ -80,12 +80,19 @@ def upsert_many(conn: sqlite3.Connection, rows: list[dict]) -> int:
 
 def upsert_from_df(conn: sqlite3.Connection, df: pd.DataFrame) -> int:
     col_map = {"nombre_cliente": "cliente", "tipo_ope": "tipo", "ticket": "id", "fecha_laboral": "fecha"}
+    rev = {v: k for k, v in col_map.items()}
     rows = []
     for _, r in df.iterrows():
         rec: dict = {}
         for col in COLUMNS:
-            src = {v: k for k, v in col_map.items()}.get(col, col)
-            rec[col] = r.get(src) if src in r.index else r.get(col)
+            src = rev.get(col, col)
+            val = r.get(src) if src in r.index else r.get(col)
+            # Convert pandas Timestamp / numpy types to Python primitives for SQLite
+            if hasattr(val, "isoformat"):
+                val = val.isoformat()
+            elif hasattr(val, "item"):
+                val = val.item()
+            rec[col] = val
         rec["estado"] = "ejecutado"
         rec["source"] = "upload"
         rows.append(rec)

@@ -54,19 +54,7 @@ app = FastAPI(
 
 app.add_middleware(GZipMiddleware, minimum_size=config.GZIP_MIN_SIZE)
 
-# Frontend estático
-if config.WEB_DIR.exists():
-    app.mount("/web", StaticFiles(directory=str(config.WEB_DIR)), name="web")
-
-    @app.get("/")
-    async def index():
-        return FileResponse(str(config.WEB_DIR / "index.html"))
-
-    @app.get("/KYO.html")
-    async def kyo_html():
-        return FileResponse(str(config.WEB_DIR / "KYO.html"))
-
-# Registrar routers
+# Registrar routers (ANTES del mount estático para que /api/* no sea interceptado)
 app.include_router(data.router)
 app.include_router(market.router)
 app.include_router(marketpulse.router)
@@ -74,7 +62,6 @@ app.include_router(featured.router)
 app.include_router(quotes.router)
 app.include_router(pricing.router)
 app.include_router(ai.router)
-
 
 @app.get("/api/health")
 async def health():
@@ -84,6 +71,10 @@ async def health():
         "model_status": app_state.model_status.value,
         "filename":     app_state.filename,
     }
+
+# Frontend estático montado en raíz — actúa como fallback tras las rutas de API
+if config.WEB_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(config.WEB_DIR), html=True), name="web")
 
 
 if __name__ == "__main__":

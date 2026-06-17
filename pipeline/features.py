@@ -102,7 +102,7 @@ def _build_client_features(df: pd.DataFrame) -> pd.DataFrame:
         "main_moneda":        _mode("moneda").values,
         "main_tipo_ope":      _mode("tipo_ope").values,
         "main_canal":         _mode("canal").values,
-        "main_trader":        _mode("trader").values,
+        "main_trader":        (_mode("trader") if "trader" in df.columns else _mode("cartera")).values,
         "total_transactions": total_tx.values,
         "total_volume_usd":   vol_sum.fillna(0.0).astype(float).values,
         "avg_volume_usd":     vol_mean.fillna(0.0).astype(float).values,

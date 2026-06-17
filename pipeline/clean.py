@@ -83,6 +83,21 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
     str_cols = [c for c in df.columns if df[c].dtype == object]
     for col in str_cols:
         df[col] = df[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
+
+    # Normalizar CU: strip .0, zero-pad a 7 dígitos (formato bancario peruano: "0060657")
+    if "cu" in df.columns:
+        def _fmt_cu(v):
+            if v is None or str(v) in ("None", "nan", ""):
+                return None
+            s = str(v).strip()
+            # Quitar decimales si es entero flotante ("60657.0" → "60657")
+            if s.endswith(".0"):
+                s = s[:-2]
+            # Zero-pad a 7 dígitos si es numérico
+            if s.isdigit() and len(s) < 7:
+                s = s.zfill(7)
+            return s
+        df["cu"] = df["cu"].apply(_fmt_cu)
     return df
 
 
