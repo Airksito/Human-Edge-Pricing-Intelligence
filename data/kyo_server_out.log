@@ -1,6 +1,0 @@
-2026-06-17 10:00:16,723 [kyo] INFO [kyo] starting on port 8502
-2026-06-17 10:00:16,807 [kyo.db] INFO [db] 3 migration(s) applied
-2026-06-17 10:00:16,807 [kyo.db] INFO [db] connected: C:\Users\bp3728\Documents\GitHub\KYO2\data\kyo_data.db
-2026-06-17 10:00:16,830 [kyo] INFO [kyo] shutdown
-2026-06-17 10:00:51,360 [kyo] INFO [kyo] starting on port 8502
-2026-06-17 10:00:51,376 [kyo.db] INFO [db] connected: C:\Users\bp3728\Documents\GitHub\KYO2\data\kyo_data.db

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Data / runtime
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.log
+data/uploads/
+data/featured_model.pkl
+data/featured_cache.json
+data/mp_suggestions.json
+data/last_upload.*
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
