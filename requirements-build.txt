@@ -1,0 +1,4 @@
+# Dependencias SOLO para construir el ejecutable (no se usan en runtime).
+# Instalar con:  .venv\Scripts\pip install -r requirements-build.txt
+pyinstaller>=6.10
+pillow>=10.0        # generar el icono kyo.ico

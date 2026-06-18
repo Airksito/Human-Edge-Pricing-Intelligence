@@ -5,8 +5,11 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+
+# PyInstaller (artefactos de empaquetado — se regeneran con build.bat)
 dist/
 build/
+*.zip
 
 # Data / runtime
 data/*.db

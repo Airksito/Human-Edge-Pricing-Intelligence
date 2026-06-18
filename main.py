@@ -36,7 +36,7 @@ logger = logging.getLogger("kyo")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"[kyo] starting on port {config.PORT}")
+    logger.info("[kyo] starting")
     db_connect(config.DB_PATH)
     restore_last_upload()
     yield
