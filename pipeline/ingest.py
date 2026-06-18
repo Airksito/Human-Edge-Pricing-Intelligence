@@ -34,6 +34,11 @@ def _load_excel(file_bytes: bytes, warnings: list[str]) -> pd.DataFrame:
         try:
             kw = {"engine": engine} if engine else {}
             df = pd.read_excel(buf, **kw)
+            # Eliminar columnas duplicadas (mantener primera aparición)
+            if df.columns.duplicated().any():
+                n_dup = int(df.columns.duplicated().sum())
+                warnings.append(f"{n_dup} columnas duplicadas eliminadas")
+                df = df.loc[:, ~df.columns.duplicated(keep="first")]
             return df
         except Exception as exc:
             buf.seek(0)

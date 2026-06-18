@@ -337,6 +337,55 @@
       );
     }
 
+    /* Error boundary: si una vista lanza en render, en vez de dejar la app
+       en blanco mostramos una tarjeta y el resto de la UI (sidebar) sigue viva.
+       Se resetea con la prop `resetKey` (la vista activa). */
+    class ViewErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      componentDidCatch(error, info) {
+        try { console.error("[KYO] vista falló:", error, info && info.componentStack); } catch (e) {}
+      }
+      componentDidUpdate(prev) {
+        if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+      }
+      render() {
+        if (!this.state.error) return this.props.children;
+        const msg = (this.state.error && (this.state.error.message || String(this.state.error))) || "Error desconocido";
+        return (
+          <div style={{ minHeight: "60vh", display: "grid", placeItems: "center", padding: 32 }}>
+            <div className="card fade-up" style={{ width: "min(480px, 100%)", padding: 28, textAlign: "center" }}>
+              <div style={{ width: 52, height: 52, borderRadius: 14, display: "inline-grid", placeItems: "center", background: "var(--reject-soft)", color: "var(--reject)", marginBottom: 14 }}>
+                <Icon name="alert" size={26} strokeWidth={2} />
+              </div>
+              <h2 style={{ margin: "0 0 8px", fontSize: 19, fontWeight: 800 }}>Algo salió mal en esta vista</h2>
+              <p style={{ margin: "0 0 18px", fontSize: 13.5, color: "var(--muted)", lineHeight: 1.5 }}>
+                Pudiste haber llegado a un estado sin datos suficientes. Puedes volver al inicio o recargar.
+              </p>
+              <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
+                <button onClick={() => { this.setState({ error: null }); if (this.props.onHome) this.props.onHome(); }}
+                  style={{ height: 42, padding: "0 20px", borderRadius: 11, background: "var(--green)", color: "#fff", fontSize: 14, fontWeight: 800 }}>
+                  Volver al inicio
+                </button>
+                <button onClick={() => window.location.reload()}
+                  style={{ height: 42, padding: "0 20px", borderRadius: 11, background: "var(--surface-2)", color: "var(--ink-2)", border: "1px solid var(--line)", fontSize: 14, fontWeight: 700 }}>
+                  Recargar
+                </button>
+              </div>
+              <details style={{ marginTop: 16, textAlign: "left" }}>
+                <summary style={{ cursor: "pointer", fontSize: 11.5, color: "var(--muted-2)" }}>Detalle técnico</summary>
+                <pre className="mono" style={{ fontSize: 10.5, color: "var(--muted)", whiteSpace: "pre-wrap", marginTop: 8 }}>{msg}</pre>
+              </details>
+            </div>
+          </div>
+        );
+      }
+    }
+
+    /* Renderiza la vista DENTRO del subárbol del boundary: así cualquier throw
+       de renderView() (incluido el switch) ocurre en un descendiente y SÍ se atrapa. */
+    function ViewHost({ render }) { return render(); }
+
     function App() {
       const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
       // Popup mode: opened as a separate browser window for one client's detail.
@@ -606,7 +655,9 @@
             </div>
             <Ticker />
             <main className="app-main" key={dataVersion + ":" + view + ":" + (viewParams.cu || "")} id="kyo-main" style={{ padding: view === "chat" ? "20px 28px 8px" : "24px 32px 40px" }}>
-              {renderView()}
+              <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")}>
+                <ViewHost render={renderView} />
+              </ViewErrorBoundary>
             </main>
           </div>
         );
@@ -619,7 +670,9 @@
             <Ticker />
             <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => {}} />
             <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: view === "chat" ? "20px 28px 8px" : "24px 32px 40px" }}>
-              {renderView()}
+              <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")} onHome={() => navigate("home")}>
+                <ViewHost render={renderView} />
+              </ViewErrorBoundary>
             </main>
           </div>
 

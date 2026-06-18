@@ -27,7 +27,7 @@ COLUMN_MAP: dict[str, str] = {
     "volumen usd": "volumen_usd", "monto usd": "volumen_usd",
     "spread": "spread", "canal": "canal", "ticket": "ticket",
     "trader": "trader", "cartera actual": "cartera", "cartera": "cartera", "ejecutivo": "ejecutivo",
-    "trader cartera actual": "cartera", "nivel 1": "cartera", "nivel 2": "ejecutivo",
+    "trader cartera actual": "cartera",
     "usd/pen": "usd_pen", "tc": "usd_pen", "tipo de cambio": "usd_pen",
     "level": "level", "level 2": "level2", "rof": "rof",
 }

@@ -37,7 +37,7 @@ def restore_last_upload() -> None:
             meta_file = config.LAST_UPLOAD_META
             filename = "last_upload.xlsx"
             if meta_file.exists():
-                filename = json.loads(meta_file.read_text()).get("filename", filename)
+                filename = json.loads(meta_file.read_text(encoding="utf-8-sig")).get("filename", filename)
             run_upload(config.LAST_UPLOAD_BIN.read_bytes(), filename)
             logger.info(f"[pipeline] restored: {filename}")
         except Exception:

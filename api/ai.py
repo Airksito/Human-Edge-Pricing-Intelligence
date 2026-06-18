@@ -11,8 +11,33 @@ router = APIRouter()
 async def scenario_chat(request: Request):
     data = await request.json()
     try:
-        from src.scenario_chat import handle_scenario_chat
-        result = handle_scenario_chat(data, app_state.payload, app_state.model_results)
+        from src.scenario_chat import build_scenario_response
+        from services.pricing import generate_spread_scenarios
+
+        clients     = (app_state.payload or {}).get("clients", [])
+        mp_insights = (app_state.marketpulse_cache or {}).get("insights", [])
+
+        def simulate_fn(offer: dict) -> dict | None:
+            try:
+                cu = offer.get("cu")
+                client = next((c for c in clients if c["cu"] == cu), None)
+                if not client:
+                    return None
+                from services.ml import predict_spread
+                bench = predict_spread(app_state.model_results or {}, offer) if app_state.model_results else None
+                return generate_spread_scenarios(client, offer, bench)
+            except Exception:
+                return None
+
+        result = build_scenario_response(
+            message     = data.get("message", ""),
+            clients     = clients,
+            simulate_fn = simulate_fn,
+            marketpulse = mp_insights,
+            selected_cu = data.get("selectedCu", data.get("selected_cu", "")),
+            user        = data.get("user"),
+            use_ai      = data.get("useAi", data.get("use_ai", True)),
+        )
         return result
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
@@ -21,29 +46,49 @@ async def scenario_chat(request: Request):
 @router.post("/api/ai/notes-summary")
 async def notes_summary(request: Request):
     data = await request.json()
+    client_name = data.get("clientName", "")
+    notes       = data.get("notes", [])
+    scores      = data.get("scores", {})
+
+    if not notes:
+        return {"summary": None}
+
+    # Intentar con IA local
     try:
-        from src.scenario_chat import generate_notes_summary
-        result = generate_notes_summary(data)
-        return result
-    except Exception as exc:
-        raise HTTPException(500, str(exc)) from exc
+        from src.local_ai import chat_once, status as ai_status
+        st = ai_status()
+        if st.get("available"):
+            notes_text = "\n".join(f"- [{n.get('date','')}] {n.get('text','')}" for n in notes[:10])
+            system = "Eres un asistente de mesa FX. Resume en 2-3 líneas las notas de un cliente para un trader."
+            user_msg = f"Cliente: {client_name}\nNotas:\n{notes_text}\nResumen ejecutivo:"
+            reply = chat_once(system, user_msg, num_predict=200)
+            if reply:
+                return {"summary": reply.strip()}
+    except Exception:
+        pass
+
+    # Fallback rule-based
+    if notes:
+        last = notes[-1]
+        summary = f"{len(notes)} nota(s) registradas. Última: {last.get('text', '')[:120]}"
+        return {"summary": summary}
+    return {"summary": None}
 
 
 @router.get("/api/local-ai/status")
 async def local_ai_status():
     try:
-        from src.local_ai import get_status
-        return get_status()
+        from src.local_ai import status
+        return status()
     except Exception:
         return {"available": False, "model": None, "error": "local_ai module unavailable"}
 
 
 @router.post("/api/local-ai/bootstrap")
 async def local_ai_bootstrap(request: Request):
-    data = await request.json()
     try:
         from src.local_ai import bootstrap
-        return bootstrap(data.get("model"))
+        return bootstrap()
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
 
@@ -52,20 +97,28 @@ async def local_ai_bootstrap(request: Request):
 async def get_chats(request: Request):
     cu = request.query_params.get("cu")
     try:
-        from src.chats_db import get_chats
+        from src.chats_db import chats_for_client, chat_stats
         from db.connection import get_conn
-        return get_chats(get_conn(), cu=cu)
+        conn = get_conn()
+        chats = chats_for_client(conn, cu) if cu else []
+        stats = chat_stats(conn, cu) if cu else {}
+        return {"chats": chats, "stats": stats}
     except Exception:
-        return {"chats": []}
+        return {"chats": [], "stats": {}}
 
 
 @router.post("/api/chats/upload")
 async def upload_chats(request: Request):
     body = await request.body()
     try:
-        from src.chats_db import import_chats
+        from src.chats_db import parse_chat_rows, upsert_chats, init_schema
         from db.connection import get_conn
-        result = import_chats(get_conn(), body)
-        return result
+        import pandas as pd, io
+        conn = get_conn()
+        init_schema(conn)
+        df   = pd.read_csv(io.BytesIO(body), sep=None, engine="python")
+        rows = parse_chat_rows(df)
+        count = upsert_chats(conn, rows)
+        return {"ok": True, "inserted": count}
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc

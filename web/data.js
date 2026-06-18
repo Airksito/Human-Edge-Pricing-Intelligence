@@ -1061,16 +1061,29 @@
         body: JSON.stringify({ operations: ops, horizon }),
       });
       data = await resp.json();
-      if (data && Array.isArray(data.clients)) {
-        const byCu = {};
-        allCurrentClients().forEach(c => { byCu[c.cu] = c; });
-        data.clients.forEach(row => {
-          const c = byCu[row.cu];
-          if (c) { row.name = c.name; row.cartera = clientCartera(c); row.ejecutivo = c.ejecutivo || ""; }
-        });
-      }
     }
     if (!data || data.ok === false) throw new Error((data && data.error) || "Featured no disponible.");
+    // Enriquecer cada fila con datos del cliente (nombre, cartera, stats) en
+    // AMBOS modos: el payload de /api/featured solo trae el CU.
+    if (data && Array.isArray(data.clients)) {
+      const byCu = {};
+      allCurrentClients().forEach(c => { byCu[c.cu] = c; });
+      data.clients.forEach(row => {
+        const c = byCu[row.cu];
+        if (c) {
+          row.name = c.name;
+          row.cartera = clientCartera(c);
+          row.ejecutivo = c.ejecutivo || "";
+          row.segment = c.segment || c.arch || "";
+          row.acceptanceRate = c.stats ? c.stats.acceptanceRate : null;
+          row.medianSpread = c.stats ? c.stats.medianAccepted : null;
+          row.lastOp = c.activity ? c.activity.lastOp : null;
+          row.monthsSinceLast = c.activity ? c.activity.monthsSinceLast : null;
+          row.avgTicket = c.stats ? c.stats.avgTicketUSD : null;
+          row.totalVolumeUSD = c.stats ? c.stats.totalVolumeUSD : null;
+        }
+      });
+    }
     cache[key] = data;
     return data;
   }

@@ -400,22 +400,43 @@ function ClientsFeaturedView({ navigate }) {
           const pct = Math.round((r.probability || 0) * 100);
           const probCol = pct >= 65 ? "var(--green-700)" : pct >= 40 ? "var(--gold-600)" : "var(--muted)";
           const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
+          const lastTxt = r.monthsSinceLast == null ? null
+            : r.monthsSinceLast <= 0 ? "operó este mes"
+            : r.monthsSinceLast === 1 ? "hace 1 mes"
+            : "hace " + r.monthsSinceLast + " meses";
           return (
-            <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} className="card" style={{ padding: "16px 16px 12px", textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 9, transition: "box-shadow .15s, transform .15s" }}
+            <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} className="card" style={{ padding: "15px 15px 12px", textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 10, transition: "box-shadow .15s, transform .15s" }}
               onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
               onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span className="mono" style={{ fontSize: 24, fontWeight: 800, letterSpacing: "-0.02em", color: probCol }}>{pct}%</span>
-                <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "color-mix(in srgb," + dirCol + " 11%, #fff)", color: dirCol }}>{r.direction}</span>
+
+              {/* Cabecera: probabilidad de operar HOY + dirección esperada */}
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+                <div style={{ lineHeight: 1 }}>
+                  <span className="mono" style={{ fontSize: 25, fontWeight: 800, letterSpacing: "-0.02em", color: probCol }}>{pct}%</span>
+                  <div style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 3, textTransform: "uppercase", letterSpacing: "0.04em" }}>prob. de operar hoy</div>
+                </div>
+                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol }}>{r.direction} · {r.product}</span>
               </div>
+
+              {/* Identidad del cliente: nombre prominente, CU secundario */}
               <div style={{ lineHeight: 1.25 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name || r.cu}</div>
-                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{r.cu} · {r.product}</div>
+                <div style={{ fontSize: 14, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.name || r.cu}>{r.name || r.cu}</div>
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}{r.segment ? " · " + r.segment : ""}</div>
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)" }}>
+
+              {/* Predicción del día: monto estimado claramente etiquetado */}
+              <div style={{ background: "var(--surface-2)", borderRadius: 9, padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 10, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.03em" }}>Monto estimado hoy</span>
+                <span className="mono" style={{ fontSize: 15, fontWeight: 800, color: "var(--ink)" }}>≈ {fmt.usd(r.amountUsd || 0)}</span>
+              </div>
+
+              {/* Contexto histórico */}
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)", gap: 6 }}>
                 <span>{r.opsHist} ops. hist.</span>
-                <span className="mono" style={{ fontWeight: 700, color: "var(--ink-2)" }}>≈ {fmt.usd(r.amountUsd || 0)}</span>
+                {r.acceptanceRate != null && <span>{r.acceptanceRate}% acept.</span>}
+                {lastTxt && <span>{lastTxt}</span>}
               </div>
+
               <div style={{ borderTop: "1px solid var(--line-2)", paddingTop: 7 }}>
                 <HourRangeBar hourHistogram={r.hourHistogram} peakHour={r.peakHour} />
               </div>

@@ -88,8 +88,14 @@ def upsert_from_df(conn: sqlite3.Connection, df: pd.DataFrame) -> int:
             src = rev.get(col, col)
             val = r.get(src) if src in r.index else r.get(col)
             # Convert pandas Timestamp / numpy types to Python primitives for SQLite
-            if hasattr(val, "isoformat"):
-                val = val.isoformat()
+            import pandas as _pd
+            if val is _pd.NaT or val is None:
+                val = None
+            elif hasattr(val, "isoformat"):
+                try:
+                    val = val.isoformat()
+                except Exception:
+                    val = None
             elif hasattr(val, "item"):
                 val = val.item()
             rec[col] = val

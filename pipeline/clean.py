@@ -62,6 +62,27 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
         if key in config.COLUMN_MAP:
             rename[col] = config.COLUMN_MAP[key]
     df = df.rename(columns=rename)
+
+    # Varias columnas del Excel pueden mapear al mismo nombre canónico
+    # (p.ej. "Trader Cartera Actual" + "Nivel 1" → "cartera"). Quedarnos con
+    # la que tenga más datos para evitar columnas duplicadas (df[col] → DataFrame).
+    if df.columns.duplicated().any():
+        keep_idx = []
+        seen: dict[str, int] = {}
+        for i, name in enumerate(df.columns):
+            non_null = int(df.iloc[:, i].notna().sum())
+            if name not in seen:
+                seen[name] = i
+                keep_idx.append(i)
+            elif non_null > int(df.iloc[:, seen[name]].notna().sum()):
+                # Reemplazar la elegida por esta (tiene más datos)
+                keep_idx[keep_idx.index(seen[name])] = i
+                seen[name] = i
+        dropped = [c for j, c in enumerate(df.columns) if j not in keep_idx]
+        if dropped:
+            warnings.append(f"Columnas canónicas duplicadas resueltas: {sorted(set(dropped))}")
+        df = df.iloc[:, sorted(keep_idx)]
+
     required = {"fecha_laboral", "cu", "volumen_usd", "spread"}
     missing = [c for c in required if c not in df.columns]
     if missing:
@@ -80,7 +101,7 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    str_cols = [c for c in df.columns if df[c].dtype == object]
+    str_cols = df.select_dtypes(include=["object"]).columns.tolist()
     for col in str_cols:
         df[col] = df[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
 

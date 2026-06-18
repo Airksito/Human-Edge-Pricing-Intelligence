@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import logging
+import math
 from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile, File
 from fastapi.responses import Response
 
@@ -36,7 +37,7 @@ async def data_state():
     if not app_state.is_ready:
         return {"status": app_state.data_status.value, "data_mode": "demo"}
     pl = app_state.payload
-    light = dict(pl)
+    light = _sanitize(dict(pl))
     light["operations"] = []
     light["operationsCount"] = pl.get("operationsCount", 0)
     return {**light, "status": "ready", "data_mode": "uploaded",
@@ -80,6 +81,17 @@ async def export():
 
 
 # ------------------------------------------------------------------
+
+def _sanitize(obj):
+    """Recursively replace NaN/Inf floats with None so JSON serialization never fails."""
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize(v) for v in obj]
+    return obj
+
 
 def _ops_from_df(df) -> list:
     import pandas as pd

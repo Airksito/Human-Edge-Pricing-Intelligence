@@ -588,6 +588,7 @@ function ChatView({ navigate, initialCU, initialSpread, initialProduct }) {
   const allPrompts = [...DEFAULT_PROMPTS, ...customPrompts];
 
   const selectedClient = clients.find(c => c.cu === selectedCU);
+  const refClient = selectedClient || clients[0];
 
   useEffectCh(() => {
     const onAi = (e) => setAiState(e.detail || window.KYO.localAiState || {});
@@ -828,7 +829,10 @@ function ChatView({ navigate, initialCU, initialSpread, initialProduct }) {
                     onMouseLeave={e => { e.currentTarget.style.boxShadow = "none"; e.currentTarget.style.transform = "none"; }}>
                     <Icon name={qp.icon} size={18} strokeWidth={1.7} style={{ color: "var(--green-700)", marginBottom: 8, display: "block" }} />
                     <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 3 }}>{qp.label}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4 }}>{qp.prompt.replace("{client}", (selectedClient || clients[0]).name).replace("{spread}", String((selectedClient || clients[0]).stats.medianAccepted)).replace("{spread_high}", String(Math.round((selectedClient || clients[0]).stats.medianAccepted + 4))).slice(0, 60)}…</div>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4 }}>{(refClient
+                      ? qp.prompt.replace("{client}", refClient.name).replace("{spread}", String(refClient.stats?.medianAccepted ?? "—")).replace("{spread_high}", String(refClient.stats ? Math.round(refClient.stats.medianAccepted + 4) : "—"))
+                      : qp.prompt.replace(/\{client\}/g, "el cliente").replace(/\{spread\}/g, "—").replace(/\{spread_high\}/g, "—")
+                    ).slice(0, 60)}…</div>
                   </button>
                 ))}
               </div>
