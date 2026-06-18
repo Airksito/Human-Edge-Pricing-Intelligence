@@ -74,26 +74,31 @@ function DataSourcesView({ navigate }) {
     setUploadSuccess(null);
     setUploadError(null);
     try {
-      const contentBase64 = await readFileBase64(file);
-      const resp = await fetch("/api/data/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, contentBase64 }),
-      });
+      // El backend recibe el archivo (multipart) y lo procesa en segundo plano.
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      const resp = await fetch("/api/data/upload", { method: "POST", body: fd });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo procesar el archivo.");
-      const state = { ...data };
-      delete state.ok;
-      delete state.modelStatus;
+      if (!resp.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
+      // Esperar a que el dataset esté listo (poll), luego aplicar el estado.
+      let ready = null;
+      for (let i = 0; i < 600; i++) {
+        const st = await fetch("/api/data/upload-status").then(r => r.json()).catch(() => ({}));
+        if (st.status === "ready") { ready = st; break; }
+        if (st.status === "error") throw new Error(st.error || "No se pudo procesar el archivo.");
+        await new Promise(r => setTimeout(r, 600));
+      }
+      if (!ready) throw new Error("El procesamiento tardó demasiado. Intenta de nuevo.");
+      const state = await fetch("/api/data/state").then(r => r.json());
       window.KYO.dataStore.applyBackendState(state);
       window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
-      const rows = data.meta?.rows_processed || data.operations?.length || 0;
+      const rows = state.operationsCount || (state.operations ? state.operations.length : 0);
       const newFile = { name: file.name, date: "Hoy", rows, type: "transactions", status: "processed" };
       setUploadedFiles(prev => [newFile, ...prev]);
       setDataMode("uploaded");
       setUploadSuccess(file.name);
       setTimeout(() => setUploadSuccess(null), 3000);
-      if (data.modelStatus === "training") startModelPolling();
+      if (ready.model_status === "training") startModelPolling();
     } catch (err) {
       setUploadError(err.message || "Error procesando el archivo.");
     } finally {

@@ -28,6 +28,50 @@ function SimSelect({ value, onChange, options, placeholder }) {
   );
 }
 
+/* Selector con BÚSQUEDA por tipeo (para elegir cliente escribiendo nombre o CU). */
+function ClientCombo({ value, onChange, options, placeholder }) {
+  const [open, setOpen] = useStateSim(false);
+  const [query, setQuery] = useStateSim("");
+  const boxRef = useRefSim(null);
+  const selected = options.find(o => o.value === value);
+
+  useEffectSim(() => {
+    const onDoc = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, []);
+
+  const q = query.trim().toLowerCase();
+  const filtered = q ? options.filter(o => o.label.toLowerCase().includes(q)) : options;
+  const shown = filtered.slice(0, 50);
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <input
+        value={open ? query : (selected ? selected.label : "")}
+        onChange={e => { setQuery(e.target.value); if (!open) setOpen(true); }}
+        onFocus={() => { setOpen(true); setQuery(""); }}
+        placeholder={placeholder || "Buscar cliente…"}
+        style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 14, fontWeight: 500, color: "var(--ink)", fontFamily: "var(--font)", outline: "none", boxSizing: "border-box" }} />
+      {open && (
+        <div style={{ position: "absolute", top: 46, left: 0, right: 0, zIndex: 30, maxHeight: 280, overflowY: "auto", background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 11, boxShadow: "var(--sh-2)" }}>
+          {shown.length === 0 && <div style={{ padding: "12px 14px", fontSize: 13, color: "var(--muted)" }}>Sin coincidencias</div>}
+          {shown.map(o => (
+            <div key={o.value}
+              onMouseDown={(e) => { e.preventDefault(); onChange(o.value); setOpen(false); setQuery(""); }}
+              style={{ padding: "9px 14px", fontSize: 13.5, cursor: "pointer", background: o.value === value ? "var(--green-tint)" : "transparent", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              onMouseEnter={e => { if (o.value !== value) e.currentTarget.style.background = "var(--surface-2)"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = o.value === value ? "var(--green-tint)" : "transparent"; }}>
+              {o.label}
+            </div>
+          ))}
+          {filtered.length > shown.length && <div style={{ padding: "8px 14px", fontSize: 11.5, color: "var(--muted-2)" }}>+{filtered.length - shown.length} más — sigue escribiendo para filtrar</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---- Spread zone tag: returns label, color (kept for the profile dash) ---- */
 function getSpreadZone(spread, client) {
   if (!client) return { label: "—", color: "var(--muted)", bg: "var(--surface-3)" };
@@ -589,7 +633,7 @@ function SimulatorView({ navigate, initialCU }) {
         <div className="card" style={{ padding: 22, position: "sticky", top: 20 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <SimField label="Cliente">
-              <SimSelect value={cu} onChange={setCu} placeholder="Seleccionar cliente…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
+              <ClientCombo value={cu} onChange={setCu} placeholder="Buscar cliente por nombre o CU…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
             </SimField>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>

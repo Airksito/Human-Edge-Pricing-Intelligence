@@ -8,9 +8,10 @@ router = APIRouter()
 
 @router.get("/api/market/context")
 async def market_context(request: Request):
+    pair = request.query_params.get("pair", "USD-PEN")
     try:
         from src.market_data import get_market_context
-        return get_market_context()
+        return get_market_context(pair)
     except Exception as exc:
         return {"error": str(exc), "usd_pen": None, "bcrp": None}
 
