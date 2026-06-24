@@ -52,25 +52,77 @@ function ActivityHeatmap({ activity, maxH = 20, size = 13 }) {
 /* Celda de spreads: track visual min–avg–max con valores destacados. */
 function SpreadRangeCell({ activity }) {
   if (!activity || activity.spreadAvg?.bps == null) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
-  const mn = activity.spreadMin?.bps ?? 0;
-  const avg = activity.spreadAvg.bps;
-  const mx = activity.spreadMax?.bps ?? avg;
-  const range = mx - mn || 1;
-  const avgPct = ((avg - mn) / range) * 100;
+  const Box = ({ label, value, color }) => (
+    <div style={{ minWidth: 0, padding: "5px 6px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
+      <div style={{ fontSize: 8.5, color: "var(--muted)", fontWeight: 800, textTransform: "uppercase", lineHeight: 1 }}>{label}</div>
+      <div className="mono" style={{ marginTop: 2, fontSize: 11.5, fontWeight: 900, color, whiteSpace: "nowrap" }}>{value != null ? value : "—"}</div>
+    </div>
+  );
+  const Row = ({ title, min, avg, max, tint }) => (
+    <div style={{ display: "grid", gridTemplateColumns: "38px repeat(3, minmax(42px,1fr))", alignItems: "center", gap: 4, marginBottom: 4 }}>
+      <div className="eyebrow" style={{ fontSize: 8.5, color: tint || "var(--muted)" }}>{title}</div>
+      <Box label="Min" value={min?.bps} color="var(--green-700)" />
+      <Box label="Prom" value={avg?.bps} color="var(--ink)" />
+      <Box label="Max" value={max?.bps} color="var(--gold-600)" />
+    </div>
+  );
   return (
-    <div style={{ lineHeight: 1.2 }} title={`Mín ${mn} bps · Prom ${avg} bps · Máx ${mx} bps`}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-        <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--green-700)" }}>{mn}</span>
-        <span className="mono" style={{ fontSize: 13, fontWeight: 800, color: "var(--ink)" }}>{avg} bps</span>
-        <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: "var(--gold-600)" }}>{mx}</span>
+    <div title="Histórico y últimos 3 meses: mínimo, promedio y máximo en bps">
+      <Row title="Hist" min={activity.spreadMin} avg={activity.spreadAvg} max={activity.spreadMax} />
+      <Row title="3M" min={activity.spreadMin3m} avg={activity.spreadAvg3m} max={activity.spreadMax3m} tint="var(--blue)" />
+    </div>
+  );
+}
+
+function LastQuoteCell({ quote }) {
+  const { fmt } = window.KYO;
+  if (!quote || quote.spread == null) {
+    return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
+  }
+  return (
+    <div style={{ lineHeight: 1.35, minWidth: 0 }}>
+      <div className="mono" style={{ fontSize: 12.5, fontWeight: 800, color: "var(--ink)" }}>{quote.spread} bps</div>
+      <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{quote.tc ? "TC " + fmt.tc(quote.tc) : "TC —"}</div>
+    </div>
+  );
+}
+
+/* Slider de rango por meses para el roster: dos sliders separados (Desde /
+   Hasta) — ambos se arrastran en cualquier dirección — + modo (Operó / No operó)
+   sobre ese rango. Evita tipear mes por mes. */
+function MonthRangeFilter({ months, range, setRange, mode, setMode }) {
+  const n = (months || []).length;
+  if (n < 2) return null;
+  const active = Array.isArray(range);
+  const s = active ? range[0] : 0;
+  const e = active ? range[1] : n - 1;
+  // Cada manija mueve libremente; si se cruzan, se reordena el par.
+  const onS = (v) => { const x = parseInt(v, 10); setRange([Math.min(x, e), Math.max(x, e)]); };
+  const onE = (v) => { const x = parseInt(v, 10); setRange([Math.min(s, x), Math.max(s, x)]); };
+  const sliderStyle = { width: 96, height: 18, accentColor: "var(--blue)", cursor: "pointer" };
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, height: 32, padding: "0 11px", borderRadius: 9,
+      border: "1px solid " + (active ? "var(--blue)" : "var(--line)"), background: active ? "var(--blue-tint)" : "var(--surface)" }}>
+      <select value={mode} onChange={ev => setMode(ev.target.value)}
+        style={{ height: 24, border: "none", background: "transparent", fontSize: 12, fontWeight: 700, color: active ? "var(--blue)" : "var(--ink-2)", cursor: "pointer" }}>
+        <option value="no-opero">No operó</option>
+        <option value="opero">Operó</option>
+      </select>
+      <div style={{ display: "flex", alignItems: "center", gap: 5 }} title="Mes inicial del rango">
+        <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 700 }}>Desde</span>
+        <input type="range" min={0} max={n - 1} step={1} value={s} onChange={ev => onS(ev.target.value)} style={sliderStyle} aria-label="Mes desde" />
+        <span style={{ fontSize: 11, fontWeight: 800, color: "var(--blue)", minWidth: 42 }}>{months[s].label}</span>
       </div>
-      <div style={{ position: "relative", height: 5, borderRadius: 99, background: "var(--surface-3)" }}>
-        <div style={{ position: "absolute", left: 0, right: 0, top: 0, height: "100%", borderRadius: 99, background: "linear-gradient(90deg, var(--green-soft), var(--gold-soft))" }} />
-        <div style={{ position: "absolute", left: `calc(${avgPct}% - 4px)`, top: -2, width: 9, height: 9, borderRadius: 99, background: "var(--ink)", border: "2px solid #fff", boxShadow: "0 1px 3px rgba(0,0,0,.2)" }} />
+      <div style={{ display: "flex", alignItems: "center", gap: 5 }} title="Mes final del rango">
+        <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 700 }}>Hasta</span>
+        <input type="range" min={0} max={n - 1} step={1} value={e} onChange={ev => onE(ev.target.value)} style={sliderStyle} aria-label="Mes hasta" />
+        <span style={{ fontSize: 11, fontWeight: 800, color: "var(--blue)", minWidth: 42 }}>{months[e].label}</span>
       </div>
-      <div style={{ fontSize: 9.5, color: "var(--muted-2)", marginTop: 3, textAlign: "center" }} className="mono">
-        {activity.spreadAvg.pen != null ? `≈ S/ ${activity.spreadAvg.pen}/USD` : "bps"}
-      </div>
+      {active && (
+        <button onClick={() => setRange(null)} title="Quitar filtro de meses" style={{ display: "grid", placeItems: "center", color: "var(--blue)" }}>
+          <Icon name="x" size={13} strokeWidth={2.4} />
+        </button>
+      )}
     </div>
   );
 }
@@ -81,15 +133,26 @@ function ClientsRoster({ navigate }) {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const [q, setQ] = useStateCl("");
   const [sort, setSort] = useStateCl("vol");
-  // Filtros combinables (AND): mes + modo, nunca operó, en riesgo.
-  const [mesF, setMesF] = useStateCl("");
-  const [mesMode, setMesMode] = useStateCl("no-opero");
+  // Filtros combinables (AND): rango de meses (slider) + reglas mes a mes
+  // (antiguo) + nunca operó + en riesgo. Ambos filtros de meses conviven.
+  const [monthRange, setMonthRange] = useStateCl(null); // null | [startIdx, endIdx]
+  const [monthRangeMode, setMonthRangeMode] = useStateCl("no-opero"); // "no-opero" | "opero"
+  const [monthRules, setMonthRules] = useStateCl([]); // [{id, mode, month}]
+  const [monthDraft, setMonthDraft] = useStateCl("");
+  const [monthModeDraft, setMonthModeDraft] = useStateCl("no-opero");
   const [soloRiesgo, setSoloRiesgo] = useStateCl(false);
   const [soloNunca, setSoloNunca] = useStateCl(false);
   const [rofF, setRofF] = useStateCl("");
+  const [productoF, setProductoF] = useStateCl("");
+  const [tipoF, setTipoF] = useStateCl("");
+  const [actividad3mF, setActividad3mF] = useStateCl("");
+  const [spreadMinF, setSpreadMinF] = useStateCl("");
+  const [spreadMaxF, setSpreadMaxF] = useStateCl("");
+  const [rofMinF, setRofMinF] = useStateCl("");
+  const [rofMaxF, setRofMaxF] = useStateCl("");
   const [page, setPage] = useStateCl(0);
   const ROSTER_PAGE_SIZE = 50;
-  useEffectCl(() => { setPage(0); }, [q, sort, mesF, mesMode, soloRiesgo, soloNunca, rofF]);
+  useEffectCl(() => { setPage(0); }, [q, sort, monthRange, monthRangeMode, monthRules, soloRiesgo, soloNunca, rofF, productoF, tipoF, actividad3mF, spreadMinF, spreadMaxF, rofMinF, rofMaxF]);
 
   const togglePin = useCbCl((e, cu) => {
     e.stopPropagation();
@@ -102,21 +165,66 @@ function ClientsRoster({ navigate }) {
     return first ? first.activity.monthly.map(m => ({ key: m.month, label: m.label + " " + m.month.slice(2, 4) })) : [];
   }, [clients]);
 
+  const addMonthRule = useCbCl(() => {
+    if (!monthDraft) return;
+    const next = { id: monthModeDraft + ":" + monthDraft, mode: monthModeDraft, month: monthDraft };
+    setMonthRules(prev => prev.some(r => r.id === next.id) ? prev : [...prev, next]);
+    setMonthDraft("");
+  }, [monthDraft, monthModeDraft]);
+  const removeMonthRule = useCbCl((id) => setMonthRules(prev => prev.filter(r => r.id !== id)), []);
+  const monthLabel = useCbCl((key) => monthOptions.find(m => m.key === key)?.label || key, [monthOptions]);
+
+
   const rofOptions = useMemoCl(() => {
     const vals = new Set(clients.map(c => c.activity?.rof).filter(Boolean));
     return [...vals].sort();
   }, [clients]);
 
+  const productOptions = useMemoCl(() => {
+    const vals = new Set(clients.flatMap(c => Object.keys(c.productMix || {})).filter(Boolean));
+    return [...vals].sort();
+  }, [clients]);
+
   const rows = useMemoCl(() => {
     let r = clients.filter(c => (c.name + c.cu + (c.sector || "")).toLowerCase().includes(q.toLowerCase()));
-    if (mesF) {
+    if (monthRange && monthOptions.length) {
+      const [si, ei] = monthRange;
+      const keys = monthOptions.slice(si, ei + 1).map(m => m.key);
       r = r.filter(c => {
-        const m = (c.activity?.monthly || []).find(x => x.month === mesF);
-        if (!m) return false;
-        return mesMode === "opero" ? m.active : !m.active;
+        const monthly = c.activity?.monthly || [];
+        const operatedInRange = keys.some(k => {
+          const m = monthly.find(x => x.month === k);
+          return m && m.active;
+        });
+        // "opero" = operó en algún mes del rango; "no-opero" = no operó en ninguno.
+        return monthRangeMode === "opero" ? operatedInRange : !operatedInRange;
       });
     }
+    // Reglas mes a mes (filtro antiguo), combinables con el slider (AND).
+    if (monthRules.length) {
+      r = r.filter(c => monthRules.every(rule => {
+        const m = (c.activity?.monthly || []).find(x => x.month === rule.month);
+        if (!m) return false;
+        return rule.mode === "opero" ? m.active : !m.active;
+      }));
+    }
     if (rofF) r = r.filter(c => (c.activity?.rof || "") === rofF);
+    if (productoF) r = r.filter(c => (c.productMix?.[productoF] || 0) > 0 || c.product === productoF || c.stats?.mainProduct === productoF);
+    if (tipoF) r = r.filter(c => {
+      const compra = c.activity?.compraOps || 0;
+      const venta = c.activity?.ventaOps || 0;
+      return tipoF === "Compra" ? compra >= venta : venta > compra;
+    });
+    if (actividad3mF === "con") r = r.filter(c => (c.activity?.volumeUsd3m || 0) > 0);
+    if (actividad3mF === "sin") r = r.filter(c => (c.activity?.volumeUsd3m || 0) <= 0);
+    const spreadMin = Number(spreadMinF);
+    const spreadMax = Number(spreadMaxF);
+    const rofMin = Number(rofMinF);
+    const rofMax = Number(rofMaxF);
+    if (Number.isFinite(spreadMin) && spreadMinF !== "") r = r.filter(c => (c.activity?.spreadAvg?.bps ?? c.stats.avgAcceptedSpread ?? 0) >= spreadMin);
+    if (Number.isFinite(spreadMax) && spreadMaxF !== "") r = r.filter(c => (c.activity?.spreadAvg?.bps ?? c.stats.avgAcceptedSpread ?? 0) <= spreadMax);
+    if (Number.isFinite(rofMin) && rofMinF !== "") r = r.filter(c => (c.activity?.totalRevenue ?? 0) >= rofMin);
+    if (Number.isFinite(rofMax) && rofMaxF !== "") r = r.filter(c => (c.activity?.totalRevenue ?? 0) <= rofMax);
     if (soloNunca) r = r.filter(c => (c.activity?.activeMonths12m || 0) === 0);
     if (soloRiesgo) r = r.filter(c => c.activity?.risk);
     r = [...r].sort((a, b) => {
@@ -129,7 +237,7 @@ function ClientsRoster({ navigate }) {
       return a.name.localeCompare(b.name);
     });
     return r;
-  }, [clients, q, sort, mesF, mesMode, soloRiesgo, soloNunca, pinV]);
+  }, [clients, q, sort, monthRange, monthRangeMode, monthRules, monthOptions, soloRiesgo, soloNunca, rofF, productoF, tipoF, actividad3mF, spreadMinF, spreadMaxF, rofMinF, rofMaxF, pinV]);
 
   const pinnedCount = rows.filter(c => window.KYO.isClientPinned(c.cu)).length;
   const riskCount = clients.filter(c => c.activity?.risk).length;
@@ -143,7 +251,7 @@ function ClientsRoster({ navigate }) {
     border: "1px solid " + (on ? (color || "var(--ink)") : "var(--line)") });
 
   return (
-    <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
+    <div className="fade-up" style={{ maxWidth: 1320, margin: "0 auto" }}>
       <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", marginBottom: 22, flexWrap: "wrap", gap: 14 }}>
         <div>
           <div className="eyebrow">Client Intelligence</div>
@@ -173,24 +281,50 @@ function ClientsRoster({ navigate }) {
 
       {/* Filtros combinables */}
       <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
-        <select value={mesMode} onChange={e => setMesMode(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 600, padding: "0 10px", color: "var(--ink-2)" }}>
+        <MonthRangeFilter months={monthOptions} range={monthRange} setRange={setMonthRange} mode={monthRangeMode} setMode={setMonthRangeMode} />
+        {/* Filtro antiguo: regla por mes específico (combinable con el slider) */}
+        <select value={monthModeDraft} onChange={e => setMonthModeDraft(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 600, padding: "0 10px", color: "var(--ink-2)" }}>
           <option value="no-opero">No operó en…</option>
           <option value="opero">Sí operó en…</option>
         </select>
-        <select value={mesF} onChange={e => setMesF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (mesF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: mesF ? "var(--blue)" : "var(--muted)" }}>
+        <select value={monthDraft} onChange={e => setMonthDraft(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (monthDraft ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: monthDraft ? "var(--blue)" : "var(--muted)" }}>
           <option value="">— mes —</option>
           {monthOptions.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}
         </select>
+        <button onClick={addMonthRule} disabled={!monthDraft} className="pill" style={{ height: 32, borderRadius: 9, padding: "0 11px", fontSize: 12, fontWeight: 800, background: monthDraft ? "var(--blue)" : "var(--surface-3)", color: monthDraft ? "#fff" : "var(--muted-2)", border: "1px solid " + (monthDraft ? "var(--blue)" : "var(--line)") }}>Agregar</button>
+        {monthRules.map(rule => (
+          <button key={rule.id} onClick={() => removeMonthRule(rule.id)} className="pill" title="Quitar filtro" style={{ height: 32, borderRadius: 9, padding: "0 10px", fontSize: 12, fontWeight: 800, background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)" }}>
+            {rule.mode === "opero" ? "Operó en " : "No operó en "}{monthLabel(rule.month)} <Icon name="x" size={12} strokeWidth={2.4} />
+          </button>
+        ))}
         {rofOptions.length > 0 && (
           <select value={rofF} onChange={e => setRofF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (rofF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: rofF ? "var(--blue)" : "var(--muted)" }}>
             <option value="">— ROF —</option>
             {rofOptions.map(r => <option key={r} value={r}>{r}</option>)}
           </select>
         )}
+        <select value={productoF} onChange={e => setProductoF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (productoF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: productoF ? "var(--blue)" : "var(--muted)" }}>
+          <option value="">Producto</option>
+          {productOptions.map(p => <option key={p} value={p}>{p}</option>)}
+        </select>
+        <select value={tipoF} onChange={e => setTipoF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (tipoF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: tipoF ? "var(--blue)" : "var(--muted)" }}>
+          <option value="">Compra/Venta</option>
+          <option value="Compra">Más compra</option>
+          <option value="Venta">Más venta</option>
+        </select>
+        <select value={actividad3mF} onChange={e => setActividad3mF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (actividad3mF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: actividad3mF ? "var(--blue)" : "var(--muted)" }}>
+          <option value="">Actividad 3M</option>
+          <option value="con">Con flujo 3M</option>
+          <option value="sin">Sin flujo 3M</option>
+        </select>
+        <input type="number" value={spreadMinF} onChange={e => setSpreadMinF(e.target.value)} placeholder="Spread ≥ bps" style={{ height: 32, width: 112, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
+        <input type="number" value={spreadMaxF} onChange={e => setSpreadMaxF(e.target.value)} placeholder="Spread ≤ bps" style={{ height: 32, width: 112, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
+        <input type="number" value={rofMinF} onChange={e => setRofMinF(e.target.value)} placeholder="ROF ≥ $" style={{ height: 32, width: 96, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
+        <input type="number" value={rofMaxF} onChange={e => setRofMaxF(e.target.value)} placeholder="ROF ≤ $" style={{ height: 32, width: 96, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
         <button onClick={() => setSoloNunca(!soloNunca)} className="pill" style={chip(soloNunca, "var(--blue)")}>Nunca operó (12M)</button>
         <button onClick={() => setSoloRiesgo(!soloRiesgo)} className="pill" style={chip(soloRiesgo, "var(--reject)")}>⚠ En riesgo</button>
-        {(mesF || soloNunca || soloRiesgo || rofF) && (
-          <button onClick={() => { setMesF(""); setSoloNunca(false); setSoloRiesgo(false); setRofF(""); }} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Limpiar filtros</button>
+        {(monthRange || monthRules.length || soloNunca || soloRiesgo || rofF || productoF || tipoF || actividad3mF || spreadMinF || spreadMaxF || rofMinF || rofMaxF) && (
+          <button onClick={() => { setMonthRange(null); setMonthRules([]); setMonthDraft(""); setSoloNunca(false); setSoloRiesgo(false); setRofF(""); setProductoF(""); setTipoF(""); setActividad3mF(""); setSpreadMinF(""); setSpreadMaxF(""); setRofMinF(""); setRofMaxF(""); }} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Limpiar filtros</button>
         )}
         <span style={{ marginLeft: "auto", fontSize: 12.5, color: "var(--muted)" }}>{rows.length} {rows.length === 1 ? "cliente" : "clientes"}</span>
       </div>
@@ -202,8 +336,8 @@ function ClientsRoster({ navigate }) {
         </div>
       )}
       <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "34px 1.6fr 1.6fr 0.6fr 1.1fr 1fr 0.9fr 38px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 10 }}>
-          {["", "Cliente", "Actividad mensual (12M)", "ROF", "Spread mín · prom · máx", "Volumen total", "Estado", ""].map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10.5 }}>{h}</span>)}
+        <div style={{ display: "grid", gridTemplateColumns: "30px 1.35fr 1.35fr 0.7fr 1.55fr 0.9fr 0.85fr 0.8fr 30px", padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 9 }}>
+          {["", "Cliente", "Actividad mensual (12M)", "ROF", "Spreads hist. / 3M", "Última cotización", "Volumen total", "Estado", ""].map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10.5 }}>{h}</span>)}
         </div>
         {rows.length === 0 && (
           <div style={{ padding: "34px 20px", textAlign: "center", color: "var(--muted)", fontSize: 13.5 }}>Sin clientes para esta combinación de filtros.</div>
@@ -211,11 +345,16 @@ function ClientsRoster({ navigate }) {
         {pageRows.map((c, i) => {
           const pinned = window.KYO.isClientPinned(c.cu);
           const act = c.activity;
+          const q0 = act?.lastQuote || (c.quotes || []).find(q => q.product === "Spot" && q.spreadQuoted != null);
+          const lastQuote = q0 ? {
+            spread: q0.spread ?? q0.spreadQuoted,
+            tc: q0.tc,
+          } : null;
           return (
           <div key={c.cu} role="button" tabIndex={0} onClick={() => navigate("clients", { cu: c.cu })}
             onKeyDown={e => { if (e.key === "Enter") navigate("clients", { cu: c.cu }); }} style={{
-            display: "grid", gridTemplateColumns: "34px 1.6fr 1.6fr 0.6fr 1.1fr 1fr 0.9fr 38px", alignItems: "center", width: "100%", textAlign: "left", cursor: "pointer", gap: 10,
-            padding: "13px 20px", borderBottom: i < pageRows.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .12s",
+            display: "grid", gridTemplateColumns: "30px 1.35fr 1.35fr 0.7fr 1.55fr 0.9fr 0.85fr 0.8fr 30px", alignItems: "center", width: "100%", textAlign: "left", cursor: "pointer", gap: 9,
+            padding: "12px 16px", borderBottom: i < pageRows.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .12s",
             background: pinned ? "color-mix(in srgb, var(--gold-600) 5%, transparent)" : "transparent" }}
             onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"} onMouseLeave={e => e.currentTarget.style.background = pinned ? "color-mix(in srgb, var(--gold-600) 5%, transparent)" : "transparent"}>
             <button onClick={e => togglePin(e, c.cu)} title={pinned ? "Quitar de fijados" : "Fijar cliente"} style={{
@@ -240,6 +379,7 @@ function ClientsRoster({ navigate }) {
               )}
             </div>
             <SpreadRangeCell activity={act} />
+            <LastQuoteCell quote={lastQuote} />
             <div style={{ lineHeight: 1.3 }}>
               <span className="mono" style={{ fontSize: 13.5, fontWeight: 700 }}>{fmt.usd(act?.volumeUsd ?? c.stats.totalVolumeUSD)}</span>
               {act?.volumePen != null && <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.sol(act.volumePen)}</div>}
@@ -325,14 +465,17 @@ function ClientsFeaturedView({ navigate }) {
   const [version, setVersion] = useStateCl(0);
 
   useEffectCl(() => {
+    // La vista "Hoy" usa /api/featured; las vistas semanal/mensual usan el
+    // calendario (FeaturedCalendar) con su propio fetch. Cargamos "day" una vez
+    // para la tarjeta-grid de hoy y el badge del modelo en la cabecera.
     let cancelled = false;
     setLoading(true);
-    window.KYO.loadFeatured(horizon)
+    window.KYO.loadFeatured("day")
       .then(d => { if (!cancelled) { setData(d); setError(""); } })
       .catch(e => { if (!cancelled) setError(e.message || "Featured no disponible."); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [horizon]);
+  }, []);
 
   useEffectCl(() => {
     const onUser = () => setVersion(v => v + 1);
@@ -340,18 +483,29 @@ function ClientsFeaturedView({ navigate }) {
     return () => window.removeEventListener("kyo:user-updated", onUser);
   }, []);
 
-  const rows = useMemoCl(() => {
+  const allFeaturedRows = useMemoCl(() => {
     let r = window.KYO.getVisibleFeatured(data);
     if (prodF !== "all") r = r.filter(x => x.product === prodF);
     if (dirF !== "all") r = r.filter(x => x.direction === dirF);
-    return r.slice(0, 10);
+    return r;
   }, [data, prodF, dirF, version]);
+
+  const rows = useMemoCl(() =>
+    allFeaturedRows.filter(x => (x.probability || 0) >= 0.60)
+  , [allFeaturedRows]);
+
+  const atRiskRows = useMemoCl(() =>
+    allFeaturedRows.filter(x =>
+      (x.probability || 0) < 0.60 &&
+      x.monthsSinceLast != null &&
+      x.monthsSinceLast >= 2 &&
+      x.monthsSinceLast <= 5
+    )
+  , [allFeaturedRows]);
 
   const chip = (on, color) => ({ cursor: "pointer", padding: "6px 13px", fontSize: 12.5, fontWeight: 600,
     background: on ? (color || "var(--ink)") : "var(--surface)", color: on ? "#fff" : "var(--ink-2)",
     border: "1px solid " + (on ? (color || "var(--ink)") : "var(--line)") });
-  const today = new Date().toLocaleDateString("es-PE", { weekday: "long", day: "numeric", month: "long" });
-
   return (
     <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
       <button onClick={() => navigate("clients")} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13.5, fontWeight: 600, color: "var(--muted)", marginBottom: 16 }}>
@@ -361,12 +515,15 @@ function ClientsFeaturedView({ navigate }) {
         <div>
           <div className="eyebrow">Clientes · Featured</div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 10 }}>
-            Featured Hoy
+            Clientes que cotizarán hoy
             {data && <span className="pill" style={{ fontSize: 11, padding: "4px 10px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{data.modelTrained ? "LogReg + Gradient Boosting" : "Heurístico"}</span>}
           </h1>
           <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>
-            Los 10 clientes con mayor probabilidad de operar — {today}.
-            {data?.trainedAt && <span> · Modelo actualizado {timeAgo(data.trainedAt)}</span>}
+            {horizon === "day"
+              ? "Clientes con ≥ 60% de probabilidad de operar hoy."
+              : horizon === "week"
+                ? "Calendario semanal (Lun–Vie): clientes con ≥ 50% de operar cada día."
+                : "Calendario mensual: clientes con ≥ 50% de operar cada día. Navega a fechas futuras para ver quién operaría."}
           </p>
         </div>
         {window.PortfolioSelector && <PortfolioSelector compact />}
@@ -395,6 +552,9 @@ function ClientsFeaturedView({ navigate }) {
       {error && <div style={{ padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13, marginBottom: 14 }}>{error}</div>}
       {loading && <div style={{ padding: 20, fontSize: 13, color: "var(--muted)" }}>Calculando probabilidades…</div>}
 
+      {horizon !== "day" ? (
+        <FeaturedCalendar view={horizon} navigate={navigate} prodF={prodF} dirF={dirF} />
+      ) : (<>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 14 }}>
         {rows.map(r => {
           const pct = Math.round((r.probability || 0) * 100);
@@ -415,13 +575,13 @@ function ClientsFeaturedView({ navigate }) {
                   <span className="mono" style={{ fontSize: 25, fontWeight: 800, letterSpacing: "-0.02em", color: probCol }}>{pct}%</span>
                   <div style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 3, textTransform: "uppercase", letterSpacing: "0.04em" }}>prob. de operar hoy</div>
                 </div>
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol }}>{r.direction} · {r.product}</span>
+                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol }}>{r.direction}</span>
               </div>
 
               {/* Identidad del cliente: nombre prominente, CU secundario */}
               <div style={{ lineHeight: 1.25 }}>
                 <div style={{ fontSize: 14, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.name || r.cu}>{r.name || r.cu}</div>
-                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}{r.segment ? " · " + r.segment : ""}</div>
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}</div>
               </div>
 
               {/* Predicción del día: monto estimado claramente etiquetado */}
@@ -437,9 +597,6 @@ function ClientsFeaturedView({ navigate }) {
                 {lastTxt && <span>{lastTxt}</span>}
               </div>
 
-              <div style={{ borderTop: "1px solid var(--line-2)", paddingTop: 7 }}>
-                <HourRangeBar hourHistogram={r.hourHistogram} peakHour={r.peakHour} />
-              </div>
             </button>
           );
         })}
@@ -447,6 +604,304 @@ function ClientsFeaturedView({ navigate }) {
       {!loading && !rows.length && !error && (
         <div className="card" style={{ padding: "44px 30px", textAlign: "center", color: "var(--muted)", fontSize: 13.5 }}>
           Sin clientes featured con estos filtros en la cartera activa.
+        </div>
+      )}
+
+      {/* En riesgo: activos en los últimos 5 meses pero sin operar hace 2+ meses */}
+      {!loading && atRiskRows.length > 0 && (
+        <div style={{ marginTop: 32 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+            <span style={{ width: 8, height: 8, borderRadius: 99, background: "var(--gold-600)", display: "inline-block" }} />
+            <div className="eyebrow" style={{ color: "var(--gold-600)" }}>En riesgo · {atRiskRows.length} cliente{atRiskRows.length > 1 ? "s" : ""}</div>
+            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>Operaban con frecuencia — llevan 2–5 meses sin operar</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 14 }}>
+            {atRiskRows.map(r => {
+              const pct = Math.round((r.probability || 0) * 100);
+              const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
+              const lastTxt = r.monthsSinceLast == null ? null
+                : r.monthsSinceLast === 1 ? "hace 1 mes"
+                : "hace " + r.monthsSinceLast + " meses";
+              return (
+                <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} className="card" style={{ padding: "15px 15px 12px", textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 10, transition: "box-shadow .15s, transform .15s", borderTop: "2.5px solid var(--gold-600)" }}
+                  onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
+                  onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+                    <div style={{ lineHeight: 1 }}>
+                      <span className="mono" style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--gold-600)" }}>{pct}%</span>
+                      <div style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 3, textTransform: "uppercase", letterSpacing: "0.04em" }}>prob. hoy</div>
+                    </div>
+                    <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "var(--gold-soft)", color: "var(--gold-600)" }}>En riesgo</span>
+                  </div>
+                  <div style={{ lineHeight: 1.25 }}>
+                    <div style={{ fontSize: 14, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.name || r.cu}>{r.name || r.cu}</div>
+                    <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}</div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)", gap: 6 }}>
+                    <span>{r.opsHist} ops. hist.</span>
+                    {r.acceptanceRate != null && <span>{r.acceptanceRate}% acept.</span>}
+                    {lastTxt && <span style={{ color: "var(--gold-600)", fontWeight: 700 }}>{lastTxt}</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      </>)}
+    </div>
+  );
+}
+
+/* =========== Calendario predictivo (Vista semanal / mensual) =========== */
+/* Semanal: tabla Lun–Vie con los clientes que el modelo predice ≥50% ese día.
+   Mensual: rejilla de semanas, máx 4 clientes por día + "ver N más"; al hacer
+   clic en un día se abre el detalle con TODOS los clientes de esa fecha exacta.
+   Navegable a cualquier semana/mes futuro. */
+function isoLocal(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+const WD_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie"];
+
+function FeaturedCalendar({ view, navigate, prodF, dirF }) {
+  const { fmt } = window.KYO;
+  const [anchor, setAnchor] = useStateCl(() => isoLocal(new Date()));
+  const [data, setData] = useStateCl(null);
+  const [loading, setLoading] = useStateCl(true);
+  const [error, setError] = useStateCl("");
+  const [selectedDay, setSelectedDay] = useStateCl(null);
+  const [version, setVersion] = useStateCl(0);
+  const todayIso = isoLocal(new Date());
+
+  useEffectCl(() => {
+    let cancelled = false;
+    setLoading(true);
+    setSelectedDay(null);
+    window.KYO.loadFeaturedCalendar(view, anchor)
+      .then(d => {
+        if (cancelled) return;
+        setData(d);
+        setError(d && d.demo ? "El calendario predictivo requiere un libro cargado (Excel)." : "");
+      })
+      .catch(e => { if (!cancelled) setError(e.message || "Calendario no disponible."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [view, anchor]);
+
+  useEffectCl(() => {
+    const onUser = () => setVersion(v => v + 1);
+    window.addEventListener("kyo:user-updated", onUser);
+    return () => window.removeEventListener("kyo:user-updated", onUser);
+  }, []);
+
+  // Días visibles (cartera/ejecutivo) + filtros producto/dirección.
+  const days = useMemoCl(() => {
+    const raw = window.KYO.getVisibleFeaturedCalendar(data);
+    if (prodF === "all" && dirF === "all") return raw;
+    const out = {};
+    Object.entries(raw).forEach(([iso, rows]) => {
+      out[iso] = rows.filter(r =>
+        (prodF === "all" || r.product === prodF) &&
+        (dirF === "all" || r.direction === dirF));
+    });
+    return out;
+  }, [data, prodF, dirF, version]);
+
+  const shift = (deltaDays) => {
+    const d = new Date(anchor + "T00:00:00");
+    d.setDate(d.getDate() + deltaDays);
+    setAnchor(isoLocal(d));
+  };
+  const shiftMonth = (delta) => {
+    const d = new Date(anchor + "T00:00:00");
+    d.setMonth(d.getMonth() + delta, 1);
+    setAnchor(isoLocal(d));
+  };
+  const goToday = () => setAnchor(todayIso);
+
+  const navBtn = { display: "flex", alignItems: "center", gap: 6, padding: "7px 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontWeight: 700, color: "var(--ink-2)" };
+
+  // Rango/título legible
+  const anchorDate = new Date(anchor + "T00:00:00");
+  const monthTitle = fmt.monthYear(isoLocal(anchorDate).slice(0, 7));
+  const weekMon = (() => { const d = new Date(anchor + "T00:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; })();
+  const weekFri = (() => { const d = new Date(weekMon); d.setDate(d.getDate() + 4); return d; })();
+
+  const clientRow = (r, i, arr) => {
+    const pct = Math.round((r.probability || 0) * 100);
+    const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
+    return (
+      <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })}
+        style={{ display: "flex", alignItems: "center", gap: 7, width: "100%", textAlign: "left", padding: "5px 7px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line-2)", cursor: "pointer" }}
+        onMouseEnter={e => e.currentTarget.style.background = "var(--surface-3)"}
+        onMouseLeave={e => e.currentTarget.style.background = "var(--surface-2)"}>
+        <span className="mono" style={{ fontSize: 11, fontWeight: 800, color: pct >= 65 ? "var(--green-700)" : "var(--gold-600)", flexShrink: 0, width: 30 }}>{pct}%</span>
+        <span style={{ fontSize: 11.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title={r.name}>{r.name}</span>
+        <span style={{ width: 6, height: 6, borderRadius: 99, background: dirCol, flexShrink: 0 }} title={r.direction} />
+      </button>
+    );
+  };
+
+  const header = (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, gap: 10, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <button onClick={() => view === "week" ? shift(-7) : shiftMonth(-1)} style={navBtn}><Icon name="chevronL" size={14} strokeWidth={2.2} />Anterior</button>
+        <button onClick={goToday} style={{ ...navBtn, color: "var(--green-700)", background: "var(--green-soft)", border: "1px solid color-mix(in srgb, var(--green-700) 22%, #fff)" }}>Hoy</button>
+        <button onClick={() => view === "week" ? shift(7) : shiftMonth(1)} style={navBtn}>Siguiente<Icon name="chevronR" size={14} strokeWidth={2.2} /></button>
+      </div>
+      <div style={{ fontSize: 15, fontWeight: 800, textTransform: "capitalize" }}>
+        {view === "week"
+          ? (fmt.date(isoLocal(weekMon)) + " — " + fmt.date(isoLocal(weekFri)))
+          : monthTitle}
+      </div>
+    </div>
+  );
+
+  if (error) return (<><div style={{ padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13 }}>{error}</div></>);
+
+  return (
+    <div>
+      {header}
+      {loading && <div style={{ padding: 20, fontSize: 13, color: "var(--muted)" }}>Calculando probabilidades del periodo…</div>}
+      {!loading && view === "week" && <WeekGrid days={days} clientRow={clientRow} weekMon={weekMon} todayIso={todayIso} />}
+      {!loading && view === "month" && (
+        <MonthGrid days={days} anchorIso={anchor} todayIso={todayIso} onPickDay={setSelectedDay} fmt={fmt} />
+      )}
+      {!loading && selectedDay && (
+        <DayDetail iso={selectedDay} rows={days[selectedDay] || []} onClose={() => setSelectedDay(null)} clientRow={clientRow} fmt={fmt} navigate={navigate} />
+      )}
+    </div>
+  );
+}
+
+/* Semana: 5 columnas Lun–Vie, cada una lista los clientes del día. */
+function WeekGrid({ days, clientRow, weekMon, todayIso }) {
+  const cols = [];
+  for (let i = 0; i < 5; i++) {
+    const d = new Date(weekMon); d.setDate(weekMon.getDate() + i);
+    cols.push(isoLocal(d));
+  }
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 10, alignItems: "start" }}>
+      {cols.map((iso, i) => {
+        const rows = days[iso] || [];
+        const isToday = iso === todayIso;
+        return (
+          <div key={iso} className="card" style={{ padding: 10, minHeight: 120, border: isToday ? "1.5px solid var(--green)" : "1px solid var(--line)", boxShadow: "none" }}>
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 800, color: isToday ? "var(--green-700)" : "var(--ink-2)" }}>{WD_LABELS[i]}</span>
+              <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{iso.slice(8, 10)}-{window.KYO.fmt.monthYear(iso.slice(0, 7)).split(" ")[0]}</span>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              {rows.length === 0 && <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>}
+              {rows.slice(0, 12).map(clientRow)}
+              {rows.length > 12 && <span style={{ fontSize: 10.5, color: "var(--muted)", padding: "2px 4px" }}>+{rows.length - 12} más</span>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/* Mes: rejilla de semanas Lun–Vie; máx 4 clientes/día + "ver N más" (→ detalle). */
+function MonthGrid({ days, anchorIso, todayIso, onPickDay, fmt }) {
+  const a = new Date(anchorIso + "T00:00:00");
+  const year = a.getFullYear(), month = a.getMonth();
+  const first = new Date(year, month, 1);
+  const mon = new Date(first); mon.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+  const last = new Date(year, month + 1, 0);
+  const weeks = [];
+  let cur = new Date(mon);
+  while (cur <= last) {
+    const wk = [];
+    for (let i = 0; i < 5; i++) { const d = new Date(cur); d.setDate(cur.getDate() + i); wk.push(d); }
+    weeks.push(wk);
+    cur.setDate(cur.getDate() + 7);
+  }
+  return (
+    <div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8, marginBottom: 8 }}>
+        {WD_LABELS.map(w => <div key={w} className="eyebrow" style={{ fontSize: 10.5, textAlign: "center" }}>{w}</div>)}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {weeks.map((wk, wi) => (
+          <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8 }}>
+            {wk.map(d => {
+              const iso = isoLocal(d);
+              const inMonth = d.getMonth() === month;
+              const rows = days[iso] || [];
+              const isToday = iso === todayIso;
+              return (
+                <div key={iso} className="card" style={{ padding: 8, minHeight: 104, boxShadow: "none",
+                  border: isToday ? "1.5px solid var(--green)" : "1px solid var(--line)",
+                  background: inMonth ? "var(--surface)" : "var(--surface-2)", opacity: inMonth ? 1 : 0.5 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                    <span style={{ fontSize: 12, fontWeight: 800, color: isToday ? "var(--green-700)" : "var(--ink-2)" }}>{d.getDate()}</span>
+                    {inMonth && rows.length > 0 && <span className="pill" style={{ fontSize: 9.5, padding: "1px 6px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{rows.length}</span>}
+                  </div>
+                  {inMonth && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      {rows.slice(0, 4).map(r => {
+                        const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
+                        return (
+                          <button key={r.cu} onClick={() => onPickDay(iso)} title={r.name + " · " + Math.round((r.probability || 0) * 100) + "%"}
+                            style={{ display: "flex", alignItems: "center", gap: 4, textAlign: "left", fontSize: 10, padding: "2px 4px", borderRadius: 5, background: "var(--surface-2)", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer" }}>
+                            <span style={{ width: 5, height: 5, borderRadius: 99, background: dirCol, flexShrink: 0 }} />
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
+                          </button>
+                        );
+                      })}
+                      {rows.length > 4 && (
+                        <button onClick={() => onPickDay(iso)} style={{ fontSize: 10, fontWeight: 700, color: "var(--green-700)", textAlign: "left", padding: "1px 4px" }}>
+                          ver {rows.length - 4} más
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* Detalle de un día: TODOS los clientes que operarían esa fecha exacta. */
+function DayDetail({ iso, rows, onClose, clientRow, fmt, navigate }) {
+  return (
+    <div className="card fade-up" style={{ marginTop: 16, padding: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
+        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
+          {fmt.date(iso)} · {rows.length} cliente{rows.length === 1 ? "" : "s"} con ≥ 50%
+        </h3>
+        <button onClick={onClose} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12.5, fontWeight: 700, color: "var(--muted)", padding: "6px 10px", borderRadius: 8, border: "1px solid var(--line)" }}>
+          <Icon name="x" size={13} strokeWidth={2.2} />Cerrar
+        </button>
+      </div>
+      {rows.length === 0 ? (
+        <div style={{ padding: 16, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>Ningún cliente de la cartera con ≥ 50% ese día.</div>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 8 }}>
+          {rows.map(r => {
+            const pct = Math.round((r.probability || 0) * 100);
+            const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
+            return (
+              <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })}
+                style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", padding: "9px 11px", borderRadius: 9, background: "var(--surface-2)", border: "1px solid var(--line-2)", cursor: "pointer" }}
+                onMouseEnter={e => e.currentTarget.style.background = "var(--surface-3)"}
+                onMouseLeave={e => e.currentTarget.style.background = "var(--surface-2)"}>
+                <span className="mono" style={{ fontSize: 15, fontWeight: 800, color: pct >= 65 ? "var(--green-700)" : "var(--gold-600)", flexShrink: 0 }}>{pct}%</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</div>
+                  <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)" }}>CU {r.cu} · {r.product} · ≈ {fmt.usd(r.amountUsd || 0)}</div>
+                </div>
+                <span className="pill" style={{ fontSize: 10, padding: "2px 8px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol, flexShrink: 0 }}>{r.direction}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -474,7 +929,6 @@ function ClientFeaturedCard({ c }) {
         <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
           <Icon name="sparkles" size={17} strokeWidth={2} style={{ color: "var(--gold-600)" }} />Featured hoy
         </h3>
-        {row && <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", background: "color-mix(in srgb," + (row.direction === "Venta" ? "var(--blue)" : "var(--green-700)") + " 11%, #fff)", color: row.direction === "Venta" ? "var(--blue)" : "var(--green-700)" }}>{row.direction}</span>}
       </div>
       {row && (
         <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 12 }}>
@@ -484,7 +938,6 @@ function ClientFeaturedCard({ c }) {
           </div>
         </div>
       )}
-      {row && <div style={{ marginBottom: act ? 14 : 0 }}><HourRangeBar hourHistogram={row.hourHistogram} peakHour={row.peakHour} /></div>}
       {act && (
         <div style={{ borderTop: "1px solid var(--line-2)", paddingTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
@@ -498,6 +951,122 @@ function ClientFeaturedCard({ c }) {
           </div>
           {act.risk && <div style={{ padding: "8px 11px", borderRadius: 9, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 11.5, fontWeight: 600 }}>⚠ {act.riskReason}</div>}
         </div>
+      )}
+    </div>
+  );
+}
+
+/* Pronóstico por día del cliente: heatmap con la probabilidad de que ESTE
+   cliente opere cada día hábil (modelo LogReg+GB). Toggle semana/mes, navegable
+   a fechas futuras — siempre del mismo cliente. */
+function ClientForecastCalendar({ c }) {
+  const { fmt } = window.KYO;
+  const [view, setView] = useStateCl("month"); // "week" | "month"
+  const [anchor, setAnchor] = useStateCl(() => isoLocal(new Date()));
+  const [data, setData] = useStateCl(null);
+  const [loading, setLoading] = useStateCl(true);
+  const [error, setError] = useStateCl("");
+
+  useEffectCl(() => {
+    let cancelled = false; setLoading(true);
+    window.KYO.loadClientCalendar(c.cu, view, anchor)
+      .then(d => { if (!cancelled) { setData(d); setError(d && d.demo ? "El pronóstico requiere un libro cargado (Excel)." : ""); } })
+      .catch(e => { if (!cancelled) setError(e.message || "Pronóstico no disponible."); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [c.cu, view, anchor]);
+
+  const days = (data && data.days) || {};
+  const todayIso = isoLocal(new Date());
+  const shift = (deltaDays) => { const d = new Date(anchor + "T00:00:00"); d.setDate(d.getDate() + deltaDays); setAnchor(isoLocal(d)); };
+  const shiftMonth = (delta) => { const d = new Date(anchor + "T00:00:00"); d.setMonth(d.getMonth() + delta, 1); setAnchor(isoLocal(d)); };
+  const goToday = () => setAnchor(todayIso);
+
+  // Estructura de días según la vista
+  const a = new Date(anchor + "T00:00:00");
+  const month = a.getMonth();
+  const weekMon = (() => { const d = new Date(a); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; })();
+  let weeks = [];
+  if (view === "week") {
+    const wk = []; for (let i = 0; i < 5; i++) { const d = new Date(weekMon); d.setDate(weekMon.getDate() + i); wk.push(d); }
+    weeks = [wk];
+  } else {
+    const first = new Date(a.getFullYear(), month, 1);
+    const mon = new Date(first); mon.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+    const last = new Date(a.getFullYear(), month + 1, 0);
+    let cur = new Date(mon);
+    while (cur <= last) { const w = []; for (let i = 0; i < 5; i++) { const d = new Date(cur); d.setDate(cur.getDate() + i); w.push(d); } weeks.push(w); cur.setDate(cur.getDate() + 7); }
+  }
+  const weekFri = (() => { const d = new Date(weekMon); d.setDate(d.getDate() + 4); return d; })();
+  const title = view === "week" ? (fmt.date(isoLocal(weekMon)) + " — " + fmt.date(isoLocal(weekFri))) : fmt.monthYear(anchor.slice(0, 7));
+
+  const cellBg = (p) => p == null ? "var(--surface-2)" : "color-mix(in srgb, var(--green) " + Math.round(Math.min(p, 0.99) * 72 + 6) + "%, #fff)";
+  const cellFg = (p) => (p != null && p >= 0.55) ? "#fff" : "var(--ink-2)";
+  const navBtn = { display: "grid", placeItems: "center", width: 30, height: 30, borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)" };
+  const segBtn = (on) => ({ padding: "4px 11px", fontSize: 11.5, fontWeight: 700, borderRadius: 7, cursor: "pointer", color: on ? "#fff" : "var(--ink-2)", background: on ? "var(--gold-600)" : "var(--surface)", border: "1px solid " + (on ? "var(--gold-600)" : "var(--line)") });
+  const inView = (d) => view === "week" ? true : d.getMonth() === month;
+
+  return (
+    <div className="card" style={{ padding: 22 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10, flexWrap: "wrap" }}>
+        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+          <Icon name="calendar" size={17} strokeWidth={2} style={{ color: "var(--gold-600)" }} />Pronóstico de operación
+        </h3>
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", gap: 4, marginRight: 4 }}>
+            <button onClick={() => setView("week")} style={segBtn(view === "week")}>Semana</button>
+            <button onClick={() => setView("month")} style={segBtn(view === "month")}>Mes</button>
+          </div>
+          <button onClick={() => view === "week" ? shift(-7) : shiftMonth(-1)} style={navBtn} title="Anterior"><Icon name="chevronL" size={14} strokeWidth={2.2} /></button>
+          <button onClick={goToday} style={{ ...navBtn, width: "auto", padding: "0 10px", fontSize: 12, fontWeight: 700, color: "var(--green-700)", background: "var(--green-soft)", border: "1px solid color-mix(in srgb, var(--green-700) 22%, #fff)" }}>Hoy</button>
+          <button onClick={() => view === "week" ? shift(7) : shiftMonth(1)} style={navBtn} title="Siguiente"><Icon name="chevronR" size={14} strokeWidth={2.2} /></button>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, fontWeight: 800, textTransform: "capitalize", marginBottom: 10 }}>{title}</div>
+      {error && <div style={{ padding: "9px 12px", borderRadius: 9, background: "var(--surface-2)", color: "var(--muted)", fontSize: 12 }}>{error}</div>}
+      {loading && !error && <div style={{ padding: 14, fontSize: 12.5, color: "var(--muted)" }}>Calculando probabilidades…</div>}
+      {!loading && !error && (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 5, marginBottom: 5 }}>
+            {WD_LABELS.map(w => <div key={w} className="eyebrow" style={{ fontSize: 9.5, textAlign: "center" }}>{w}</div>)}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            {weeks.map((wk, wi) => (
+              <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 5 }}>
+                {wk.map(d => {
+                  const iso = isoLocal(d);
+                  const vis = inView(d);
+                  const p = vis ? (iso in days ? days[iso] : null) : null;
+                  const pct = p == null ? null : Math.round(p * 100);
+                  const isToday = iso === todayIso;
+                  const isPeak = data && iso === data.peakDay;
+                  return (
+                    <div key={iso} title={vis ? (fmt.date(iso) + (pct != null ? " · " + pct + "%" : " · sin dato")) : ""}
+                      style={{ aspectRatio: view === "week" ? "auto" : "1 / 1", minHeight: view === "week" ? 84 : undefined, borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, padding: view === "week" ? "8px 4px" : 0,
+                        background: vis ? cellBg(p) : "transparent",
+                        border: isPeak ? "2px solid var(--gold-600)" : isToday ? "1.5px solid var(--green)" : "1px solid var(--line-2)",
+                        opacity: vis ? 1 : 0.25 }}>
+                      <span style={{ fontSize: view === "week" ? 13 : 10.5, fontWeight: 700, color: vis ? cellFg(p) : "var(--muted-2)" }}>{d.getDate()}</span>
+                      {vis && pct != null && <span className="mono" style={{ fontSize: view === "week" ? 13 : 9.5, fontWeight: 800, color: cellFg(p) }}>{pct}%</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 12, gap: 10, flexWrap: "wrap" }}>
+            {data && data.peakDay
+              ? <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Día más probable: <b style={{ color: "var(--gold-600)" }}>{fmt.date(data.peakDay)}</b> ({Math.round((data.peakProb || 0) * 100)}%)</span>
+              : <span style={{ fontSize: 11.5, color: "var(--muted-2)" }}>Sin historial suficiente {view === "week" ? "esta semana" : "este mes"}.</span>}
+            <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, color: "var(--muted)" }}>
+              menos
+              <span style={{ display: "flex", gap: 2 }}>
+                {[0.1, 0.35, 0.6, 0.85].map(v => <span key={v} style={{ width: 12, height: 12, borderRadius: 3, background: cellBg(v) }} />)}
+              </span>
+              más probable
+            </span>
+          </div>
+        </>
       )}
     </div>
   );
@@ -695,12 +1264,12 @@ function SpreadTcCell({ spreadBps, tc, tipo, size = 12.5 }) {
 function QuotesTable({ c }) {
   return (
     <div style={{ overflow: "hidden" }}>
-      <div style={{ display: "grid", gridTemplateColumns: "64px 1.1fr .9fr .9fr .8fr 1fr", padding: "0 4px 10px", borderBottom: "1px solid var(--line)" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "96px 1.1fr .9fr .9fr .8fr 1fr", padding: "0 4px 10px", borderBottom: "1px solid var(--line)" }}>
         {["Fecha", "Producto", "Volumen", "Spread · TC", "Final", "Resultado"].map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10 }}>{h}</span>)}
       </div>
       {c.quotes.map((q, i) => (
-        <div key={i} style={{ display: "grid", gridTemplateColumns: "64px 1.1fr .9fr .9fr .8fr 1fr", alignItems: "center", padding: "11px 4px", borderBottom: i < c.quotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
-          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{q.date}</span>
+        <div key={i} style={{ display: "grid", gridTemplateColumns: "96px 1.1fr .9fr .9fr .8fr 1fr", alignItems: "center", padding: "11px 4px", borderBottom: i < c.quotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{window.KYO.fmt.date(q.date)}</span>
           <span style={{ fontSize: 13, fontWeight: 600 }}>{q.product}</span>
           <span className="mono" style={{ fontSize: 12.5 }}>{window.KYO.fmt.usd(q.volumeUSD)}</span>
           <SpreadTcCell spreadBps={q.spreadQuoted} tc={q.tc} tipo={q.tipo} />
@@ -954,7 +1523,7 @@ function RejectedQuotesTab({ c }) {
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
                 <span style={{ fontSize: 13.5, fontWeight: 700 }}>{rn.product} {rn.pair}</span>
-                <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{rn.date}</span>
+                <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{window.KYO.fmt.date(rn.date)}</span>
                 <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: "var(--reject)" }}>{rn.spreadQuoted} bps</span>
                 {rn.competitorSpread && <span className="mono" style={{ fontSize: 11.5, color: "var(--negotiate)" }}>Comp: {rn.competitorSpread} bps</span>}
               </div>
@@ -1048,7 +1617,7 @@ function ClientChatsSection({ c }) {
             {chats.slice(0, 5).map(ch => (
               <div key={ch.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 10, background: "var(--surface-2)", border: "1px solid var(--line)", fontSize: 12.5 }}>
                 <span className="pill" style={{ fontSize: 10, padding: "2px 8px", background: ch.cerro ? "var(--accept-soft)" : "var(--reject-soft)", color: ch.cerro ? "var(--accept)" : "var(--reject)", flexShrink: 0 }}>{ch.cerro ? "Cerró" : "No cerró"}</span>
-                <span className="mono" style={{ color: "var(--muted)", flexShrink: 0 }}>{(ch.fecha || "").slice(0, 10)}</span>
+                <span className="mono" style={{ color: "var(--muted)", flexShrink: 0 }}>{window.KYO.fmt.date(ch.fecha)}</span>
                 {ch.producto && <span style={{ flexShrink: 0 }}>{ch.producto}</span>}
                 {ch.duracion_min != null && <span className="mono" style={{ color: "var(--muted)", flexShrink: 0 }}>{ch.duracion_min} min</span>}
                 <span style={{ color: "var(--ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ch.resumen || ch.raw_text}</span>
@@ -1094,7 +1663,7 @@ function AINotesSummary({ c }) {
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
         <span style={{ fontSize: 13, fontWeight: 700, color: "var(--blue)" }}>Resumen IA de notas</span>
-        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "Reglas"}</span>
+        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "IA pendiente"}</span>
       </div>
       {ai ? <Markdown text={summary} size={13} accent="var(--blue)" />
           : <p style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.6 }}>{summary}</p>}
@@ -1175,7 +1744,7 @@ function NotesTab({ c, notes, onAdd, initialOpen }) {
             <div style={{ flex: 1 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
                 <span style={{ fontSize: 12, fontWeight: 700 }}>{n.author}</span>
-                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{n.date}</span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{window.KYO.fmt.date(n.date)}</span>
                 <span className="pill" style={{ fontSize: 10, padding: "2px 8px", background: "var(--surface-3)", color: "var(--muted)" }}>{n.type}</span>
               </div>
               <div style={{ fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.55, marginBottom: n.tags.length ? 6 : 0 }}>{n.text}</div>
@@ -1498,7 +2067,25 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
   const togglePin = () => { window.KYO.togglePinnedClient(initialC.cu); setPinned(window.KYO.isClientPinned(initialC.cu)); };
   const openNotes = () => { setProfileTab("notes"); setNotesInitOpen(true); };
 
-  const saveEdit = () => { setEditMode(false); };
+  const saveEdit = async () => {
+    setEditMode(false);
+    const cu = initialC.cu;
+    const changes = { name: editData.name, sector: editData.sector, segment: editData.segment };
+    // Reflejar de inmediato en el roster en memoria (roster, featured, calendario,
+    // operaciones nuevas leen window.KYO.clients) para no esperar al refetch.
+    try {
+      const apply = (arr) => { if (Array.isArray(arr)) arr.forEach(x => { if (x.cu === cu) Object.assign(x, changes); }); };
+      apply(window.KYO.clients);
+      apply(window.KYO.dataStore && window.KYO.dataStore.uploadedClients);
+    } catch (e) { /* noop */ }
+    // Persistir en el servidor para que sobreviva recargas y lo vean todos.
+    try {
+      await fetch("/api/clients/override", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cu, ...changes }),
+      });
+    } catch (e) { console.warn("[KYO] guardar cliente:", e.message); }
+  };
   const cancelEdit = () => { setEditData({ name: initialC.name, sector: initialC.sector, segment: initialC.segment }); setEditMode(false); };
 
   useEffectCl(() => {
@@ -1532,7 +2119,6 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   <input value={editData.name} onChange={e => setEditData(d => ({...d, name: e.target.value}))} style={{ fontSize: 22, fontWeight: 800, border: "1px solid var(--line)", borderRadius: 9, padding: "6px 12px", flex: 1, fontFamily: "var(--font)" }} />
-                  <ArchChip arch={c.arch} info={c.archInfo} size="lg" />
                 </div>
                 <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                   <span className="mono" style={{ fontSize: 13, color: "var(--muted)" }}>{c.cu}</span><span style={{ color: "var(--muted)" }}>·</span>
@@ -1553,7 +2139,6 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
               <>
                 <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                   <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: "-0.02em" }}>{c.name}</h1>
-                  <ArchChip arch={c.arch} info={c.archInfo} size="lg" />
                   <button onClick={() => setEditMode(true)} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600, color: "var(--muted)", padding: "4px 10px", borderRadius: 7, border: "1px solid var(--line)" }}>
                     <Icon name="edit" size={13} strokeWidth={2} />Editar
                   </button>
@@ -1640,6 +2225,7 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
               <h3 style={{ margin: "0 0 14px", fontSize: 16, fontWeight: 700 }}>Volumen mensual (12M)</h3>
               <MonthlyVolumeChart activity={c.activity} />
             </div>
+            <ClientForecastCalendar c={c} />
             <div className="card" style={{ padding: 22 }}>
               <h3 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 700 }}>Mix de productos</h3>
               <ProductMix c={c} />

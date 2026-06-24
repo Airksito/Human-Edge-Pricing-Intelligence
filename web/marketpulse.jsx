@@ -23,7 +23,7 @@ function RefreshBtn({ onClick, loading, label, icon }) {
 
 /* ==== ANÁLISIS IA ==== */
 function AnalysisSection({ meta, onRefresh, loading }) {
-  const aiLabel = meta.aiMode === "ollama" ? "IA local" : meta.aiMode === "groq" ? "Groq" : "Reglas";
+  const aiLabel = meta.aiMode === "ollama" ? "IA local" : meta.aiMode === "groq" ? "Groq" : "IA pendiente";
   const isCached = !!(meta.generatedAt && !meta._liveGenerated);
   return (
     <section className="card mp-analysis-card" style={{ marginBottom: 18 }}>

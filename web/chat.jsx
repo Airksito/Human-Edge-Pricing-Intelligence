@@ -33,7 +33,7 @@ function generateChatTitle(message) {
 }
 
 function todayChatLabel() {
-  return new Date().toLocaleDateString("es-PE", { day: "2-digit", month: "short" }).replace(".", "");
+  return window.KYO.fmt.date(new Date().toISOString().slice(0, 10));
 }
 
 function visibleChatSeed(seedChats, clients) {
@@ -530,7 +530,7 @@ function ChatSidebar({ chats, activeId, onSelect, onNew, onPin, onDelete, onRena
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ch.title}</span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--muted)", marginTop: 4, flexWrap: "wrap" }}>
-                    <span>{ch.date}</span>
+                    <span>{window.KYO.fmt.date(ch.date)}</span>
                     {cl && <><span>·</span><span>{cl.name.split(" ")[0]}</span></>}
                     <span>·</span>
                     <span>{ch.msgCount || 0} msgs</span>

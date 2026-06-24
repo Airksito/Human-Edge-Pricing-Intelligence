@@ -31,15 +31,25 @@ for pkg in ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
 # Submódulos que se importan dinámicamente.
 hiddenimports += collect_submodules('uvicorn')
 hiddenimports += [
-    'main', 'config', 'state',
-    'api.data', 'api.market', 'api.marketpulse', 'api.featured',
-    'api.quotes', 'api.pricing', 'api.ai',
-    'db.connection', 'db.quotes',
-    'pipeline.orchestrator', 'pipeline.ingest', 'pipeline.clean',
-    'pipeline.features', 'pipeline.profile', 'pipeline.payload',
-    'services.ml', 'services.pricing',
-    'src.featured', 'src.marketpulse', 'src.local_ai',
+    'main', 'kyo.bootstrap', 'kyo.settings',
+    'kyo.shared.application.state',
+    'kyo.shared.infrastructure.database',
+    'kyo.operations.application.orchestrator',
+    'kyo.operations.presentation.api',
+    'kyo.pricing.application.model',
+    'kyo.pricing.domain.service',
+    'kyo.pricing.presentation.api',
+    'kyo.quotes.infrastructure.repository',
+    'kyo.quotes.presentation.api',
+    'kyo.market.application.pulse',
+    'kyo.market.presentation.market_api',
+    'kyo.market.presentation.marketpulse_api',
+    'kyo.forecasting.application.service',
+    'kyo.forecasting.presentation.api',
+    'kyo.ai.infrastructure.local_provider',
+    'kyo.ai.presentation.api',
 ]
+hiddenimports += collect_submodules('kyo')
 hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(
@@ -70,7 +80,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,           # sin consola negra
+    console=True,            # consola con logs (modo run.bat: server + navegador)
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

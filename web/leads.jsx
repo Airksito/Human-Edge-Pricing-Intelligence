@@ -81,7 +81,7 @@ function LeadTracker({ lead, onSaved }) {
         </span>
         <div>
           <b>Acción sugerida por KYO:</b> {lead.accion}
-          {lead.trackedAt && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>Último seguimiento: {lead.trackedBy || "—"} · {String(lead.trackedAt).slice(0, 10)}</div>}
+          {lead.trackedAt && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 3 }}>Último seguimiento: {lead.trackedBy || "—"} · {window.KYO.fmt.date(lead.trackedAt)}</div>}
         </div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "180px 1fr 200px 150px", gap: 10 }}>
@@ -169,7 +169,7 @@ function LeadAISummary({ lead }) {
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
         <span style={{ fontSize: 13, fontWeight: 700, color: "var(--blue)" }}>Resumen IA del seguimiento</span>
-        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "Reglas"}</span>
+        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "IA pendiente"}</span>
       </div>
       {ai ? <Markdown text={summary} size={13} accent="var(--blue)" />
           : <p style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.6 }}>{summary}</p>}
@@ -253,7 +253,7 @@ function LeadProfileView({ cu, navigate }) {
               <span className="mono">{lead.cu}</span>
               {lead.segmento && <span>· {lead.segmento}{lead.subsegmento ? " / " + lead.subsegmento : ""}</span>}
               {lead.trader && <span>· Trader {lead.trader}</span>}
-              <span>· Cliente desde {String(lead.primeraOp).slice(0, 7)}</span>
+              <span>· Cliente desde {window.KYO.fmt.monthYear(String(lead.primeraOp).slice(0, 7))}</span>
             </div>
             <p style={{ margin: "12px 0 0", fontSize: 13.5, color: "var(--ink-2)", lineHeight: 1.5, maxWidth: 640 }}>
               <b>Acción sugerida:</b> {lead.accion}
@@ -279,7 +279,7 @@ function LeadProfileView({ cu, navigate }) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 18, marginTop: 22, paddingTop: 20, borderTop: "1px solid var(--line)" }}>
           <Stat label="Monto 12M" value={fmt.usd(lead.monto12m)} sub={`total ${fmt.usd(lead.montoTotal)}`} color="var(--green-700)" />
           <Stat label="Operaciones" value={lead.totalOps} sub={`${lead.mesesActivos12m}/12 meses activos`} />
-          <Stat label="Meses sin operar" value={lead.mesesSinOperar} color={lead.mesesSinOperar > 1 ? "var(--reject)" : "var(--ink)"} sub={`última ${String(lead.ultimaOp).slice(0, 10)}`} />
+          <Stat label="Meses sin operar" value={lead.mesesSinOperar} color={lead.mesesSinOperar > 1 ? "var(--reject)" : "var(--ink)"} sub={`última ${window.KYO.fmt.date(lead.ultimaOp)}`} />
           <Stat label="Ticket promedio" value={fmt.usd(lead.ticketPromedio)} sub="por operación" />
           <Stat label="Productos" value={(lead.productos || []).length} sub={(lead.productos || []).slice(0, 2).join(", ") || "—"} />
         </div>
@@ -327,7 +327,7 @@ function LeadProfileView({ cu, navigate }) {
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span style={{ fontSize: 12.5, fontWeight: 700, textTransform: "capitalize" }}>{e.tipo}</span>
-                          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{String(e.fecha || "").slice(0, 16).replace("T", " ")}</span>
+                          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{(window.KYO.fmt.date(e.fecha) + " " + String(e.fecha || "").slice(11, 16)).trim()}</span>
                           {e.trader && <span style={{ fontSize: 11, color: "var(--muted)" }}>· {e.trader}</span>}
                           {e.estado && <LeadStatePill estado={e.estado} />}
                         </div>
@@ -764,7 +764,7 @@ function LeadsCarteraSection({ navigate }) {
                   <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{fmt.usd(l.monto12m)}</span>
                   <MonthlyDots monthly={l.monthly} estado={l.estado} />
                   <div style={{ lineHeight: 1.3 }}>
-                    <div className="mono" style={{ fontSize: 12 }}>{String(l.ultimaOp).slice(0, 10)}</div>
+                    <div className="mono" style={{ fontSize: 12 }}>{window.KYO.fmt.date(l.ultimaOp)}</div>
                     {l.mesesSinOperar > 1 && <div style={{ fontSize: 10.5, color: "var(--reject)", fontWeight: 700 }}>{l.mesesSinOperar} meses sin operar</div>}
                   </div>
                   <LeadStatePill estado={l.estado} manual={l.estadoManual} />

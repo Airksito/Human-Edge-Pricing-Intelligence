@@ -34,17 +34,17 @@ function AggStats() {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const ops = window.KYO.getVisibleOperations ? window.KYO.getVisibleOperations() : (window.KYO.operations || []);
   const totalVol = clients.reduce((s, c) => s + c.stats.totalVolumeUSD, 0);
-  const avgAcc = clients.length ? Math.round(clients.reduce((s, c) => s + c.stats.acceptanceRate, 0) / clients.length) : 0;
-  const spotOps = ops.filter(o => o.producto === "Spot" && Number.isFinite(Number(o.spread)));
+  const spotOps = ops.filter(o => ["spot", "trading"].includes(String(o.producto || "").toLowerCase()) && Number.isFinite(Number(o.spread)));
+  const activitySpotOps = clients.reduce((s, c) => s + (c.activity?.spotOps || 0), 0);
+  const activitySpotSum = clients.reduce((s, c) => s + ((c.activity?.spreadAvg?.bps || 0) * (c.activity?.spotOps || 0)), 0);
   const spotAvg = spotOps.length
     ? +(spotOps.reduce((s, o) => s + Number(o.spread), 0) / spotOps.length).toFixed(1)
-    : (clients.length ? +(clients.reduce((s, c) => s + c.stats.avgAcceptedSpread, 0) / clients.length).toFixed(1) : 0);
+    : (activitySpotOps ? +(activitySpotSum / activitySpotOps).toFixed(1) : 0);
   const totalTx = clients.reduce((s, c) => s + c.stats.totalTransactions, 0);
   return (
-    <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 18, padding: "20px 24px" }}>
+    <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 18, padding: "20px 24px" }}>
       <Stat label="Volumen total gestionado" value={fmt.usd(totalVol)} sub="acumulado histórico" />
-      <Stat label="Tasa de aceptación media" value={avgAcc + "%"} color="var(--green-700)" sub="promedio de clientes" />
-      <Stat label="Spot promedio aceptado" value={spotAvg + " bps"} sub={spotOps.length ? spotOps.length + " operaciones Spot" : "sin operaciones Spot"} />
+      <Stat label="Spot promedio aceptado" value={spotAvg + " bps"} sub={(spotOps.length || activitySpotOps) ? (spotOps.length || activitySpotOps) + " operaciones Spot" : "sin operaciones Spot"} />
       <Stat label="Transacciones totales" value={totalTx.toLocaleString()} sub={clients.length + " clientes activos"} />
     </div>
   );
@@ -60,6 +60,7 @@ function FeaturedClientCard({ row, navigate, compact }) {
     <button onClick={() => navigate("clients", { cu: row.cu })} className="card" style={{
       padding: compact ? "14px 14px 12px" : "16px 16px 14px", textAlign: "left", cursor: "pointer",
       display: "flex", flexDirection: "column", gap: 8, transition: "box-shadow .15s, transform .15s",
+      minHeight: compact ? 116 : 132, justifyContent: "space-between", minWidth: 0,
     }}
       onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
       onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
@@ -68,7 +69,7 @@ function FeaturedClientCard({ row, navigate, compact }) {
         <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "color-mix(in srgb," + dirCol + " 11%, #fff)", color: dirCol }}>{row.direction}</span>
       </div>
       <div style={{ lineHeight: 1.25 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name || row.cu}</div>
+        <div style={{ fontSize: 13.5, fontWeight: 750, overflowWrap: "anywhere", lineHeight: 1.18, minHeight: 32 }}>{row.name || row.cu}</div>
         <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{row.cu}</div>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--muted)" }}>
@@ -100,8 +101,7 @@ function FeaturedSection({ navigate }) {
     <div style={{ marginTop: 20 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
-          <Icon name="sparkles" size={18} strokeWidth={2} style={{ color: "var(--gold-600)" }} />
-          Featured — Clientes que cotizarán hoy
+          Clientes que cotizarán hoy
           {data && <span className="pill" style={{ background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 11, padding: "3px 9px" }}>{data.modelTrained ? "Modelo predictivo" : "Heurístico"}</span>}
         </h3>
         <button onClick={() => navigate("clients", { cu: "featured" })} style={{ fontSize: 12.5, fontWeight: 800, color: "var(--green-700)", display: "flex", alignItems: "center", gap: 5 }}>
@@ -146,7 +146,7 @@ function MarketPulseHomePanel({ navigate }) {
     return () => window.removeEventListener("kyo:marketpulse-updated", onUpdate);
   }, []);
 
-  const aiLabel = meta.aiMode === "ollama" ? "IA local" : meta.aiMode === "groq" ? "Groq" : "Reglas";
+  const aiLabel = meta.aiMode === "ollama" ? "IA local" : meta.aiMode === "groq" ? "Groq" : "IA pendiente";
 
   // Top 3 high-severity signals for the compact view
   const topSignals = useMemoH(() =>

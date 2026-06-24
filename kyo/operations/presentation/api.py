@@ -1,0 +1,347 @@
+"""api/data.py — /api/data/*"""
+
+from __future__ import annotations
+import logging
+import math
+from datetime import datetime
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File
+from fastapi.responses import Response
+
+from kyo.shared.application.state import app_state, DataStatus
+from kyo.operations.application.orchestrator import run_upload, restore_last_upload
+from kyo.shared.infrastructure.database import get_conn
+from kyo.clients.infrastructure import overrides_repository as overrides_db
+from kyo import settings as config
+from kyo.operations.domain import catalog
+
+router = APIRouter()
+logger = logging.getLogger("kyo.api.data")
+
+
+@router.post("/api/data/upload")
+async def upload(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+    if app_state.data_status == DataStatus.PROCESSING:
+        raise HTTPException(409, "Upload in progress")
+    file_bytes = await file.read()
+    filename   = file.filename or "upload.xlsx"
+    try:
+        run_upload(file_bytes, filename)
+    except Exception as exc:
+        raise HTTPException(500, f"Upload failed: {exc}") from exc
+    return {"status": "processing", "filename": filename}
+
+
+@router.get("/api/data/upload-status")
+async def upload_status():
+    return app_state.to_status_dict()
+
+
+@router.get("/api/data/state")
+async def data_state():
+    # Always return a complete payload structure, using demo data when not ready.
+    # This keeps the loading system consistent with the old version.
+    if app_state.is_ready:
+        pl = app_state.payload
+        light = _sanitize(dict(pl))
+        light["operations"] = []
+        light["operationsCount"] = pl.get("operationsCount", 0)
+        # Aplicar correcciones manuales (nombre/sector/segmento) sobre el roster.
+        if isinstance(light.get("clients"), list):
+            try:
+                overrides_db.apply_to_clients(get_conn(), light["clients"])
+            except Exception as exc:  # nunca romper el estado por un override
+                logger.warning("client overrides apply failed: %s", exc)
+        return {**light, "status": "ready", "data_mode": "uploaded",
+                "model_status": app_state.model_status.value}
+    else:
+        # Return demo structure when not ready to avoid "Cannot read properties of undefined" errors
+        return {
+            "status": app_state.data_status.value,
+            "data_mode": "demo",
+            "mode": "demo",
+            "filename": app_state.filename,
+            "clients": [],
+            "operations": [],
+            "operationsCount": 0,
+            "allQuotes": [],
+            "products": catalog.PRODUCT_CATALOG,
+            "channels": catalog.CHANNELS,
+            "traders": catalog.TRADERS,
+            "carteras": [],
+            "tipo": catalog.OPERATION_TYPES,
+            "meta": {},
+            "model": {
+                "trained": False,
+                "type": "—",
+                "message": app_state.error or "Cargando...",
+                "diagnostics": {},
+            },
+            "model_status": app_state.model_status.value,
+        }
+
+
+@router.post("/api/clients/override")
+async def client_override(request: Request):
+    """Guarda una corrección de cliente (nombre/sector/segmento) por CU.
+    Se aplica sobre el libro para todos los usuarios y sobrevive recargas."""
+    data = await request.json()
+    cu = data.get("cu")
+    if not cu:
+        raise HTTPException(400, "cu required")
+    changes = {k: data.get(k) for k in ("name", "sector", "segment") if k in data}
+    saved = overrides_db.upsert(get_conn(), cu, changes)
+    # Reflejar en el payload en memoria para que el siguiente /state ya lo traiga
+    # aunque no se vuelva a aplicar (defensa extra) y para consistencia inmediata.
+    try:
+        clients = (app_state.payload or {}).get("clients")
+        if isinstance(clients, list) and saved:
+            for c in clients:
+                if str(c.get("cu")) == str(cu):
+                    for f in ("name", "sector", "segment"):
+                        if saved.get(f) not in (None, ""):
+                            c[f] = saved[f]
+                    break
+    except Exception:
+        pass
+    return {"ok": True, "override": saved}
+
+
+@router.get("/api/operations")
+async def get_operations(
+    page: int = 0,
+    limit: int = 200,
+    cu: str = "",
+    producto: str = "",
+    trader: str = "",
+    cartera: str = "",
+    search: str = "",
+):
+    if not app_state.is_ready:
+        raise HTTPException(400, "No data loaded")
+    df = app_state.clean
+    if df is None:
+        raise HTTPException(400, "No data loaded")
+
+    import pandas as pd
+
+    # Server-side filtering (vectorized — fast on 80K rows)
+    if cu and "cu" in df.columns:
+        df = df[df["cu"].astype(str) == cu]
+    if producto and "producto" in df.columns:
+        df = df[df["producto"].astype(str) == producto]
+    if trader and "trader" in df.columns:
+        df = df[df["trader"].astype(str) == trader]
+    if cartera and "cartera" in df.columns:
+        df = df[df["cartera"].astype(str) == cartera]
+    if search:
+        s_low = search.lower()
+        search_cols = [c for c in ("nombre_cliente", "cu", "ticket", "producto") if c in df.columns]
+        if search_cols:
+            mask = df[search_cols[0]].astype(str).str.lower().str.contains(s_low, na=False, regex=False)
+            for col in search_cols[1:]:
+                mask |= df[col].astype(str).str.lower().str.contains(s_low, na=False, regex=False)
+            df = df[mask]
+
+    total = len(df)
+    limit = max(1, min(limit, 1000))
+    pages = max(1, (total + limit - 1) // limit)
+    page = max(0, min(page, pages - 1))
+
+    # Aggregate stats for the full filtered set (before slicing the page)
+    vol_total = float(df["volumen_usd"].sum()) if "volumen_usd" in df.columns and total else 0.0
+    spread_df = df
+    if "producto" in spread_df.columns:
+        prod = spread_df["producto"].astype(str).str.strip().str.lower()
+        spread_df = spread_df[prod.isin(("spot", "trading"))]
+    spread_vals = pd.to_numeric(spread_df["spread"], errors="coerce").dropna() if "spread" in spread_df.columns else pd.Series([], dtype=float)
+    spread_avg = round(float(spread_vals.mean()), 1) if len(spread_vals) else 0.0
+    clientes_unicos = int(df["cu"].nunique()) if "cu" in df.columns else 0
+
+    page_df = df.iloc[page * limit:(page + 1) * limit]
+    ops = _ops_from_df(page_df)
+    return {
+        "operations": ops,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "limit": limit,
+        "stats": {
+            "volumenTotal": vol_total,
+            "spreadPromedio": spread_avg,
+            "clientesUnicos": clientes_unicos,
+        },
+    }
+
+
+@router.get("/api/data/model-status")
+async def model_status():
+    mr = app_state.model_results or {}
+    status = app_state.model_status.value
+    ui_status = "done" if status == "ready" else "error" if status == "failed" else status
+    return {
+        "status": ui_status,
+        "model_status": status,
+        "model": {
+            "trained": bool(mr.get("trained")),
+            "type": mr.get("model_type"),
+            "message": mr.get("message"),
+            "diagnostics": mr.get("diagnostics", {}),
+        },
+        "diagnostics": mr.get("diagnostics", {}),
+    }
+
+
+@router.post("/api/data/reset")
+async def reset():
+    app_state.reset()
+    for p in (config.LAST_UPLOAD_BIN, config.LAST_UPLOAD_META):
+        if p.exists(): p.unlink()
+    return {"status": "reset"}
+
+
+@router.get("/api/data/export")
+async def export(dataset: str = "operations"):
+    if not app_state.is_ready:
+        raise HTTPException(400, "No data loaded")
+    if dataset.lower() in {"compiled", "all", "xlsx"}:
+        from kyo.operations.application.export import build_kyo_workbook
+
+        content = build_kyo_workbook(
+            clean=app_state.clean,
+            tx_features=app_state.tx_features,
+            client_features=app_state.client_features,
+            profiles=app_state.profiles,
+            payload=app_state.payload,
+            spread_model_results=app_state.model_results,
+            featured_model=app_state.featured_model,
+            filename=app_state.filename,
+        )
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="kyo_dataset_compilado_{stamp}.xlsx"'},
+        )
+    csv_bytes = app_state.clean.to_csv(index=False).encode("utf-8-sig")
+    return Response(content=csv_bytes, media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=kyo_export.csv"})
+
+
+# ------------------------------------------------------------------
+
+def _sanitize(obj):
+    """Recursively replace NaN/Inf floats with None so JSON serialization never fails."""
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize(v) for v in obj]
+    return obj
+
+
+def _ops_from_df(df) -> list:
+    """Build the operations list matching the frontend field contract.
+
+    Frontend OperationsView expects: fecha, fechaSort, nombre, cu, producto,
+    moneda, tipo, volumenUSD, spread, canal, ticket, trader, usd_pen, rof.
+    """
+    import pandas as pd
+    n = len(df)
+    if n == 0:
+        return []
+    _BAD = ("", "nan", "None", "NaT")
+
+    def _s(col, d=""):
+        if col not in df.columns:
+            return [d] * n
+        v = df[col]
+        s = v.astype(str)
+        return s.mask(v.isna() | s.str.strip().isin(_BAD), d).tolist()
+
+    def _s_int(col, d=""):
+        """Like _s but for integer-valued columns read from Excel as floats
+        (Ticket, códigos): drop the trailing '.0' so the cell reads '941994'
+        instead of '941994.0'."""
+        if col not in df.columns:
+            return [d] * n
+        v = df[col]
+        s = v.astype(str).str.replace(r"\.0$", "", regex=True)
+        return s.mask(v.isna() | s.str.strip().isin(_BAD), d).tolist()
+
+    def _f(col):
+        if col not in df.columns:
+            return [0.0] * n
+        return pd.to_numeric(df[col], errors="coerce").fillna(0.0).round(2).tolist()
+
+    def _s_first(cols, d=""):
+        """First non-empty value across a list of candidate columns, per row.
+        Used for 'trader': this dataset has no standalone Trader column — the
+        desk owner lives in 'cartera' (Trader Cartera Actual), then 'ejecutivo'."""
+        lists = [_s(c, "") for c in cols if c in df.columns]
+        if not lists:
+            return [d] * n
+        out = []
+        for i in range(n):
+            val = d
+            for lst in lists:
+                if lst[i]:
+                    val = lst[i]
+                    break
+            out.append(val)
+        return out
+
+    if "fecha_laboral" in df.columns:
+        fecha = pd.to_datetime(df["fecha_laboral"], errors="coerce")
+    else:
+        fecha = pd.Series([pd.NaT] * n, dtype="datetime64[ns]")
+
+    fecha_str = fecha.dt.strftime("%Y-%m-%d").where(fecha.notna(), "").tolist()
+    # fechaSort: ISO string sortable as text ("2026-05-01")
+    fecha_sort = fecha_str
+
+    cu_list      = _s("cu", "")
+    nombre_list  = _s("nombre_cliente", "")
+    producto_list = _s("producto", "Spot")
+    moneda_list  = _s("moneda", "USD/PEN")
+    tipo_list    = _s("tipo_ope", "")
+    vol_list     = _f("volumen_usd")
+    spread_list  = _f("spread")
+    # No standalone Trader column in the operations detail: fall back to the
+    # portfolio owner (Trader Cartera Actual → cartera) then the executive.
+    trader_list  = _s_first(["trader", "cartera", "ejecutivo"], "")
+    canal_list   = _s("canal", "")
+    ticket_list  = _s_int("ticket", "")
+    # TC mostrado = precio transado al cliente (USD/PENTR, col M). Si falta, cae al
+    # de mercado (usd_pen, col K). El de mercado se expone aparte como tc_mercado.
+    # Los TC van a 4 decimales (3.3525), no a 2 como los montos.
+    def _f4(col):
+        if col not in df.columns:
+            return [0.0] * n
+        return pd.to_numeric(df[col], errors="coerce").fillna(0.0).round(4).tolist()
+    tc_tr        = _f4("usd_pen_tr") if "usd_pen_tr" in df.columns else [0.0] * n
+    tc_mkt       = _f4("usd_pen")
+    usd_pen_list = [tc_tr[i] if tc_tr[i] else tc_mkt[i] for i in range(n)]
+    rof_list     = _f("rof") if "rof" in df.columns else [0.0] * n
+
+    return [
+        {
+            "fecha": fecha_str[i],
+            "fechaSort": fecha_sort[i],
+            "cu": cu_list[i],
+            "nombre": nombre_list[i],
+            "producto": producto_list[i],
+            "moneda": moneda_list[i],
+            "tipo": tipo_list[i],
+            "volumenUSD": vol_list[i],
+            "spread": spread_list[i],
+            "trader": trader_list[i],
+            "canal": canal_list[i],
+            "ticket": ticket_list[i],
+            "usd_pen": usd_pen_list[i],
+            "tc_mercado": tc_mkt[i],
+            "rof": rof_list[i],
+        }
+        for i in range(n)
+    ]
+

@@ -398,6 +398,29 @@
       return "S/ " + Math.round(v);
     },
     tc(n) { const v = Number(n); return Number.isFinite(v) && v > 0 ? v.toFixed(4) : "—"; },
+    /* Formato de fecha estándar de KYO: "25-Jun-2026".
+       Acepta ISO (YYYY-MM-DD[THH:MM…]) y mes (YYYY-MM); cualquier otra cosa la
+       devuelve tal cual (ya legible). Usar en TODA la app para fechas. */
+    date(value) {
+      const s = String(value == null ? "" : value).trim();
+      if (!s) return "—";
+      const M = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+      let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) {
+        const mo = parseInt(m[2], 10);
+        return String(parseInt(m[3], 10)).padStart(2, "0") + "-" + (M[mo - 1] || m[2]) + "-" + m[1];
+      }
+      m = s.match(/^(\d{4})-(\d{2})$/);
+      if (m) { const mo = parseInt(m[2], 10); return (M[mo - 1] || m[2]) + "-" + m[1]; }
+      return s;
+    },
+    /* Variante mes+año para selectores: "Jun 2026". */
+    monthYear(ym) {
+      const m = String(ym || "").match(/^(\d{4})-(\d{2})/);
+      if (!m) return String(ym || "");
+      const M = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+      return (M[parseInt(m[2], 10) - 1] || m[2]) + " " + m[1];
+    },
   };
 
   /* ---- FX conversions: spread (bps) ↔ tipo de cambio cotizado ----
@@ -637,7 +660,14 @@
       visible = visible.filter(c => clientCartera(c).toLowerCase() === cartera.toLowerCase());
     }
     if (ejecutivo) {
-      visible = visible.filter(c => String(c.ejecutivo || "").toLowerCase() === ejecutivo.toLowerCase());
+      // Guard contra ejecutivo obsoleto: si el ejecutivo activo no existe en el
+      // libro actual (quedó de una sesión/demo previa), NO filtres a vacío
+      // —ignóralo— para no esconder clientes ni cotizaciones sin que el usuario
+      // pueda limpiarlo (el selector se oculta cuando no hay ejecutivos).
+      const ejeLc = ejecutivo.toLowerCase();
+      if (visible.some(c => String(c.ejecutivo || "").toLowerCase() === ejeLc)) {
+        visible = visible.filter(c => String(c.ejecutivo || "").toLowerCase() === ejeLc);
+      }
     }
     const pins = new Set((window.KYO?.user?.pinnedClients || user.pinnedClients || []));
     return [...visible].sort((a, b) => {
@@ -746,7 +776,7 @@
     },
     applyBackendState(state) {
       if (!state || !Array.isArray(state.clients) || !state.clients.length) return;
-      const nextMode = state.mode === "uploaded" ? "uploaded" : "demo";
+      const nextMode = (state.mode || state.data_mode) === "uploaded" ? "uploaded" : "demo";
       this.mode = nextMode;
       this.uploadedClients = state.clients;
       this.filename = state.filename || null;
@@ -788,6 +818,8 @@
       window.KYO.dataMeta = state.meta || {};
       window.KYO.modelMeta = state.model || {};
       window.KYO.featuredCache = {};
+      window.KYO.calendarCache = {};
+      window.KYO.clientCalCache = {};
 
       // The active cartera may be a demo one that does not exist in the
       // uploaded book — switch to "all" so the uploaded data is visible.
@@ -797,6 +829,17 @@
       const active = currentPortfolioName();
       if (active && active !== "__all__" && !uploadedCarteras.has(active.toLowerCase())) {
         setActivePortfolio("__all__");
+      }
+      // Reset del ejecutivo activo si no existe en el libro nuevo: si no se
+      // limpia, el filtro escondería TODOS los clientes/cotizaciones y el
+      // selector estaría oculto (sin forma de limpiarlo). Mismo criterio que
+      // la cartera de arriba.
+      const activeEje = currentEjecutivoName();
+      if (activeEje) {
+        const uploadedEjes = new Set(
+          state.clients.map(c => String(c.ejecutivo || "").toLowerCase()).filter(Boolean)
+        );
+        if (!uploadedEjes.has(activeEje.toLowerCase())) setActiveEjecutivo("");
       }
     },
     // Lazy fetch of the full operations list (uploaded mode). The dashboard,
@@ -840,6 +883,8 @@
         window.KYO.modelMeta = null;
       }
       window.KYO.featuredCache = {};
+      window.KYO.calendarCache = {};
+      window.KYO.clientCalCache = {};
     },
   };
 
@@ -1094,6 +1139,65 @@
     return data.clients.filter(r => allowed.has(r.cu));
   }
 
+  /* ---- Calendario predictivo (semanal Lun–Vie / mensual) ----
+     GET /api/featured/calendar?view=week|month&date=ISO. Devuelve, por cada día
+     hábil, los clientes con P(opera ese día) ≥ 0.5. Cache por vista+ancla+modo
+     porque el cálculo mensual recorre todo el libro. */
+  async function loadFeaturedCalendar(view = "week", dateIso) {
+    if (dataStore.mode !== "uploaded") {
+      return { ok: false, view, days: {}, demo: true };
+    }
+    const anchor = dateIso || new Date().toISOString().slice(0, 10);
+    const cache = (window.KYO.calendarCache = window.KYO.calendarCache || {});
+    const key = view + ":" + anchor + ":" + (dataStore.mode || "demo");
+    if (cache[key]) return cache[key];
+    const qs = new URLSearchParams({ view });
+    qs.set("date", anchor);
+    const resp = await fetch("/api/featured/calendar?" + qs.toString());
+    const data = await resp.json();
+    if (!data || data.ok === false) {
+      if (data && data.status === "no_data") return { ok: false, view, days: {}, status: "no_data" };
+      throw new Error((data && data.error) || "Calendario no disponible.");
+    }
+    cache[key] = data;
+    return data;
+  }
+
+  /* Pronóstico por día para UN cliente (perfil): probabilidad de operar cada día
+     hábil del mes. GET /api/featured/client?cu=...&view=month&date=ISO. */
+  async function loadClientCalendar(cu, view = "month", dateIso) {
+    if (dataStore.mode !== "uploaded") return { ok: false, days: {}, demo: true, cu };
+    const anchor = dateIso || new Date().toISOString().slice(0, 10);
+    const cache = (window.KYO.clientCalCache = window.KYO.clientCalCache || {});
+    const key = cu + ":" + view + ":" + anchor;
+    if (cache[key]) return cache[key];
+    const qs = new URLSearchParams({ cu, view, date: anchor });
+    const resp = await fetch("/api/featured/client?" + qs.toString());
+    const data = await resp.json();
+    if (!data || data.ok === false) {
+      if (data && data.status === "no_data") return { ok: false, days: {}, status: "no_data", cu };
+      throw new Error((data && data.error) || "Pronóstico no disponible.");
+    }
+    cache[key] = data;
+    return data;
+  }
+
+  /* Filtra el calendario a la cartera/ejecutivo activos y enriquece cu→nombre. */
+  function getVisibleFeaturedCalendar(data) {
+    if (!data || !data.days) return {};
+    const allowed = visibleClientSet();
+    const byCu = {};
+    allCurrentClients().forEach(c => { byCu[c.cu] = c; });
+    const out = {};
+    Object.entries(data.days).forEach(([iso, rows]) => {
+      out[iso] = (rows || []).filter(r => allowed.has(r.cu)).map(r => {
+        const c = byCu[r.cu];
+        return { ...r, name: c ? c.name : r.cu, cartera: c ? clientCartera(c) : "", ejecutivo: c ? (c.ejecutivo || "") : "" };
+      });
+    });
+    return out;
+  }
+
   /* ---- Unified leads (Accionables: tags Market Pulse / TradeSense) ---- */
   async function loadUnifiedLeads(filters = {}) {
     const qs = new URLSearchParams();
@@ -1238,7 +1342,7 @@
     loadLocalAiStatus, bootstrapLocalAi,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
-    loadFeatured, getVisibleFeatured,
+    loadFeatured, getVisibleFeatured, loadFeaturedCalendar, getVisibleFeaturedCalendar, loadClientCalendar,
     loadUnifiedLeads, generateUnifiedLeads, updateUnifiedLead, getVisibleUnifiedLeads,
     featuredCache: {},
     CARTERAS: null,

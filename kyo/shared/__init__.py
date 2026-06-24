@@ -1,0 +1,1 @@
+"""Capacidades compartidas entre contextos."""

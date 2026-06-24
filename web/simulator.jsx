@@ -769,6 +769,36 @@ function SimulatorView({ navigate, initialCU }) {
                 {act && (
                   <div><ActivityHeatmap activity={act} size={12} /></div>
                 )}
+                {/* Últimas 3 cotizaciones del cliente */}
+                {(() => {
+                  const lastQuotes = [...(client.quotes || [])].sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 3);
+                  if (!lastQuotes.length) return null;
+                  const Q_STATUS_COLORS = { "Aceptada": "var(--accept)", "Rechazada": "var(--reject)", "Pendiente": "var(--muted)" };
+                  return (
+                    <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
+                      <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
+                        <Icon name="clock" size={11} style={{ color: "var(--muted)" }} />Últimas cotizaciones
+                      </div>
+                      {lastQuotes.map((q, i) => {
+                        const status = q.status || (q.accepted ? "Aceptada" : "Rechazada");
+                        const col = Q_STATUS_COLORS[status] || "var(--muted)";
+                        return (
+                          <div key={q.id || i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ display: "flex", gap: 7, alignItems: "center" }}>
+                                <span style={{ fontSize: 12, fontWeight: 700 }}>{q.product || "Spot"}</span>
+                                {q.tipo && <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{q.tipo}</span>}
+                                {q.volumeUSD > 0 && <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-2)" }}>{fmt.usd(q.volumeUSD)}</span>}
+                              </div>
+                              <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)", marginTop: 2 }}>{fmt.date(q.date)}{q.spreadQuoted ? " · " + q.spreadQuoted.toFixed(1) + " bps" : ""}</div>
+                            </div>
+                            <span className="pill" style={{ fontSize: 10.5, padding: "2px 9px", fontWeight: 700, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, flexShrink: 0 }}>{status}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
                 {/* MarketPulse signal para este cliente */}
                 {mpSignals.length > 0 && (
                   <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>

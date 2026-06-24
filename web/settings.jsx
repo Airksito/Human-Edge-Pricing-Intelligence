@@ -49,23 +49,27 @@ function SettingsSlider({ label, desc, min, max, step, defaultVal, unit }) {
 }
 
 /* ---- IA local ---- */
+const LOCAL_AI_PHASE_LABEL = {
+  "downloading-ollama": "Descargando Ollama…",
+  "installing-ollama": "Instalando Ollama…",
+  "pulling-model": "Descargando modelo (puede tardar varios minutos)…",
+};
+
 function LocalAIStatusCard() {
   const [state, setState] = useStateSt(window.KYO.localAiState || {});
-  const [loading, setLoading] = useStateSt(false);
   const [error, setError] = useStateSt("");
+  const [justTriggered, setJustTriggered] = useStateSt(false);
 
   const load = async () => {
-    setError("");
-    try { const next = await window.KYO.loadLocalAiStatus(); setState(next); }
+    try { const next = await window.KYO.loadLocalAiStatus(); setState(next); return next; }
     catch (e) { setError(e.message || "No se pudo leer la IA local."); }
   };
 
-  const bootstrap = async () => {
-    setLoading(true); setError("");
-    try { const next = await window.KYO.bootstrapLocalAi(); setState(next); }
-    catch (e) { setError(e.message || "No se pudo preparar la IA local."); await load(); }
-    finally { setLoading(false); }
-  };
+  const ready = !!state.ready;
+  const phase = (state.bootstrapPhase && state.bootstrapPhase.phase) || "idle";
+  const phaseDetail = (state.bootstrapPhase && state.bootstrapPhase.detail) || "";
+  const phaseLabel = LOCAL_AI_PHASE_LABEL[phase];
+  const inProgress = !!phaseLabel || justTriggered;
 
   useEffectSt(() => {
     const onUpdate = (e) => setState(e.detail || window.KYO.localAiState || {});
@@ -74,8 +78,22 @@ function LocalAIStatusCard() {
     return () => window.removeEventListener("kyo:local-ai-updated", onUpdate);
   }, []);
 
-  const ready = !!state.ready;
-  const manifest = state.manifest || {};
+  // Sondeo en vivo mientras la IA no esté lista (refleja la auto-instalación
+  // que corre en segundo plano en el primer arranque).
+  useEffectSt(() => {
+    if (ready) return;
+    const id = setInterval(load, 3000);
+    return () => clearInterval(id);
+  }, [ready]);
+
+  useEffectSt(() => { if (phaseLabel) setJustTriggered(false); }, [phaseLabel]);
+
+  const trigger = () => {
+    setError(""); setJustTriggered(true);
+    // Dispara la preparación (instala Ollama si falta + baja el modelo). El
+    // progreso se ve por el sondeo de fase; no bloqueamos la UI.
+    window.KYO.bootstrapLocalAi().then(setState).catch(e => { setError(e.message || "No se pudo preparar la IA local."); load(); });
+  };
 
   return (
     <div className="card" style={{ padding: 22 }}>
@@ -83,13 +101,26 @@ function LocalAIStatusCard() {
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 700 }}>IA local (Ollama)</h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)" }}>
-            Runtime para MarketPulse y captura de cotizaciones por voz.
+            Se instala y configura sola en el primer arranque (con internet). Potencia MarketPulse y las Notas IA.
           </p>
         </div>
-        <span className="pill" style={{ background: ready ? "var(--green-soft)" : "var(--gold-soft)", color: ready ? "var(--green-700)" : "var(--gold-600)" }}>
-          <Icon name={ready ? "check" : "alert"} size={13} strokeWidth={2.2} />{ready ? "Activo" : "Pendiente"}
+        <span className="pill" style={{ background: ready ? "var(--green-soft)" : inProgress ? "var(--blue-tint)" : "var(--gold-soft)", color: ready ? "var(--green-700)" : inProgress ? "var(--blue)" : "var(--gold-600)" }}>
+          <Icon name={ready ? "check" : "alert"} size={13} strokeWidth={2.2} />{ready ? "Activo" : inProgress ? "Instalando…" : "Pendiente"}
         </span>
       </div>
+
+      {inProgress && (
+        <div style={{ marginTop: 14, padding: "11px 14px", borderRadius: 10, background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="spin"><Icon name="refresh" size={15} style={{ color: "var(--blue)" }} /></span>
+          <div style={{ fontSize: 12.5, color: "var(--blue)", fontWeight: 600 }}>
+            {phaseLabel || "Preparando IA local…"}
+            {phaseDetail && phaseDetail !== phaseLabel && <span style={{ display: "block", fontWeight: 400, color: "var(--muted)" }}>{phaseDetail}</span>}
+          </div>
+        </div>
+      )}
+      {phase === "error" && phaseDetail && !inProgress && (
+        <div style={{ marginTop: 12, fontSize: 12.5, color: "var(--reject)" }}>{phaseDetail}</div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginTop: 16 }}>
         {[
@@ -106,20 +137,17 @@ function LocalAIStatusCard() {
 
       {error && <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--reject)" }}>{error}</div>}
 
-      <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-        <button onClick={load} className="mp-link-btn">
-          <Icon name="refresh" size={14} strokeWidth={2} />Verificar
-        </button>
-        <button onClick={bootstrap} className="mp-primary-btn" disabled={loading} style={{ opacity: loading ? .72 : 1 }}>
-          {loading ? <span className="spin"><Icon name="refresh" size={14} /></span> : <Icon name="download" size={14} strokeWidth={2} />}
-          {loading ? "Preparando…" : "Preparar modelo"}
-        </button>
-        {state.installUrl && (
-          <a href={state.installUrl} target="_blank" className="mp-link-btn">
-            <Icon name="external" size={14} strokeWidth={2} />Instalar Ollama
-          </a>
-        )}
-      </div>
+      {!ready && (
+        <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+          <button onClick={load} className="mp-link-btn">
+            <Icon name="refresh" size={14} strokeWidth={2} />Verificar
+          </button>
+          <button onClick={trigger} className="mp-primary-btn" disabled={inProgress} style={{ opacity: inProgress ? .72 : 1 }}>
+            {inProgress ? <span className="spin"><Icon name="refresh" size={14} /></span> : <Icon name="download" size={14} strokeWidth={2} />}
+            {inProgress ? "Preparando…" : "Activar IA local ahora"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -231,7 +259,7 @@ function NegociacionesActivas({ navigate }) {
                   {q.volumeUSD > 0 && (
                     <><span>·</span><span className="mono">{fmt.usd(q.volumeUSD)}</span></>
                   )}
-                  <><span>·</span><span className="mono" style={{ color: "var(--muted-2)" }}>{q.date}</span></>
+                  <><span>·</span><span className="mono" style={{ color: "var(--muted-2)" }}>{fmt.date(q.date)}</span></>
                 </div>
                 {q.notes && (
                   <div style={{ marginTop: 6, fontSize: 12, color: "var(--muted)", fontStyle: "italic", lineHeight: 1.4 }}>{q.notes}</div>

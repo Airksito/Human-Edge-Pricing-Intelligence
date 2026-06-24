@@ -129,6 +129,24 @@ input, textarea, select { font-family: inherit; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ---- Slider de rango dual (dos manijas superpuestas) ---- */
+/* Las dos <input type=range> se apilan; solo las manijas reciben el mouse, así
+   ambas se arrastran sobre la misma pista. */
+input.rng { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; margin: 0; pointer-events: none; }
+input.rng:focus { outline: none; }
+input.rng::-webkit-slider-runnable-track { -webkit-appearance: none; height: 18px; background: transparent; border: none; }
+input.rng::-webkit-slider-thumb {
+  -webkit-appearance: none; pointer-events: auto; cursor: pointer;
+  width: 14px; height: 14px; border-radius: 50%; margin-top: 2px;
+  background: var(--blue); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3);
+}
+input.rng::-moz-range-track { height: 18px; background: transparent; border: none; }
+input.rng::-moz-range-thumb {
+  pointer-events: auto; cursor: pointer;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: var(--blue); border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3);
+}
+
 /* ---- MarketPulse ---- */
 .mp-page {
   max-width: 1180px;
