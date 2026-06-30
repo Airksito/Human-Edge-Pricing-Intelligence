@@ -1,9 +1,12 @@
 """api/featured.py — /api/featured/*"""
 
 from __future__ import annotations
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
+from io import BytesIO
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from kyo.shared.application.state import app_state
 
 router = APIRouter()
@@ -119,6 +122,59 @@ async def get_client_calendar(request: Request):
         return result
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
+
+
+@router.post("/api/featured/export")
+async def export_calendar(request: Request):
+    """Exporta a .xlsx la vista actual del Calendario. El frontend envía las
+    cabeceras y filas YA filtradas/ordenadas/formateadas (incluida la expansión
+    semanal Opera/Probabilidad por día y los indicadores convertidos a texto),
+    de modo que el Excel sea idéntico a lo visible en pantalla.
+
+    Body: {headers: [str], rows: [[val,...]], view, savedViewName?}"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    data = await request.json()
+    headers = data.get("headers") or []
+    rows = data.get("rows") or []
+    view = (data.get("view") or "day").lower()
+    if not headers:
+        raise HTTPException(400, "headers required")
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = {"day": "Calendario_Dia", "week": "Calendario_Semana", "month": "Calendario_Mes"}.get(view, "Calendario")
+    ws.append([str(h) for h in headers])
+    for row in rows:
+        ws.append([("" if v is None else v) for v in row])
+
+    fill = PatternFill("solid", fgColor="173D34")
+    for cell in ws[1]:
+        cell.fill = fill
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.alignment = Alignment(vertical="center")
+    ws.freeze_panes = "A2"
+    n_cols = len(headers)
+    ws.auto_filter.ref = f"A1:{get_column_letter(max(n_cols, 1))}{max(len(rows) + 1, 1)}"
+    for idx in range(1, n_cols + 1):
+        values = [ws.cell(row=r, column=idx).value for r in range(1, min(len(rows) + 1, 250) + 1)]
+        width = min(max((len(str(v)) for v in values if v is not None), default=10) + 2, 48)
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    output = BytesIO()
+    wb.save(output)
+
+    slug = data.get("savedViewName")
+    slug = re.sub(r"[^a-z0-9]+", "_", str(slug).lower()).strip("_") if slug else "operaciones"
+    stamp = date.today().isoformat()
+    fname = f"calendario_{slug or 'operaciones'}_{stamp}.xlsx"
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.post("/api/featured/retrain")

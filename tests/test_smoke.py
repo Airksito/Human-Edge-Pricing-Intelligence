@@ -19,7 +19,6 @@ class SmokeTest(unittest.TestCase):
             "/api/market/context",
             "/api/marketpulse/insights",
             "/api/featured",
-            "/api/scenario-chat",
         }
         self.assertTrue(expected <= paths, expected - paths)
 

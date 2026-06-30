@@ -706,14 +706,6 @@
     return (window.KYO?.user?.pinnedClients || []).includes(cu);
   }
 
-  const savedChats = [
-    { id: "ch1", title: "Simulación Alicorp — spread agresivo", date: "03 Jun", clientCU: "CU-10428", msgCount: 4 },
-    { id: "ch2", title: "Ferreycorp Forward vs NDF", date: "02 Jun", clientCU: "CU-20911", msgCount: 6 },
-    { id: "ch3", title: "Gloria — preservar relación", date: "01 Jun", clientCU: "CU-30277", msgCount: 3 },
-    { id: "ch4", title: "Script para Camposol volátil", date: "28 May", clientCU: "CU-50834", msgCount: 5 },
-    { id: "ch5", title: "Maximizar revenue Primax", date: "27 May", clientCU: "CU-61203", msgCount: 4 },
-  ];
-
   // ---- Operations data (synthetic Excel-like records) ----
   const opRng = mulberry32(7777);
   const operations = [];
@@ -1103,7 +1095,7 @@
       const resp = await fetch("/api/featured", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operations: ops, horizon }),
+        body: JSON.stringify({ operations: ops, clients: allCurrentClients(), horizon }),
       });
       data = await resp.json();
     }
@@ -1120,12 +1112,20 @@
           row.cartera = clientCartera(c);
           row.ejecutivo = c.ejecutivo || "";
           row.segment = c.segment || c.arch || "";
+          row.riesgo = c.activity && c.activity.risk ? "Riesgo" : "";
+          row.riskFlag = !!(c.activity && c.activity.risk);
           row.acceptanceRate = c.stats ? c.stats.acceptanceRate : null;
           row.medianSpread = c.stats ? c.stats.medianAccepted : null;
           row.lastOp = c.activity ? c.activity.lastOp : null;
+          row.lastQuote = Array.isArray(c.quotes) && c.quotes.length ? (c.quotes[0].date || null) : null;
+          row.quotesHist = Array.isArray(c.quotes) ? c.quotes.length : null;
           row.monthsSinceLast = c.activity ? c.activity.monthsSinceLast : null;
           row.avgTicket = c.stats ? c.stats.avgTicketUSD : null;
           row.totalVolumeUSD = c.stats ? c.stats.totalVolumeUSD : null;
+          row.opsHist = row.opsHist ?? (c.stats ? c.stats.totalTransactions : null);
+          row.moneda = c.main_moneda || c.pair || "USD/PEN";
+          row.canal = "";
+          row.estado = "";
         }
       });
     }
@@ -1153,6 +1153,7 @@
     if (cache[key]) return cache[key];
     const qs = new URLSearchParams({ view });
     qs.set("date", anchor);
+    qs.set("threshold", "0.4");
     const resp = await fetch("/api/featured/calendar?" + qs.toString());
     const data = await resp.json();
     if (!data || data.ok === false) {
@@ -1192,10 +1193,86 @@
     Object.entries(data.days).forEach(([iso, rows]) => {
       out[iso] = (rows || []).filter(r => allowed.has(r.cu)).map(r => {
         const c = byCu[r.cu];
-        return { ...r, name: c ? c.name : r.cu, cartera: c ? clientCartera(c) : "", ejecutivo: c ? (c.ejecutivo || "") : "" };
+        return {
+          ...r,
+          name: c ? c.name : r.cu,
+          cartera: c ? clientCartera(c) : "",
+          ejecutivo: c ? (c.ejecutivo || "") : "",
+          segment: c ? (c.segment || c.arch || "") : "",
+          riesgo: c && c.activity && c.activity.risk ? "Riesgo" : "",
+          riskFlag: !!(c && c.activity && c.activity.risk),
+          medianSpread: c && c.stats ? c.stats.medianAccepted : null,
+          acceptanceRate: c && c.stats ? c.stats.acceptanceRate : null,
+          avgTicket: c && c.stats ? c.stats.avgTicketUSD : null,
+          totalVolumeUSD: c && c.stats ? c.stats.totalVolumeUSD : null,
+          opsHist: r.opsHist ?? (c && c.stats ? c.stats.totalTransactions : null),
+          lastOp: c && c.activity ? c.activity.lastOp : null,
+          monthsSinceLast: c && c.activity ? c.activity.monthsSinceLast : null,
+          lastQuote: c && Array.isArray(c.quotes) && c.quotes.length ? (c.quotes[0].date || null) : null,
+          quotesHist: c && Array.isArray(c.quotes) ? c.quotes.length : null,
+          moneda: c ? (c.main_moneda || c.pair || "USD/PEN") : "USD/PEN",
+          canal: "",
+          estado: "",
+        };
       });
     });
     return out;
+  }
+
+  const CALENDAR_VIEWS_KEY = "kyo_calendar_views";
+
+  function getSavedCalendarViews() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(CALENDAR_VIEWS_KEY) || "[]");
+      return Array.isArray(rows) ? rows : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveCalendarView(viewState) {
+    const name = String(viewState && viewState.name || "").trim();
+    if (!name) throw new Error("Nombre de vista requerido.");
+    const next = {
+      ...viewState,
+      name,
+      updatedAt: new Date().toISOString(),
+    };
+    const rows = getSavedCalendarViews().filter(v => String(v.name).toLowerCase() !== name.toLowerCase());
+    rows.unshift(next);
+    localStorage.setItem(CALENDAR_VIEWS_KEY, JSON.stringify(rows.slice(0, 30)));
+    return rows.slice(0, 30);
+  }
+
+  function deleteCalendarView(name) {
+    const target = String(name || "").toLowerCase();
+    const rows = getSavedCalendarViews().filter(v => String(v.name || "").toLowerCase() !== target);
+    localStorage.setItem(CALENDAR_VIEWS_KEY, JSON.stringify(rows));
+    return rows;
+  }
+
+  async function exportCalendar(payload) {
+    const resp = await fetch("/api/featured/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(detail || "No se pudo exportar el calendario.");
+    }
+    const blob = await resp.blob();
+    const cd = resp.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^"]+)"?/i);
+    const filename = m ? m[1] : "calendario_operaciones.xlsx";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 0);
+    return filename;
   }
 
   /* ---- Unified leads (Accionables: tags Market Pulse / TradeSense) ---- */
@@ -1329,7 +1406,7 @@
   }
 
   window.KYO = {
-    clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user, savedChats,
+    clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user,
     REJECTION_REASONS, NOTE_TAGS, operations, allQuotes, dataStore,
     marketPulseInsights, marketPulseMeta, tradeSenseLeads, tradeSenseMeta,
     localAiState,
@@ -1343,6 +1420,7 @@
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
     loadFeatured, getVisibleFeatured, loadFeaturedCalendar, getVisibleFeaturedCalendar, loadClientCalendar,
+    getSavedCalendarViews, saveCalendarView, deleteCalendarView, exportCalendar,
     loadUnifiedLeads, generateUnifiedLeads, updateUnifiedLead, getVisibleUnifiedLeads,
     featuredCache: {},
     CARTERAS: null,

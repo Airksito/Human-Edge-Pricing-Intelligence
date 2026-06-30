@@ -45,7 +45,7 @@ function DataSourcesView({ navigate }) {
         setModelTraining(false);
       }
     };
-    modelPollRef.current = setInterval(poll, 3000);
+    modelPollRef.current = setInterval(poll, 5000);
   }, []);
 
   useEffectDS(() => {

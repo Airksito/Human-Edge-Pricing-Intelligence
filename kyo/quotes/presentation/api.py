@@ -17,11 +17,17 @@ router = APIRouter()
 @router.get("/api/quotes")
 async def get_quotes(request: Request):
     filters = dict(request.query_params)
-    rows = qdb.query(get_conn(), filters)
-    # Defensa: nunca servir el volcado masivo legado del libro (source='upload').
-    # Las ejecutadas llegan por el payload; aquí solo cotizaciones manuales / IA.
+    rows = qdb.query_slim(get_conn(), filters)
     rows = [r for r in rows if r.get("source") != "upload"]
     return {"ok": True, "quotes": rows, "total": len(rows)}
+
+
+@router.get("/api/quotes/{quote_id}")
+async def get_quote_detail(quote_id: str):
+    row = qdb.get(get_conn(), quote_id)
+    if not row:
+        raise HTTPException(404, "quote not found")
+    return {"ok": True, "quote": row}
 
 
 @router.post("/api/quotes")

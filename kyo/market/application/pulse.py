@@ -23,7 +23,7 @@ from email.utils import parsedate_to_datetime
 from html import unescape
 from typing import Any
 
-from kyo.ai.infrastructure.local_provider import chat_endpoint, model_name, provider_name, schedule_bootstrap_if_enabled, start_ollama_if_possible, status as local_ai_status
+from kyo.ai.infrastructure.local_provider import chat_endpoint, model_name, provider_name, start_ollama_if_possible, status as local_ai_status
 from kyo.market.infrastructure.data_provider import get_market_context, normalize_pair
 
 
@@ -406,7 +406,7 @@ def fetch_public_headlines() -> list[dict]:
     # Serper healthy → skip the RSS sweep entirely (faster refresh, and the
     # trader's API quota is the scarce resource being respected, not RSS).
     if len(out) < 8:
-        with ThreadPoolExecutor(max_workers=min(10, len(RSS_FEEDS))) as pool:
+        with ThreadPoolExecutor(max_workers=min(4, len(RSS_FEEDS))) as pool:
             futures = [pool.submit(_fetch_rss_feed, feed) for feed in RSS_FEEDS]
             for fut in futures:
                 try:
@@ -970,7 +970,6 @@ def _safe_market_context(pair: str) -> dict:
             "liquidity": "No disponible",
             "session": "No disponible",
             "source": "Fallback",
-            "isFallback": True,
             "warnings": ["MarketPulse no pudo leer contexto de mercado."],
         }
 

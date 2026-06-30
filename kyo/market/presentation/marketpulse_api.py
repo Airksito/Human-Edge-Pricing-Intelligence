@@ -1,13 +1,16 @@
 """api/marketpulse.py — /api/marketpulse/*"""
 
 from __future__ import annotations
-import csv, io
+import csv, io, threading
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from kyo.shared.application.state import app_state
 
 router = APIRouter()
+
+_build_lock = threading.Lock()
+_building = False
 
 
 def _clients():
@@ -24,11 +27,20 @@ async def get_insights(request: Request):
 
 @router.post("/api/marketpulse/refresh")
 async def refresh(request: Request):
+    global _building
     data    = await request.json()
-    # Frontend sends camelCase `useAI`; accept both and default to True.
     use_ai  = data.get("use_ai", data.get("useAI", True))
     filters = data.get("filters", {})
     clients = data.get("clients") or _clients()
+
+    with _build_lock:
+        if _building:
+            cached = app_state.marketpulse_cache
+            if cached:
+                return {**cached, "_deduped": True}
+            raise HTTPException(503, "MarketPulse build in progress — retry in a moment")
+        _building = True
+
     try:
         from kyo.market.application.pulse import build_marketpulse
         result = build_marketpulse(clients, filters=filters, use_ai=use_ai)
@@ -36,6 +48,9 @@ async def refresh(request: Request):
         return result
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
+    finally:
+        with _build_lock:
+            _building = False
 
 
 @router.get("/api/marketpulse/suggested")

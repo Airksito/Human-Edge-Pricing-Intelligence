@@ -102,9 +102,8 @@ function FeaturedSection({ navigate }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
           Clientes que cotizarán hoy
-          {data && <span className="pill" style={{ background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 11, padding: "3px 9px" }}>{data.modelTrained ? "Modelo predictivo" : "Heurístico"}</span>}
         </h3>
-        <button onClick={() => navigate("clients", { cu: "featured" })} style={{ fontSize: 12.5, fontWeight: 800, color: "var(--green-700)", display: "flex", alignItems: "center", gap: 5 }}>
+        <button onClick={() => navigate("calendar")} style={{ fontSize: 12.5, fontWeight: 800, color: "var(--green-700)", display: "flex", alignItems: "center", gap: 5 }}>
           Ver más <Icon name="arrowR" size={13} strokeWidth={2.2} />
         </button>
       </div>

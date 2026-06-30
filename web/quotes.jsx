@@ -23,12 +23,9 @@ function mapDbQuote(row) {
     spreadQuoted: row.spread != null && row.spread !== "" ? Number(row.spread) : null,
     tc: row.tc != null && row.tc !== "" ? Number(row.tc) : null,
     trader: row.trader || "",
-    channel: row.canal || "",
     status: row.estado || "Pendiente",
     cu: row.cu || "",
     clientName: row.cliente || "—",
-    reason: row.motivo_rechazo,
-    notes: row.notas,
     source: row.source || "manual",
     persisted: true,
   };
@@ -129,7 +126,7 @@ function quoteToCacheRow(x) {
   return {
     id: x.id, fecha: x.fecha, cu: x.cu, cliente: x.clientName, producto: x.product, moneda: x.pair,
     tipo: x.tipo, volumen_usd: x.volumeUSD, spread: x.spreadQuoted, tc: x.tc, estado: x.status,
-    trader: x.trader, canal: x.channel, motivo_rechazo: x.reason, notas: x.notes, source: x.source,
+    trader: x.trader, source: x.source,
   };
 }
 
@@ -417,11 +414,7 @@ function QuotesView({ navigate, initialSection }) {
         if (d.quote) {
           setDbQuotes(prev => {
             const next = prev.map(x => x.id === q.id ? mapDbQuote(d.quote) : x);
-            saveQuotesCache(next.map(x => ({
-              id: x.id, fecha: x.fecha, cu: x.cu, cliente: x.clientName, producto: x.product, moneda: x.pair,
-              tipo: x.tipo, volumen_usd: x.volumeUSD, spread: x.spreadQuoted, tc: x.tc, estado: x.status,
-              trader: x.trader, canal: x.channel, motivo_rechazo: x.reason, notas: x.notes, source: x.source,
-            })));
+            saveQuotesCache(next.map(quoteToCacheRow));
             return next;
           });
         }
@@ -858,11 +851,28 @@ function EditQuoteModal({ quote, clients, productOptions, tipoOptions, channelOp
     tc: quote.tc ?? "",
     estado: Q_STATUS_OPTIONS.includes(quote.status) ? quote.status : "Pendiente",
     trader: quote.trader || "",
-    canal: quote.channel || "Mesa de dinero",
-    motivo_rechazo: quote.reason || "",
-    notas: quote.notes || "",
+    canal: "Mesa de dinero",
+    motivo_rechazo: "",
+    notas: "",
     fecha: (quote.fecha || "").slice(0, 10) || new Date().toISOString().slice(0, 10),
   });
+
+  useEffectQ(() => {
+    if (!quote.id || !quote.persisted) return;
+    fetch(`/api/quotes/${quote.id}`)
+      .then(r => r.json())
+      .then(data => {
+        if (data?.ok && data.quote) {
+          setF(p => ({
+            ...p,
+            canal: data.quote.canal || p.canal,
+            motivo_rechazo: data.quote.motivo_rechazo || p.motivo_rechazo,
+            notas: data.quote.notas || p.notas,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, [quote.id]);
   const upd = (k, v) => setF(p => ({ ...p, [k]: v }));
   const [saving, setSaving] = useStateQ(false);
   const [err, setErr] = useStateQ("");

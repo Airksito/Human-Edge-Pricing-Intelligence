@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KYO — Pricing Intelligence</title>
+  <link rel="icon" type="image/x-icon" href="favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -35,10 +36,10 @@
 
   <!-- Views -->
   <script type="text/babel" src="client.jsx"></script>
+  <script type="text/babel" src="calendar.jsx"></script>
   <script type="text/babel" src="home.jsx"></script>
   <script type="text/babel" src="marketpulse.jsx"></script>
   <script type="text/babel" src="simulator.jsx"></script>
-  <script type="text/babel" src="chat.jsx"></script>
   <script type="text/babel" src="account.jsx"></script>
   <script type="text/babel" src="datasources.jsx?v=20260624-compiled-export"></script>
   <script type="text/babel" src="settings.jsx"></script>
@@ -297,7 +298,7 @@
        Every section of KYO has its own URL, so reloading the page (or using
        back/forward) returns exactly where the trader left off. The last route
        is also mirrored to localStorage as fallback when the hash is empty. */
-    const ROUTE_VIEWS = ["home", "marketpulse", "clients", "quotes", "operations", "simulator", "chat", "account", "data", "settings"]; // "operations" redirige a quotes con pestaña Operaciones
+    const ROUTE_VIEWS = ["home", "marketpulse", "clients", "calendar", "quotes", "operations", "simulator", "account", "data", "settings"]; // "operations" redirige a quotes con pestaña Operaciones
 
     function parseRoute() {
       const h = String(window.location.hash || "").replace(/^#\/?/, "");
@@ -305,6 +306,7 @@
       const [pathPart, queryPart] = h.split("?");
       const segs = pathPart.split("/").filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (e) { return s; } });
       if (!ROUTE_VIEWS.includes(segs[0])) return null;
+      if (segs[0] === "clients" && segs[1] === "featured") return { view: "calendar", params: {} };
       const params = {};
       if (segs[1]) params.cu = segs[1];
       if (queryPart) new URLSearchParams(queryPart).forEach((v, k) => {
@@ -324,6 +326,7 @@
     function savedRoute() {
       try {
         const r = JSON.parse(localStorage.getItem("kyo_last_route") || "null");
+        if (r && r.view === "clients" && r.params && r.params.cu === "featured") return { view: "calendar", params: {} };
         return r && ROUTE_VIEWS.includes(r.view) ? r : null;
       } catch (e) { return null; }
     }
@@ -654,8 +657,10 @@
             return <HomeView navigate={navigate} />;
           case "marketpulse":
             return <MarketPulseView navigate={navigate} />;
+          case "calendar":
+            return <CalendarView navigate={navigate} viewParams={viewParams} />;
           case "clients": {
-            if (viewParams.cu === "featured") return <ClientsFeaturedView navigate={navigate} />;
+            if (viewParams.cu === "featured") return <CalendarView navigate={navigate} viewParams={{}} />;
             if (viewParams.cu) {
               const visible = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
               const c = visible.find(cl => cl.cu === viewParams.cu);
@@ -669,8 +674,6 @@
             return <QuotesView navigate={navigate} initialSection="operations" />;
           case "simulator":
             return <SimulatorView navigate={navigate} initialCU={viewParams.cu || ""} />;
-          case "chat":
-            return <ChatView navigate={navigate} initialCU={viewParams.cu || ""} initialSpread={viewParams.spread} initialProduct={viewParams.product} />;
           case "account":
             return <AccountView navigate={navigate} />;
           case "data":
@@ -697,7 +700,7 @@
                 </button>
               </div>
             </div>
-            <main className="app-main" key={dataVersion + ":" + view + ":" + (viewParams.cu || "")} id="kyo-main" style={{ padding: view === "chat" ? "20px 28px 8px" : "24px 32px 40px" }}>
+            <main className="app-main" key={dataVersion + ":" + view + ":" + (viewParams.cu || "")} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
               <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")}>
                 <ViewHost render={renderView} />
               </ViewErrorBoundary>
@@ -711,7 +714,7 @@
           <Sidebar key={"side-" + userVersion} view={view} navigate={navigate} insightCount={insightCount} />
           <div className="app-content">
             <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => {}} />
-            <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: view === "chat" ? "20px 28px 8px" : "24px 32px 40px" }}>
+            <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
               <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")} onHome={() => navigate("home")}>
                 <ViewHost render={renderView} />
               </ViewErrorBoundary>

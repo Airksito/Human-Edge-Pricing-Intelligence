@@ -218,6 +218,62 @@ def _heuristic_prob(feats: dict) -> float:
     return float(max(0.02, min(0.96, 0.55 * monthly_rate + 0.45 * recency * feats["dow_rate"] * 5)))
 
 
+WEEKDAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
+    """Frase explicable + señal a partir de las features causales del cliente.
+
+    No inventa nada: todo sale de la frecuencia por día de la semana, la
+    recurrencia mensual, la cadencia habitual (avg_gap_days) y la recencia ya
+    calculadas. Devuelve {insight, signal: fuerte|media|debil, dowDominant}."""
+    if not feats or feats.get("ops_so_far", 0) < 3:
+        return {"insight": "Insuficiente historial", "signal": "debil", "dowDominant": None}
+
+    weekday_rates = np.asarray(dow_rates)[:5] if dow_rates is not None else np.array([])
+    dom_idx = int(np.argmax(weekday_rates)) if weekday_rates.size else None
+    dom_rate = float(weekday_rates[dom_idx]) if dom_idx is not None else 0.0
+    dow_dom = WEEKDAY_NAMES[dom_idx] if (dom_idx is not None and dom_rate > 0) else None
+
+    days_since = feats.get("days_since_last", 999)
+    avg_gap = max(feats.get("avg_gap_days", 30.0), 1.0)
+    ops_30 = feats.get("ops_30d", 0)
+    today_dow_rate = feats.get("dow_rate", 0.0)
+
+    reasons: list[str] = []
+    signal = "media"
+
+    # Día de la semana dominante (y si coincide con la fecha evaluada, señal fuerte).
+    if dow_dom and today_dow_rate >= 0.30 and day.weekday() == dom_idx:
+        reasons.append(f"opera frecuentemente los {dow_dom}")
+        signal = "fuerte"
+    elif dow_dom and dom_rate >= 0.30:
+        reasons.append(f"patrón histórico hacia los {dow_dom}")
+
+    # Recurrencia mensual / semanal.
+    if ops_30 >= 4:
+        reasons.append("alta recurrencia mensual")
+        signal = "fuerte"
+    elif ops_30 >= 2:
+        reasons.append("recurrencia semanal estable")
+
+    # Recencia respecto a la cadencia habitual.
+    if days_since <= avg_gap * 0.8:
+        reasons.append("actividad reciente alta")
+    elif avg_gap * 2 <= days_since <= 90:
+        reasons.append(f"no opera hace {int(days_since)} días pero tiene recurrencia histórica")
+
+    if feats.get("month_end"):
+        reasons.append("suele operar a fin de mes")
+
+    if not reasons:
+        return {"insight": "Sin patrón claro", "signal": "debil", "dowDominant": dow_dom}
+
+    head = reasons[0][0].upper() + reasons[0][1:]
+    text = head + (" · " + ", ".join(reasons[1:]) if len(reasons) > 1 else "")
+    return {"insight": text + ".", "signal": signal, "dowDominant": dow_dom}
+
+
 # ---------------------------------------------------------------------------
 # Daily prediction payload
 
@@ -319,6 +375,8 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
         direction, product, amount = _direction_and_product(g)
         hist, peak = _hour_histogram(g)
         impact = np.log1p(avg_volume) / 16.0
+        ref_feats = _features_asof(past, today, dow_rates, avg_volume)
+        insight = build_insight(ref_feats, dow_rates, today)
         clients.append({
             "cu": cu,
             "probability": round(float(min(max(probability, 0.0), 0.99)), 4),
@@ -330,6 +388,12 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
             "hourHistogram": hist,
             "peakHour": peak,
             "score": round(float(min(max(probability, 0.0), 0.99)) * (0.6 + 0.4 * min(impact, 1.0)), 4),
+            "insight": insight["insight"],
+            "signal": insight["signal"],
+            "dowDominant": insight["dowDominant"],
+            "daysSinceLast": int(ref_feats["days_since_last"]) if ref_feats else None,
+            "avgGapDays": round(ref_feats["avg_gap_days"], 1) if ref_feats else None,
+            "ops30d": int(ref_feats["ops_30d"]) if ref_feats else None,
         })
 
     clients.sort(key=lambda c: c["score"], reverse=True)
@@ -378,6 +442,7 @@ def predict_featured_calendar(
 
     feats_rows: list[list[float]] = []
     meta_rows: list[tuple] = []  # (cu, day_iso, direction, product, amount)
+    cu_insight: dict[str, dict] = {}  # insight as-of today, reused for every day
 
     for cu, g in _client_frames(clean).items():
         days = sorted({d.date() for d in g["fecha_laboral"]})
@@ -394,6 +459,7 @@ def predict_featured_calendar(
         avg_volume = float(g["volumen_usd"].dropna().mean() or 0.0)
         direction, product, amount = _direction_and_product(g)
         amount = round(amount, 0)
+        cu_insight[cu] = build_insight(_features_asof(past_today, today, dow_rates, avg_volume), dow_rates, today)
         for d in bdays:
             if d.weekday() >= 5:
                 continue
@@ -417,12 +483,16 @@ def predict_featured_calendar(
         for i, (cu, diso, direction, product, amount) in enumerate(meta_rows):
             p = float(probs[i])
             if p >= threshold:
+                ins = cu_insight.get(cu) or {}
                 days_out[diso].append({
                     "cu": cu,
                     "probability": round(min(max(p, 0.0), 0.99), 4),
                     "direction": direction,
                     "product": product,
                     "amountUsd": amount,
+                    "insight": ins.get("insight"),
+                    "signal": ins.get("signal"),
+                    "dowDominant": ins.get("dowDominant"),
                 })
 
     for k in days_out:
@@ -496,6 +566,10 @@ def predict_client_calendar(
 
     direction, product, amount = _direction_and_product(g)
     out["direction"], out["product"], out["amountUsd"] = direction, product, round(amount, 0)
+    past_today = op_arr[op_arr < today]
+    if len(past_today):
+        ins = build_insight(_features_asof(past_today, today, dow_rates, avg_volume), dow_rates, today)
+        out["insight"], out["signal"], out["dowDominant"] = ins["insight"], ins["signal"], ins["dowDominant"]
     return out
 
 

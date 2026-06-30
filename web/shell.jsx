@@ -1,19 +1,26 @@
 // shell.jsx — Sidebar, Topbar, Ticker
 const { useState: useStateSh, useEffect: useEffectSh } = React;
 
-/* Fetches the live USD/PEN spot from the internal market API once on mount.
-   Returns the context object (or null in static mode → callers keep the baseline). */
+/* Single bootstrap fetch — replaces separate /api/market/context, /api/market/ticker,
+   and /api/quotes fetches. Fires ticker + pending-neg events for sibling components. */
 function useLiveUSDPEN() {
   const [live, setLive] = useStateSh(null);
   useEffectSh(() => {
     let cancelled = false;
-    fetch("/api/market/context?pair=USD-PEN")
+    fetch("/api/shell/init")
       .then(r => (r.ok ? r.json() : Promise.reject()))
       .then(d => {
-        if (!cancelled && d && typeof d.spot === "number") {
-          setLive(d);
-          // Shared live spot so fx.impliedTc converts with the real market.
-          if (window.KYO) window.KYO.liveSpot = d.spot;
+        if (cancelled) return;
+        if (d.market && typeof d.market.spot === "number") {
+          setLive(d.market);
+          if (window.KYO) window.KYO.liveSpot = d.market.spot;
+        }
+        if (Array.isArray(d.ticker) && d.ticker.length) {
+          window.dispatchEvent(new CustomEvent("kyo:ticker-updated", { detail: d.ticker }));
+        }
+        if (typeof d.pendingCount === "number") {
+          if (window.KYO) window.KYO.pendingNegCount = d.pendingCount;
+          window.dispatchEvent(new CustomEvent("kyo:pending-neg-updated", { detail: d.pendingCount }));
         }
       })
       .catch(() => {});
@@ -72,17 +79,6 @@ function Sidebar({ view, navigate, insightCount }) {
   useEffectSh(() => {
     const onUpdate = (e) => setPendingNeg(e.detail || 0);
     window.addEventListener("kyo:pending-neg-updated", onUpdate);
-    // Carga inicial silenciosa para tener el count desde el arranque.
-    fetch("/api/quotes")
-      .then(r => r.ok ? r.json() : Promise.reject())
-      .then(d => {
-        if (d.ok && Array.isArray(d.quotes)) {
-          const count = d.quotes.filter(q => ["Pendiente", "Negociada", "En negociación"].includes(q.estado)).length;
-          setPendingNeg(count);
-          window.KYO.pendingNegCount = count;
-        }
-      })
-      .catch(() => {});
     return () => window.removeEventListener("kyo:pending-neg-updated", onUpdate);
   }, []);
 
@@ -90,9 +86,9 @@ function Sidebar({ view, navigate, insightCount }) {
     { id: "home", icon: "home", label: "Inicio" },
     { id: "marketpulse", icon: "globe", label: "MarketPulse" },
     { id: "clients", icon: "users", label: "Clientes" },
+    { id: "calendar", icon: "calendar", label: "Calendario" },
     { id: "quotes", icon: "doc", label: "Cotizaciones" },
     { id: "simulator", icon: "gauge", label: "Cotizador", badge: "IA" },
-    { id: "chat", icon: "chat", label: "Escenarios", badge: "IA" },
   ];
   const sec = [
     { id: "data", icon: "database", label: "Datos" },
@@ -114,17 +110,7 @@ function Sidebar({ view, navigate, insightCount }) {
 
       <div style={{ flex: 1 }} />
 
-      {/* decision pulse */}
-      <div style={{ background: "var(--surface-2)", border: "1px solid var(--line)", borderRadius: 13, padding: "13px 13px 12px", marginBottom: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <span style={{ width: 26, height: 26, borderRadius: 8, background: "var(--blue-tint)", color: "var(--blue)", display: "grid", placeItems: "center" }}><Icon name="globe" size={14} strokeWidth={2.2} /></span>
-          <span style={{ fontSize: 12.5, fontWeight: 700 }}>Pulso comercial</span>
-        </div>
-        <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--muted)", lineHeight: 1.45 }}>MarketPulse alimenta las prioridades del día.</p>
-        <button onClick={() => navigate("home")} style={{ fontSize: 12.5, fontWeight: 700, color: "var(--green-700)", display: "flex", alignItems: "center", gap: 4 }}>Revisar <Icon name="arrowR" size={13} strokeWidth={2.2} /></button>
-      </div>
-
-      {/* trader — clickable → account */}
+{/* trader — clickable → account */}
       <button onClick={() => navigate("account")} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 6px", width: "100%", textAlign: "left", borderRadius: 11, transition: "background .12s" }}
         onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
         onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
@@ -145,12 +131,9 @@ function Sidebar({ view, navigate, insightCount }) {
 function Ticker() {
   const [items, setItems] = useStateSh(window.KYO.market.ticker);
   useEffectSh(() => {
-    let cancelled = false;
-    fetch("/api/market/ticker")
-      .then(r => (r.ok ? r.json() : Promise.reject()))
-      .then(d => { if (!cancelled && d && Array.isArray(d.ticker) && d.ticker.length) setItems(d.ticker); })
-      .catch(() => {}); // static mode → keep baseline
-    return () => { cancelled = true; };
+    const onUpdate = (e) => { if (Array.isArray(e.detail) && e.detail.length) setItems(e.detail); };
+    window.addEventListener("kyo:ticker-updated", onUpdate);
+    return () => window.removeEventListener("kyo:ticker-updated", onUpdate);
   }, []);
   const row = (k) => items.map((t, i) => (
     <div key={k + i} style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "0 20px", borderRight: "1px solid var(--line)" }}>

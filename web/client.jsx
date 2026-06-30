@@ -87,42 +87,158 @@ function LastQuoteCell({ quote }) {
   );
 }
 
-/* Slider de rango por meses para el roster: dos sliders separados (Desde /
-   Hasta) — ambos se arrastran en cualquier dirección — + modo (Operó / No operó)
-   sobre ese rango. Evita tipear mes por mes. */
-function MonthRangeFilter({ months, range, setRange, mode, setMode }) {
-  const n = (months || []).length;
-  if (n < 2) return null;
-  const active = Array.isArray(range);
-  const s = active ? range[0] : 0;
-  const e = active ? range[1] : n - 1;
-  // Cada manija mueve libremente; si se cruzan, se reordena el par.
-  const onS = (v) => { const x = parseInt(v, 10); setRange([Math.min(x, e), Math.max(x, e)]); };
-  const onE = (v) => { const x = parseInt(v, 10); setRange([Math.min(s, x), Math.max(s, x)]); };
-  const sliderStyle = { width: 96, height: 18, accentColor: "var(--blue)", cursor: "pointer" };
+/* ---- Roster: columnas configurables (orden, visibilidad, export) ---- */
+const ROSTER_COLS = [
+  { key: "cliente",   label: "Cliente",                 w: "1.6fr",  lock: true, def: true },
+  { key: "cu",        label: "CU",                      w: "0.75fr",             def: false },
+  { key: "ejecutivo", label: "Ejecutivo",               w: "0.95fr",             def: false },
+  { key: "actividad", label: "Actividad mensual (12M)", w: "1.3fr",              def: true },
+  { key: "rof",       label: "ROF histórico",           w: "0.8fr",              def: true },
+  { key: "spread",    label: "Spread hist. / 3M",       w: "1.5fr",              def: true },
+  { key: "ultcot",    label: "Última cotización",       w: "0.95fr",             def: true },
+  { key: "ultop",     label: "Última operación",        w: "0.9fr",              def: false },
+  { key: "volumen",   label: "Volumen total",           w: "0.85fr",             def: true },
+  { key: "estado",    label: "Estado",                  w: "0.9fr",              def: true },
+];
+const ROSTER_DEFAULT_COLS = ROSTER_COLS.filter(c => c.def).map(c => c.key);
+const ROSTER_COL_SORT = { cliente: "name", rof: "rof", spread: "spread", ultop: "recency", volumen: "vol" };
+const ROSTER_VIEWS_KEY = "kyo_client_views";
+const ROSTER_RECENCIA_LABELS = {
+  today: "Hoy", "7d": "Últimos 7 días", "30d": "Últimos 30 días",
+  "3m": "Últimos 3 meses", "12m": "Últimos 12 meses", never: "Nunca operó", custom: "Rango personalizado",
+};
+const EMPTY_ROSTER_FILTERS = {
+  recencia: "", recFrom: "", recTo: "", producto: "", tipo: "", estado: "",
+  volMin: "", volMax: "", spreadMin: "", spreadMax: "", rofMin: "", rofMax: "",
+  moneda: "", canal: "", trader: "", segmento: "", riesgo: false, nunca: false,
+  lastQuoteFrom: "", lastQuoteTo: "", lastOpFrom: "", lastOpTo: "",
+  opsMin: "", opsMax: "", quotesMin: "", quotesMax: "", act3m: "", act12m: "",
+};
+const ROSTER_PRESET_VIEWS = [
+  { name: "Clientes activos alto volumen", filters: { ...EMPTY_ROSTER_FILTERS, estado: "activo" }, sort: "vol",     sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
+  { name: "Alto ROF histórico",            filters: { ...EMPTY_ROSTER_FILTERS },                    sort: "rof",     sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
+  { name: "Buen spread histórico",         filters: { ...EMPTY_ROSTER_FILTERS, spreadMin: "8" },    sort: "spread",  sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
+  { name: "Clientes en riesgo",            filters: { ...EMPTY_ROSTER_FILTERS, riesgo: true },      sort: "recency", sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
+  { name: "Sin operar 12M",                filters: { ...EMPTY_ROSTER_FILTERS, nunca: true },       sort: "vol",     sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
+];
+
+function isRosterFiltered(f) {
+  return Object.keys(EMPTY_ROSTER_FILTERS).some(k => f[k] !== EMPTY_ROSTER_FILTERS[k]);
+}
+function numInRange(v, min, max) {
+  if (min !== "" && min != null) { if (v == null || v < Number(min)) return false; }
+  if (max !== "" && max != null) { if (v == null || v > Number(max)) return false; }
+  return true;
+}
+function daysSince(iso, today) {
+  if (!iso) return null;
+  const d = new Date(String(iso).slice(0, 10) + "T00:00:00");
+  if (isNaN(d.getTime())) return null;
+  return Math.floor((today - d) / 86400000);
+}
+function clientMetrics(c) {
+  const a = c.activity || {}, st = c.stats || {};
+  return {
+    vol:    a.volumeUsd != null ? a.volumeUsd : (st.totalVolumeUSD != null ? st.totalVolumeUSD : null),
+    volPen: a.volumePen != null ? a.volumePen : null,
+    rof:    a.totalRevenue != null ? a.totalRevenue : null,
+    rof3m:  a.totalRevenue3m != null ? a.totalRevenue3m : null,
+    spread: a.spreadAvg && a.spreadAvg.bps != null ? a.spreadAvg.bps : (st.avgAcceptedSpread != null ? st.avgAcceptedSpread : null),
+    ops:    a.totalOps != null ? a.totalOps : (st.totalTransactions != null ? st.totalTransactions : null),
+    quotes: Array.isArray(c.quotes) ? c.quotes.length : null,
+    lastOp: a.lastOp || null,
+    vol3m:  a.volumeUsd3m != null ? a.volumeUsd3m : null,
+  };
+}
+function rosterEstado(c) {
+  const a = c.activity || {};
+  if (a.risk) return { key: "riesgo", label: "En riesgo", text: "En riesgo", bg: "var(--reject-soft)", col: "var(--reject)", warn: true };
+  if ((a.activeMonths12m || 0) === 0) return { key: "inactivo", label: "Sin actividad 12M", text: "Inactivo", bg: "var(--surface-3)", col: "var(--muted)" };
+  if ((a.monthsSinceLast || 0) <= 1) return { key: "activo", label: "Activo", text: "Activo", bg: "var(--green-soft)", col: "var(--green-700)" };
+  return { key: "inactivo", label: (a.monthsSinceLast || 0) + " m. sin operar", text: "Inactivo", bg: "var(--negotiate-soft)", col: "var(--negotiate)" };
+}
+function rosterSlug(s) {
+  return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "vista";
+}
+function rosterExportValue(key, c, fmt) {
+  const a = c.activity || {}, m = clientMetrics(c);
+  switch (key) {
+    case "cliente":   return c.name || "";
+    case "cu":        return c.cu || "";
+    case "ejecutivo": return c.ejecutivo || "";
+    case "actividad": return (a.activeMonths12m || 0) + "/12 meses";
+    case "rof":       return m.rof == null ? "Sin datos" : Math.round(m.rof);
+    case "spread":    return m.spread == null ? "Sin datos" : m.spread;
+    case "ultcot":    return a.lastQuote && a.lastQuote.date ? fmt.date(a.lastQuote.date) : "Sin datos";
+    case "ultop":     return a.lastOp ? fmt.date(a.lastOp) : "Nunca";
+    case "volumen":   return m.vol == null ? "Sin datos" : Math.round(m.vol);
+    case "estado":    return rosterEstado(c).text;
+    default: return "";
+  }
+}
+/* Export client-side a Excel: tabla HTML con cabecera de Office. Excel la abre
+   como hoja real (columnas y números), sin dependencias ni viaje al backend, así
+   respeta exactamente la vista actual (filtros, orden y columnas visibles). */
+function downloadRosterExcel(cols, rows, fmt, filenameBase) {
+  const esc = s => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const numeric = k => k === "rof" || k === "volumen" || k === "spread";
+  const head = cols.map(c => "<th style=\"background:#0B7A3B;color:#fff;font-weight:700;padding:6px 10px;border:1px solid #cfcfcf;text-align:left\">" + esc(c.label) + "</th>").join("");
+  const body = rows.map(c => "<tr>" + cols.map(col => {
+    const v = rosterExportValue(col.key, c, fmt);
+    const isNum = numeric(col.key) && typeof v === "number";
+    return "<td style=\"padding:5px 10px;border:1px solid #e3e3e3;mso-number-format:" + (isNum ? "0" : "\\@") + "\">" + esc(v) + "</td>";
+  }).join("") + "</tr>").join("");
+  const html = "<html xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\">"
+    + "<head><meta charset=\"utf-8\"></head><body><table>"
+    + "<tr>" + head + "</tr>" + body + "</table></body></html>";
+  const blob = new Blob(["﻿", html], { type: "application/vnd.ms-excel" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url; link.download = filenameBase + ".xls";
+  document.body.appendChild(link); link.click();
+  setTimeout(() => { document.body.removeChild(link); URL.revokeObjectURL(url); }, 0);
+}
+/* Chips de filtros aplicados, cada uno con su propio "clear". */
+function buildRosterChips(f, fmt, setFilter, setF) {
+  const chips = [];
+  const range = (label, minK, maxK, fmtFn) => {
+    const mn = f[minK], mx = f[maxK];
+    if (mn === "" && mx === "") return;
+    const a = mn !== "" ? fmtFn(mn) : null, b = mx !== "" ? fmtFn(mx) : null;
+    const txt = a && b ? a + "–" + b : a ? "≥ " + a : "≤ " + b;
+    chips.push({ key: minK, label: label + ": " + txt, clear: () => setF(p => ({ ...p, [minK]: "", [maxK]: "" })) });
+  };
+  if (f.recencia) {
+    let txt = ROSTER_RECENCIA_LABELS[f.recencia] || f.recencia;
+    if (f.recencia === "custom") txt = (f.recFrom || "…") + " a " + (f.recTo || "…");
+    chips.push({ key: "recencia", label: "Actividad: " + txt, clear: () => setF(p => ({ ...p, recencia: "", recFrom: "", recTo: "" })) });
+  }
+  if (f.producto) chips.push({ key: "producto", label: "Producto: " + f.producto, clear: () => setFilter("producto", "") });
+  if (f.tipo) chips.push({ key: "tipo", label: f.tipo === "Compra" ? "Más compra" : "Más venta", clear: () => setFilter("tipo", "") });
+  if (f.estado) chips.push({ key: "estado", label: "Estado: " + ({ activo: "Activo", riesgo: "En riesgo", inactivo: "Inactivo" }[f.estado] || f.estado), clear: () => setFilter("estado", "") });
+  range("Volumen", "volMin", "volMax", v => fmt.usd(Number(v)));
+  range("Spread", "spreadMin", "spreadMax", v => v + " bps");
+  range("ROF", "rofMin", "rofMax", v => fmt.usd(Number(v)));
+  range("N° ops", "opsMin", "opsMax", v => String(v));
+  range("N° cot.", "quotesMin", "quotesMax", v => String(v));
+  if (f.moneda) chips.push({ key: "moneda", label: "Moneda: " + f.moneda, clear: () => setFilter("moneda", "") });
+  if (f.canal) chips.push({ key: "canal", label: "Canal: " + f.canal, clear: () => setFilter("canal", "") });
+  if (f.trader) chips.push({ key: "trader", label: "Trader: " + f.trader, clear: () => setFilter("trader", "") });
+  if (f.segmento) chips.push({ key: "segmento", label: "Segmento: " + f.segmento, clear: () => setFilter("segmento", "") });
+  if (f.riesgo) chips.push({ key: "riesgo", label: "En riesgo", clear: () => setFilter("riesgo", false) });
+  if (f.nunca) chips.push({ key: "nunca", label: "Nunca operó (12M)", clear: () => setFilter("nunca", false) });
+  if (f.act3m) chips.push({ key: "act3m", label: "Actividad 3M: " + (f.act3m === "con" ? "Con flujo" : "Sin flujo"), clear: () => setFilter("act3m", "") });
+  if (f.act12m) chips.push({ key: "act12m", label: "Actividad 12M: " + (f.act12m === "con" ? "Activo" : "Inactivo"), clear: () => setFilter("act12m", "") });
+  if (f.lastQuoteFrom || f.lastQuoteTo) chips.push({ key: "lq", label: "Últ. cotización: " + (f.lastQuoteFrom || "…") + " a " + (f.lastQuoteTo || "…"), clear: () => setF(p => ({ ...p, lastQuoteFrom: "", lastQuoteTo: "" })) });
+  if (f.lastOpFrom || f.lastOpTo) chips.push({ key: "lo", label: "Últ. operación: " + (f.lastOpFrom || "…") + " a " + (f.lastOpTo || "…"), clear: () => setF(p => ({ ...p, lastOpFrom: "", lastOpTo: "" })) });
+  return chips;
+}
+/* Campo etiquetado para el panel "Más filtros". */
+function Field({ label, children }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, height: 32, padding: "0 11px", borderRadius: 9,
-      border: "1px solid " + (active ? "var(--blue)" : "var(--line)"), background: active ? "var(--blue-tint)" : "var(--surface)" }}>
-      <select value={mode} onChange={ev => setMode(ev.target.value)}
-        style={{ height: 24, border: "none", background: "transparent", fontSize: 12, fontWeight: 700, color: active ? "var(--blue)" : "var(--ink-2)", cursor: "pointer" }}>
-        <option value="no-opero">No operó</option>
-        <option value="opero">Operó</option>
-      </select>
-      <div style={{ display: "flex", alignItems: "center", gap: 5 }} title="Mes inicial del rango">
-        <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 700 }}>Desde</span>
-        <input type="range" min={0} max={n - 1} step={1} value={s} onChange={ev => onS(ev.target.value)} style={sliderStyle} aria-label="Mes desde" />
-        <span style={{ fontSize: 11, fontWeight: 800, color: "var(--blue)", minWidth: 42 }}>{months[s].label}</span>
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 5 }} title="Mes final del rango">
-        <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 700 }}>Hasta</span>
-        <input type="range" min={0} max={n - 1} step={1} value={e} onChange={ev => onE(ev.target.value)} style={sliderStyle} aria-label="Mes hasta" />
-        <span style={{ fontSize: 11, fontWeight: 800, color: "var(--blue)", minWidth: 42 }}>{months[e].label}</span>
-      </div>
-      {active && (
-        <button onClick={() => setRange(null)} title="Quitar filtro de meses" style={{ display: "grid", placeItems: "center", color: "var(--blue)" }}>
-          <Icon name="x" size={13} strokeWidth={2.4} />
-        </button>
-      )}
+    <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+      <span className="eyebrow" style={{ fontSize: 9.5, color: "var(--muted)" }}>{label}</span>
+      {children}
     </div>
   );
 }
@@ -133,26 +249,43 @@ function ClientsRoster({ navigate }) {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const [q, setQ] = useStateCl("");
   const [sort, setSort] = useStateCl("vol");
-  // Filtros combinables (AND): rango de meses (slider) + reglas mes a mes
-  // (antiguo) + nunca operó + en riesgo. Ambos filtros de meses conviven.
-  const [monthRange, setMonthRange] = useStateCl(null); // null | [startIdx, endIdx]
-  const [monthRangeMode, setMonthRangeMode] = useStateCl("no-opero"); // "no-opero" | "opero"
-  const [monthRules, setMonthRules] = useStateCl([]); // [{id, mode, month}]
-  const [monthDraft, setMonthDraft] = useStateCl("");
-  const [monthModeDraft, setMonthModeDraft] = useStateCl("no-opero");
-  const [soloRiesgo, setSoloRiesgo] = useStateCl(false);
-  const [soloNunca, setSoloNunca] = useStateCl(false);
-  const [rofF, setRofF] = useStateCl("");
-  const [productoF, setProductoF] = useStateCl("");
-  const [tipoF, setTipoF] = useStateCl("");
-  const [actividad3mF, setActividad3mF] = useStateCl("");
-  const [spreadMinF, setSpreadMinF] = useStateCl("");
-  const [spreadMaxF, setSpreadMaxF] = useStateCl("");
-  const [rofMinF, setRofMinF] = useStateCl("");
-  const [rofMaxF, setRofMaxF] = useStateCl("");
+  const [sortDir, setSortDir] = useStateCl("desc");
+
+  // Filtros combinables (AND) en un solo objeto → guardar/cargar/limpiar fácil.
+  const [f, setF] = useStateCl(EMPTY_ROSTER_FILTERS);
+  const setFilter = useCbCl((k, v) => setF(prev => ({ ...prev, [k]: v })), []);
+
+  // Columnas visibles (orden definido por ROSTER_COLS).
+  const [visibleCols, setVisibleCols] = useStateCl(ROSTER_DEFAULT_COLS);
+
+  // Toggles de menús/paneles — estado en el padre para no remontar.
+  const [showMore, setShowMore] = useStateCl(false);
+  const [showCols, setShowCols] = useStateCl(false);
+  const [showViews, setShowViews] = useStateCl(false);
+  const [openMenuCu, setOpenMenuCu] = useStateCl(null);
+
+  // Vistas guardadas (localStorage). Si no hay, se ofrecen presets de arranque.
+  const [views, setViews] = useStateCl(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(ROSTER_VIEWS_KEY) || "[]");
+      return Array.isArray(saved) && saved.length ? saved : ROSTER_PRESET_VIEWS;
+    } catch (e) { return ROSTER_PRESET_VIEWS; }
+  });
+  const [activeView, setActiveView] = useStateCl("");
+  const [newViewName, setNewViewName] = useStateCl("");
+
   const [page, setPage] = useStateCl(0);
   const ROSTER_PAGE_SIZE = 50;
-  useEffectCl(() => { setPage(0); }, [q, sort, monthRange, monthRangeMode, monthRules, soloRiesgo, soloNunca, rofF, productoF, tipoF, actividad3mF, spreadMinF, spreadMaxF, rofMinF, rofMaxF]);
+  useEffectCl(() => { setPage(0); }, [q, sort, sortDir, f]);
+
+  // Cerrar menús al hacer clic fuera (los menús detienen la propagación).
+  useEffectCl(() => {
+    const close = () => { setShowMore(false); setShowCols(false); setShowViews(false); setOpenMenuCu(null); };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, []);
+
+  const today = useMemoCl(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
 
   const togglePin = useCbCl((e, cu) => {
     e.stopPropagation();
@@ -160,174 +293,427 @@ function ClientsRoster({ navigate }) {
     setPinV(v => v + 1);
   }, []);
 
-  const monthOptions = useMemoCl(() => {
-    const first = clients.find(c => c.activity && c.activity.monthly && c.activity.monthly.length);
-    return first ? first.activity.monthly.map(m => ({ key: m.month, label: m.label + " " + m.month.slice(2, 4) })) : [];
-  }, [clients]);
-
-  const addMonthRule = useCbCl(() => {
-    if (!monthDraft) return;
-    const next = { id: monthModeDraft + ":" + monthDraft, mode: monthModeDraft, month: monthDraft };
-    setMonthRules(prev => prev.some(r => r.id === next.id) ? prev : [...prev, next]);
-    setMonthDraft("");
-  }, [monthDraft, monthModeDraft]);
-  const removeMonthRule = useCbCl((id) => setMonthRules(prev => prev.filter(r => r.id !== id)), []);
-  const monthLabel = useCbCl((key) => monthOptions.find(m => m.key === key)?.label || key, [monthOptions]);
-
-
-  const rofOptions = useMemoCl(() => {
-    const vals = new Set(clients.map(c => c.activity?.rof).filter(Boolean));
-    return [...vals].sort();
-  }, [clients]);
-
-  const productOptions = useMemoCl(() => {
-    const vals = new Set(clients.flatMap(c => Object.keys(c.productMix || {})).filter(Boolean));
-    return [...vals].sort();
+  // Catálogos de opciones derivados del libro activo.
+  const opts = useMemoCl(() => {
+    const prod = new Set(), mon = new Set(), can = new Set(), tra = new Set(), seg = new Set();
+    clients.forEach(c => {
+      Object.keys(c.productMix || {}).forEach(p => p && prod.add(p));
+      if (c.product) prod.add(c.product);
+      if (c.stats && c.stats.mainProduct) prod.add(c.stats.mainProduct);
+      const mny = c.moneda || c.pair || c.currency;
+      if (mny) mon.add(mny);
+      if (c.canal) can.add(c.canal);
+      if (c.trader) tra.add(c.trader);
+      if (c.segment) seg.add(c.segment);
+    });
+    const arr = s => [...s].filter(Boolean).sort();
+    return { prod: arr(prod), mon: arr(mon), can: arr(can), tra: arr(tra), seg: arr(seg) };
   }, [clients]);
 
   const rows = useMemoCl(() => {
-    let r = clients.filter(c => (c.name + c.cu + (c.sector || "")).toLowerCase().includes(q.toLowerCase()));
-    if (monthRange && monthOptions.length) {
-      const [si, ei] = monthRange;
-      const keys = monthOptions.slice(si, ei + 1).map(m => m.key);
+    const ql = q.toLowerCase();
+    let r = clients.filter(c => (c.name + c.cu + (c.sector || "") + (c.ejecutivo || "")).toLowerCase().includes(ql));
+
+    // Actividad / Recencia (sobre la última operación).
+    if (f.recencia) {
       r = r.filter(c => {
-        const monthly = c.activity?.monthly || [];
-        const operatedInRange = keys.some(k => {
-          const m = monthly.find(x => x.month === k);
-          return m && m.active;
-        });
-        // "opero" = operó en algún mes del rango; "no-opero" = no operó en ninguno.
-        return monthRangeMode === "opero" ? operatedInRange : !operatedInRange;
+        const a = c.activity || {};
+        if (f.recencia === "never") return (a.activeMonths12m || 0) === 0 || !a.lastOp;
+        if (f.recencia === "custom") {
+          if (!a.lastOp) return false;
+          const op = String(a.lastOp).slice(0, 10);
+          if (f.recFrom && op < f.recFrom) return false;
+          if (f.recTo && op > f.recTo) return false;
+          return true;
+        }
+        const ds = daysSince(a.lastOp, today);
+        if (ds == null) return false;
+        if (f.recencia === "today") return ds === 0;
+        const lim = { "7d": 7, "30d": 30, "3m": 92, "12m": 365 }[f.recencia];
+        return lim != null && ds <= lim;
       });
     }
-    // Reglas mes a mes (filtro antiguo), combinables con el slider (AND).
-    if (monthRules.length) {
-      r = r.filter(c => monthRules.every(rule => {
-        const m = (c.activity?.monthly || []).find(x => x.month === rule.month);
-        if (!m) return false;
-        return rule.mode === "opero" ? m.active : !m.active;
-      }));
-    }
-    if (rofF) r = r.filter(c => (c.activity?.rof || "") === rofF);
-    if (productoF) r = r.filter(c => (c.productMix?.[productoF] || 0) > 0 || c.product === productoF || c.stats?.mainProduct === productoF);
-    if (tipoF) r = r.filter(c => {
-      const compra = c.activity?.compraOps || 0;
-      const venta = c.activity?.ventaOps || 0;
-      return tipoF === "Compra" ? compra >= venta : venta > compra;
+
+    if (f.producto) r = r.filter(c => (c.productMix?.[f.producto] || 0) > 0 || c.product === f.producto || c.stats?.mainProduct === f.producto);
+    if (f.tipo) r = r.filter(c => {
+      const compra = c.activity?.compraOps || 0, venta = c.activity?.ventaOps || 0;
+      return f.tipo === "Compra" ? compra >= venta : venta > compra;
     });
-    if (actividad3mF === "con") r = r.filter(c => (c.activity?.volumeUsd3m || 0) > 0);
-    if (actividad3mF === "sin") r = r.filter(c => (c.activity?.volumeUsd3m || 0) <= 0);
-    const spreadMin = Number(spreadMinF);
-    const spreadMax = Number(spreadMaxF);
-    const rofMin = Number(rofMinF);
-    const rofMax = Number(rofMaxF);
-    if (Number.isFinite(spreadMin) && spreadMinF !== "") r = r.filter(c => (c.activity?.spreadAvg?.bps ?? c.stats.avgAcceptedSpread ?? 0) >= spreadMin);
-    if (Number.isFinite(spreadMax) && spreadMaxF !== "") r = r.filter(c => (c.activity?.spreadAvg?.bps ?? c.stats.avgAcceptedSpread ?? 0) <= spreadMax);
-    if (Number.isFinite(rofMin) && rofMinF !== "") r = r.filter(c => (c.activity?.totalRevenue ?? 0) >= rofMin);
-    if (Number.isFinite(rofMax) && rofMaxF !== "") r = r.filter(c => (c.activity?.totalRevenue ?? 0) <= rofMax);
-    if (soloNunca) r = r.filter(c => (c.activity?.activeMonths12m || 0) === 0);
-    if (soloRiesgo) r = r.filter(c => c.activity?.risk);
+    if (f.estado) r = r.filter(c => rosterEstado(c).key === f.estado);
+
+    // Rangos numéricos (mínimo/máximo, parciales).
+    r = r.filter(c => {
+      const m = clientMetrics(c);
+      return numInRange(m.vol, f.volMin, f.volMax)
+        && numInRange(m.spread, f.spreadMin, f.spreadMax)
+        && numInRange(m.rof, f.rofMin, f.rofMax)
+        && numInRange(m.ops, f.opsMin, f.opsMax)
+        && numInRange(m.quotes, f.quotesMin, f.quotesMax);
+    });
+
+    // Más filtros (avanzados).
+    if (f.moneda) r = r.filter(c => (c.moneda || c.pair || c.currency) === f.moneda);
+    if (f.canal) r = r.filter(c => c.canal === f.canal);
+    if (f.trader) r = r.filter(c => c.trader === f.trader);
+    if (f.segmento) r = r.filter(c => c.segment === f.segmento);
+    if (f.riesgo) r = r.filter(c => c.activity?.risk);
+    if (f.nunca) r = r.filter(c => (c.activity?.activeMonths12m || 0) === 0);
+    if (f.act3m === "con") r = r.filter(c => (c.activity?.volumeUsd3m || 0) > 0);
+    if (f.act3m === "sin") r = r.filter(c => (c.activity?.volumeUsd3m || 0) <= 0);
+    if (f.act12m === "con") r = r.filter(c => (c.activity?.activeMonths12m || 0) > 0);
+    if (f.act12m === "sin") r = r.filter(c => (c.activity?.activeMonths12m || 0) === 0);
+    if (f.lastQuoteFrom || f.lastQuoteTo) r = r.filter(c => {
+      const d = c.activity?.lastQuote?.date; if (!d) return false;
+      const s = String(d).slice(0, 10);
+      if (f.lastQuoteFrom && s < f.lastQuoteFrom) return false;
+      if (f.lastQuoteTo && s > f.lastQuoteTo) return false;
+      return true;
+    });
+    if (f.lastOpFrom || f.lastOpTo) r = r.filter(c => {
+      const d = c.activity?.lastOp; if (!d) return false;
+      const s = String(d).slice(0, 10);
+      if (f.lastOpFrom && s < f.lastOpFrom) return false;
+      if (f.lastOpTo && s > f.lastOpTo) return false;
+      return true;
+    });
+
+    // Orden (pins siempre arriba).
+    const dir = sortDir === "asc" ? 1 : -1;
+    const val = (c) => {
+      const m = clientMetrics(c);
+      if (sort === "vol") return m.vol || 0;
+      if (sort === "rof") return m.rof || 0;
+      if (sort === "spread") return m.spread || 0;
+      if (sort === "ops") return m.ops || 0;
+      if (sort === "recency") { const ds = daysSince(m.lastOp, today); return ds == null ? Infinity : ds; }
+      return 0;
+    };
     r = [...r].sort((a, b) => {
       const ap = window.KYO.isClientPinned(a.cu) ? 1 : 0;
       const bp = window.KYO.isClientPinned(b.cu) ? 1 : 0;
       if (ap !== bp) return bp - ap;
-      if (sort === "vol") return (b.activity?.volumeUsd ?? b.stats.totalVolumeUSD) - (a.activity?.volumeUsd ?? a.stats.totalVolumeUSD);
-      if (sort === "spread") return (b.activity?.spreadAvg?.bps ?? b.stats.avgAcceptedSpread) - (a.activity?.spreadAvg?.bps ?? a.stats.avgAcceptedSpread);
-      if (sort === "inactivo") return (b.activity?.monthsSinceLast ?? 0) - (a.activity?.monthsSinceLast ?? 0);
-      return a.name.localeCompare(b.name);
+      if (sort === "name") return dir * a.name.localeCompare(b.name);
+      return dir * (val(a) - val(b));
     });
     return r;
-  }, [clients, q, sort, monthRange, monthRangeMode, monthRules, monthOptions, soloRiesgo, soloNunca, rofF, productoF, tipoF, actividad3mF, spreadMinF, spreadMaxF, rofMinF, rofMaxF, pinV]);
+  }, [clients, q, sort, sortDir, f, today, pinV]);
 
   const pinnedCount = rows.filter(c => window.KYO.isClientPinned(c.cu)).length;
   const riskCount = clients.filter(c => c.activity?.risk).length;
-  // Paginate the (already cartera-filtered) roster so books with thousands of
-  // clients don't render every row at once. Clamp the page to the current range.
   const totalPages = Math.max(1, Math.ceil(rows.length / ROSTER_PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const pageRows = rows.slice(safePage * ROSTER_PAGE_SIZE, (safePage + 1) * ROSTER_PAGE_SIZE);
-  const chip = (on, color) => ({ cursor: "pointer", padding: "6px 13px", fontSize: 12.5, fontWeight: 600,
-    background: on ? (color || "var(--ink)") : "var(--surface)", color: on ? "#fff" : "var(--ink-2)",
-    border: "1px solid " + (on ? (color || "var(--ink)") : "var(--line)") });
+
+  const colObjs = ROSTER_COLS.filter(c => visibleCols.includes(c.key));
+  const gridCols = "30px " + colObjs.map(c => c.w).join(" ") + " 44px";
+  const filtersActive = isRosterFiltered(f);
+  const chips = buildRosterChips(f, fmt, setFilter, setF);
+
+  // --- Vistas guardadas ---
+  const persistViews = useCbCl((next) => {
+    setViews(next);
+    try { localStorage.setItem(ROSTER_VIEWS_KEY, JSON.stringify(next)); } catch (e) {}
+  }, []);
+  const saveCurrentView = useCbCl(() => {
+    const name = (newViewName || "").trim();
+    if (!name) return;
+    const v = { name, filters: f, sort, sortDir, cols: visibleCols };
+    persistViews([...views.filter(x => x.name !== name), v]);
+    setActiveView(name); setNewViewName(""); setShowViews(false);
+  }, [newViewName, f, sort, sortDir, visibleCols, views, persistViews]);
+  const loadView = useCbCl((v) => {
+    setF({ ...EMPTY_ROSTER_FILTERS, ...(v.filters || {}) });
+    setSort(v.sort || "vol"); setSortDir(v.sortDir || "desc");
+    setVisibleCols(v.cols && v.cols.length ? v.cols : ROSTER_DEFAULT_COLS);
+    setActiveView(v.name); setShowViews(false);
+  }, [persistViews]);
+  const updateActiveView = useCbCl(() => {
+    if (!activeView) return;
+    const v = { name: activeView, filters: f, sort, sortDir, cols: visibleCols };
+    persistViews([...views.filter(x => x.name !== activeView), v]);
+  }, [activeView, f, sort, sortDir, visibleCols, views, persistViews]);
+  const deleteView = useCbCl((name) => {
+    persistViews(views.filter(x => x.name !== name));
+    if (activeView === name) setActiveView("");
+  }, [views, activeView, persistViews]);
+
+  const clearFilters = useCbCl(() => { setF(EMPTY_ROSTER_FILTERS); setActiveView(""); }, []);
+  const toggleCol = useCbCl((key) => {
+    setVisibleCols(prev => prev.includes(key)
+      ? prev.filter(k => k !== key)
+      : ROSTER_COLS.filter(c => prev.includes(c.key) || c.key === key).map(c => c.key));
+  }, []);
+  const doExport = useCbCl(() => {
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const base = activeView ? "clientes_" + rosterSlug(activeView) + "_" + dateStr : "clientes_filtrados_" + dateStr;
+    downloadRosterExcel(colObjs, rows, fmt, base);
+  }, [activeView, colObjs, rows, fmt]);
+
+  // --- Estilos compartidos de controles ---
+  const ctl = { height: 32, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 600, padding: "0 10px", color: "var(--ink-2)", fontFamily: "var(--font)" };
+  const selStyle = (active) => ({ ...ctl, fontWeight: 700, border: "1px solid " + (active ? "var(--blue)" : "var(--line)"), color: active ? "var(--blue)" : "var(--muted)" });
+  const numStyle = { ...ctl, width: 96, fontWeight: 700, color: "var(--ink)" };
+  const toolBtn = { display: "flex", alignItems: "center", gap: 6, height: 34, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontWeight: 700, padding: "0 12px", color: "var(--ink-2)", cursor: "pointer" };
+  const panelStyle = { background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 11, boxShadow: "var(--sh-2)", padding: 8 };
+  const chipToggle = (on, color) => ({ cursor: "pointer", height: 32, borderRadius: 9, padding: "0 12px", fontSize: 12, fontWeight: 700, background: on ? (color || "var(--ink)") : "var(--surface)", color: on ? "#fff" : "var(--ink-2)", border: "1px solid " + (on ? (color || "var(--ink)") : "var(--line)") });
+  const stop = (e) => e.stopPropagation();
+
+  // Render de una celda según la columna.
+  const renderCell = (key, c) => {
+    const a = c.activity, m = clientMetrics(c);
+    if (key === "cliente") return (
+      <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
+        <Avatar name={c.name} size={36} />
+        <div style={{ lineHeight: 1.3, minWidth: 0 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
+          <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{c.cu}{c.ejecutivo ? " · " + c.ejecutivo : ""}</div>
+        </div>
+      </div>);
+    if (key === "cu") return <span className="mono" style={{ fontSize: 12 }}>{c.cu}</span>;
+    if (key === "ejecutivo") return c.ejecutivo ? <span style={{ fontSize: 12.5 }}>{c.ejecutivo}</span> : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
+    if (key === "actividad") return <ActivityHeatmap activity={a} />;
+    if (key === "rof") return (
+      <div style={{ lineHeight: 1.3 }}>
+        {m.rof != null && m.rof > 0
+          ? <span className="mono" style={{ fontSize: 13, fontWeight: 700, color: "var(--green-700)" }}>{fmt.usd(m.rof)}</span>
+          : m.rof == null ? <span style={{ fontSize: 10.5, color: "var(--muted-2)" }}>Sin datos</span>
+          : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>}
+        {m.rof3m != null && m.rof3m > 0 && <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>3M: {fmt.usd(m.rof3m)}</div>}
+      </div>);
+    if (key === "spread") return <SpreadRangeCell activity={a} />;
+    if (key === "ultcot") {
+      const lq = a?.lastQuote;
+      if (!lq || (lq.spread == null && !lq.date)) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
+      return (<div style={{ lineHeight: 1.3 }}>
+        <div style={{ fontSize: 12, fontWeight: 700 }}>{lq.date ? fmt.date(lq.date) : "—"}</div>
+        <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{lq.spread != null ? lq.spread + " bps" : ""}{lq.tc ? " · TC " + fmt.tc(lq.tc) : ""}</div>
+      </div>);
+    }
+    if (key === "ultop") {
+      if (!a?.lastOp) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Nunca</span>;
+      return (<div style={{ lineHeight: 1.3 }}>
+        <div style={{ fontSize: 12, fontWeight: 700 }}>{fmt.date(a.lastOp)}</div>
+        {a.monthsSinceLast != null && <div style={{ fontSize: 10, color: "var(--muted)" }}>{a.monthsSinceLast <= 0 ? "este mes" : "hace " + a.monthsSinceLast + " m."}</div>}
+      </div>);
+    }
+    if (key === "volumen") return (
+      <div style={{ lineHeight: 1.3 }}>
+        {m.vol != null ? <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>{fmt.usd(m.vol)}</span> : <span style={{ fontSize: 10.5, color: "var(--muted-2)" }}>Sin datos</span>}
+        {m.volPen != null && <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{fmt.sol(m.volPen)}</div>}
+      </div>);
+    if (key === "estado") {
+      const e = rosterEstado(c);
+      return <span className="pill" title={a?.riskReason || ""} style={{ fontSize: 10.5, padding: "3px 9px", background: e.bg, color: e.col }}>{(e.warn ? "⚠ " : "") + e.label}</span>;
+    }
+    return null;
+  };
 
   return (
-    <div className="fade-up" style={{ maxWidth: 1320, margin: "0 auto" }}>
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", marginBottom: 22, flexWrap: "wrap", gap: 14 }}>
+    <div className="fade-up" style={{ maxWidth: 1480, margin: "0 auto" }}>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", marginBottom: 18, flexWrap: "wrap", gap: 14 }}>
         <div>
           <div className="eyebrow">Client Intelligence</div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Clientes</h1>
           <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>
-            {clients.length} clientes · actividad mensual, spreads cobrados y alertas de riesgo.
+            {clients.length} clientes · prioriza por volumen, ROF, spread, actividad y riesgo.
             {riskCount > 0 && <b style={{ color: "var(--reject)" }}> · {riskCount} en riesgo</b>}
           </p>
         </div>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           {window.PortfolioSelector && <PortfolioSelector compact />}
-          <button onClick={() => navigate("clients", { cu: "featured" })} style={{ display: "flex", alignItems: "center", gap: 7, padding: "9px 14px", borderRadius: 11, fontSize: 12.5, fontWeight: 700, color: "var(--gold-600)", background: "var(--gold-soft)", border: "1px solid color-mix(in srgb, var(--gold-600) 25%, #fff)" }}>
-            <Icon name="sparkles" size={14} strokeWidth={2.2} />Featured Hoy
+          <button onClick={() => navigate("calendar")} style={{ display: "flex", alignItems: "center", gap: 7, padding: "9px 14px", borderRadius: 11, fontSize: 12.5, fontWeight: 700, color: "var(--gold-600)", background: "var(--gold-soft)", border: "1px solid color-mix(in srgb, var(--gold-600) 25%, #fff)" }}>
+            <Icon name="calendar" size={14} strokeWidth={2.2} />Calendario
           </button>
           <div style={{ display: "flex", alignItems: "center", gap: 9, background: "var(--surface)", border: "1px solid var(--line)", borderRadius: 11, padding: "9px 13px", width: 230 }}>
             <Icon name="search" size={16} style={{ color: "var(--muted)" }} />
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar cliente o CU…" style={{ border: "none", outline: "none", fontSize: 13.5, width: "100%", background: "transparent" }} />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar cliente, CU o ticket…" style={{ border: "none", outline: "none", fontSize: 13.5, width: "100%", background: "transparent" }} />
           </div>
-          <select value={sort} onChange={e => setSort(e.target.value)} style={{ border: "1px solid var(--line)", borderRadius: 11, padding: "0 14px", height: 38, fontSize: 13, fontWeight: 600, background: "var(--surface)", color: "var(--ink-2)" }}>
-            <option value="vol">Volumen</option>
-            <option value="spread">Spread promedio</option>
-            <option value="inactivo">Meses sin operar</option>
-            <option value="name">Nombre</option>
-          </select>
         </div>
       </div>
 
-      {/* Filtros combinables */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
-        <MonthRangeFilter months={monthOptions} range={monthRange} setRange={setMonthRange} mode={monthRangeMode} setMode={setMonthRangeMode} />
-        {/* Filtro antiguo: regla por mes específico (combinable con el slider) */}
-        <select value={monthModeDraft} onChange={e => setMonthModeDraft(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 600, padding: "0 10px", color: "var(--ink-2)" }}>
-          <option value="no-opero">No operó en…</option>
-          <option value="opero">Sí operó en…</option>
-        </select>
-        <select value={monthDraft} onChange={e => setMonthDraft(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (monthDraft ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: monthDraft ? "var(--blue)" : "var(--muted)" }}>
-          <option value="">— mes —</option>
-          {monthOptions.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}
-        </select>
-        <button onClick={addMonthRule} disabled={!monthDraft} className="pill" style={{ height: 32, borderRadius: 9, padding: "0 11px", fontSize: 12, fontWeight: 800, background: monthDraft ? "var(--blue)" : "var(--surface-3)", color: monthDraft ? "#fff" : "var(--muted-2)", border: "1px solid " + (monthDraft ? "var(--blue)" : "var(--line)") }}>Agregar</button>
-        {monthRules.map(rule => (
-          <button key={rule.id} onClick={() => removeMonthRule(rule.id)} className="pill" title="Quitar filtro" style={{ height: 32, borderRadius: 9, padding: "0 10px", fontSize: 12, fontWeight: 800, background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)" }}>
-            {rule.mode === "opero" ? "Operó en " : "No operó en "}{monthLabel(rule.month)} <Icon name="x" size={12} strokeWidth={2.4} />
+      {/* Toolbar: orden, columnas, vistas guardadas, exportar */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 0 }}>
+          <select value={sort} onChange={e => setSort(e.target.value)} title="Ordenar por" style={{ ...toolBtn, borderRadius: "9px 0 0 9px", borderRight: "none" }}>
+            <option value="vol">Volumen</option>
+            <option value="rof">ROF histórico</option>
+            <option value="spread">Spread histórico</option>
+            <option value="ops">N° operaciones</option>
+            <option value="recency">Última operación</option>
+            <option value="name">Nombre</option>
+          </select>
+          <button onClick={() => setSortDir(d => d === "asc" ? "desc" : "asc")} title={sortDir === "asc" ? "Ascendente" : "Descendente"} style={{ ...toolBtn, width: 38, justifyContent: "center", padding: 0, borderRadius: "0 9px 9px 0" }}>
+            <Icon name={sortDir === "asc" ? "arrowUp" : "arrowDn"} size={14} strokeWidth={2.2} />
           </button>
-        ))}
-        {rofOptions.length > 0 && (
-          <select value={rofF} onChange={e => setRofF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (rofF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: rofF ? "var(--blue)" : "var(--muted)" }}>
-            <option value="">— ROF —</option>
-            {rofOptions.map(r => <option key={r} value={r}>{r}</option>)}
+        </div>
+
+        {/* Columnas */}
+        <div style={{ position: "relative" }} onClick={stop}>
+          <button onClick={() => { setShowCols(v => !v); setShowViews(false); setShowMore(false); }} style={toolBtn}>
+            <Icon name="layers" size={14} strokeWidth={2} />Columnas<Icon name="chevronD" size={12} strokeWidth={2.2} style={{ color: "var(--muted)" }} />
+          </button>
+          {showCols && (
+            <div style={{ position: "absolute", top: 40, left: 0, zIndex: 30, width: 240, ...panelStyle }}>
+              {ROSTER_COLS.map(col => (
+                <label key={col.key} style={{ display: "flex", alignItems: "center", gap: 9, padding: "6px 8px", borderRadius: 7, fontSize: 12.5, cursor: col.lock ? "default" : "pointer", opacity: col.lock ? 0.55 : 1 }}>
+                  <input type="checkbox" checked={visibleCols.includes(col.key)} disabled={col.lock} onChange={() => toggleCol(col.key)} />
+                  {col.label}
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Vistas guardadas */}
+        <div style={{ position: "relative" }} onClick={stop}>
+          <button onClick={() => { setShowViews(v => !v); setShowCols(false); setShowMore(false); }} style={{ ...toolBtn, color: activeView ? "var(--blue)" : "var(--ink-2)", borderColor: activeView ? "var(--blue)" : "var(--line)" }}>
+            <Icon name="bookmark" size={14} strokeWidth={2} />{activeView || "Vistas guardadas"}<Icon name="chevronD" size={12} strokeWidth={2.2} style={{ color: "var(--muted)" }} />
+          </button>
+          {showViews && (
+            <div style={{ position: "absolute", top: 40, left: 0, zIndex: 30, width: 290, ...panelStyle }}>
+              <div style={{ display: "flex", gap: 6, padding: "2px 2px 8px" }}>
+                <input value={newViewName} onChange={e => setNewViewName(e.target.value)} placeholder="Nombre de la vista…" onKeyDown={e => { if (e.key === "Enter") saveCurrentView(); }}
+                  style={{ flex: 1, height: 30, borderRadius: 8, border: "1px solid var(--line)", padding: "0 9px", fontSize: 12.5, background: "var(--surface)" }} />
+                <button onClick={saveCurrentView} disabled={!newViewName.trim()} style={{ height: 30, borderRadius: 8, padding: "0 11px", fontSize: 12, fontWeight: 700, color: "#fff", background: newViewName.trim() ? "var(--green)" : "var(--muted-2)" }}>Guardar</button>
+              </div>
+              {activeView && (
+                <button onClick={updateActiveView} style={{ display: "flex", alignItems: "center", gap: 7, width: "100%", padding: "7px 8px", borderRadius: 7, fontSize: 12, fontWeight: 700, color: "var(--blue)" }}>
+                  <Icon name="refresh" size={13} strokeWidth={2.2} />Actualizar “{activeView}”
+                </button>
+              )}
+              <div style={{ borderTop: "1px solid var(--line-2)", marginTop: 4, paddingTop: 4, maxHeight: 230, overflowY: "auto" }}>
+                {views.length === 0 && <div style={{ padding: 8, fontSize: 12, color: "var(--muted)" }}>Sin vistas guardadas.</div>}
+                {views.map(v => (
+                  <div key={v.name} style={{ display: "flex", alignItems: "center", gap: 6, padding: "2px 4px", borderRadius: 7 }}
+                    onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                    <button onClick={() => loadView(v)} style={{ flex: 1, textAlign: "left", fontSize: 12.5, fontWeight: activeView === v.name ? 700 : 500, color: activeView === v.name ? "var(--blue)" : "var(--ink-2)", padding: "5px 4px" }}>{v.name}</button>
+                    <button title="Eliminar vista" onClick={() => deleteView(v.name)} style={{ color: "var(--muted-2)", display: "grid", placeItems: "center", padding: 4 }}><Icon name="trash" size={13} strokeWidth={2} /></button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <button onClick={doExport} style={{ ...toolBtn, color: "#fff", background: "var(--green)", border: "1px solid var(--green)" }}>
+          <Icon name="download" size={14} strokeWidth={2.2} />Exportar Excel
+        </button>
+
+        <span style={{ marginLeft: "auto", fontSize: 12.5, color: "var(--muted)" }}>{rows.length.toLocaleString()} {rows.length === 1 ? "cliente" : "clientes"}</span>
+      </div>
+
+      {/* Filtros principales */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
+        <select value={f.recencia} onChange={e => setFilter("recencia", e.target.value)} title="Actividad / Recencia" style={selStyle(!!f.recencia)}>
+          <option value="">Actividad / Recencia</option>
+          <option value="today">Hoy</option>
+          <option value="7d">Últimos 7 días</option>
+          <option value="30d">Últimos 30 días</option>
+          <option value="3m">Últimos 3 meses</option>
+          <option value="12m">Últimos 12 meses</option>
+          <option value="never">Nunca operó</option>
+          <option value="custom">Rango personalizado</option>
+        </select>
+        {f.recencia === "custom" && (
+          <>
+            <input type="date" value={f.recFrom} onChange={e => setFilter("recFrom", e.target.value)} title="Fecha desde" style={{ ...ctl, width: 144 }} />
+            <input type="date" value={f.recTo} onChange={e => setFilter("recTo", e.target.value)} title="Fecha hasta" style={{ ...ctl, width: 144 }} />
+          </>
+        )}
+        {opts.prod.length > 0 && (
+          <select value={f.producto} onChange={e => setFilter("producto", e.target.value)} style={selStyle(!!f.producto)}>
+            <option value="">Producto</option>
+            {opts.prod.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
         )}
-        <select value={productoF} onChange={e => setProductoF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (productoF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: productoF ? "var(--blue)" : "var(--muted)" }}>
-          <option value="">Producto</option>
-          {productOptions.map(p => <option key={p} value={p}>{p}</option>)}
-        </select>
-        <select value={tipoF} onChange={e => setTipoF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (tipoF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: tipoF ? "var(--blue)" : "var(--muted)" }}>
-          <option value="">Compra/Venta</option>
+        <select value={f.tipo} onChange={e => setFilter("tipo", e.target.value)} style={selStyle(!!f.tipo)}>
+          <option value="">Compra / Venta</option>
           <option value="Compra">Más compra</option>
           <option value="Venta">Más venta</option>
         </select>
-        <select value={actividad3mF} onChange={e => setActividad3mF(e.target.value)} style={{ height: 32, borderRadius: 9, border: "1px solid " + (actividad3mF ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px", color: actividad3mF ? "var(--blue)" : "var(--muted)" }}>
-          <option value="">Actividad 3M</option>
-          <option value="con">Con flujo 3M</option>
-          <option value="sin">Sin flujo 3M</option>
+        <select value={f.estado} onChange={e => setFilter("estado", e.target.value)} style={selStyle(!!f.estado)}>
+          <option value="">Estado</option>
+          <option value="activo">Activo</option>
+          <option value="riesgo">En riesgo</option>
+          <option value="inactivo">Inactivo</option>
         </select>
-        <input type="number" value={spreadMinF} onChange={e => setSpreadMinF(e.target.value)} placeholder="Spread ≥ bps" style={{ height: 32, width: 112, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
-        <input type="number" value={spreadMaxF} onChange={e => setSpreadMaxF(e.target.value)} placeholder="Spread ≤ bps" style={{ height: 32, width: 112, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
-        <input type="number" value={rofMinF} onChange={e => setRofMinF(e.target.value)} placeholder="ROF ≥ $" style={{ height: 32, width: 96, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
-        <input type="number" value={rofMaxF} onChange={e => setRofMaxF(e.target.value)} placeholder="ROF ≤ $" style={{ height: 32, width: 96, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700, padding: "0 10px" }} />
-        <button onClick={() => setSoloNunca(!soloNunca)} className="pill" style={chip(soloNunca, "var(--blue)")}>Nunca operó (12M)</button>
-        <button onClick={() => setSoloRiesgo(!soloRiesgo)} className="pill" style={chip(soloRiesgo, "var(--reject)")}>⚠ En riesgo</button>
-        {(monthRange || monthRules.length || soloNunca || soloRiesgo || rofF || productoF || tipoF || actividad3mF || spreadMinF || spreadMaxF || rofMinF || rofMaxF) && (
-          <button onClick={() => { setMonthRange(null); setMonthRules([]); setMonthDraft(""); setSoloNunca(false); setSoloRiesgo(false); setRofF(""); setProductoF(""); setTipoF(""); setActividad3mF(""); setSpreadMinF(""); setSpreadMaxF(""); setRofMinF(""); setRofMaxF(""); }} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Limpiar filtros</button>
+        <input type="number" value={f.volMin} onChange={e => setFilter("volMin", e.target.value)} placeholder="Vol ≥ $" style={numStyle} />
+        <input type="number" value={f.volMax} onChange={e => setFilter("volMax", e.target.value)} placeholder="Vol ≤ $" style={numStyle} />
+        <input type="number" value={f.spreadMin} onChange={e => setFilter("spreadMin", e.target.value)} placeholder="Spread ≥ bps" style={{ ...numStyle, width: 112 }} />
+        <input type="number" value={f.spreadMax} onChange={e => setFilter("spreadMax", e.target.value)} placeholder="Spread ≤ bps" style={{ ...numStyle, width: 112 }} />
+        <input type="number" value={f.rofMin} onChange={e => setFilter("rofMin", e.target.value)} placeholder="ROF ≥ $" style={numStyle} />
+        <input type="number" value={f.rofMax} onChange={e => setFilter("rofMax", e.target.value)} placeholder="ROF ≤ $" style={numStyle} />
+        <button onClick={(e) => { stop(e); setShowMore(v => !v); setShowCols(false); setShowViews(false); }} style={{ ...toolBtn, height: 32, color: showMore ? "var(--blue)" : "var(--ink-2)", borderColor: showMore ? "var(--blue)" : "var(--line)" }}>
+          <Icon name="sliders" size={14} strokeWidth={2} />Más filtros
+        </button>
+        {filtersActive && (
+          <button onClick={clearFilters} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Limpiar filtros</button>
         )}
-        <span style={{ marginLeft: "auto", fontSize: 12.5, color: "var(--muted)" }}>{rows.length} {rows.length === 1 ? "cliente" : "clientes"}</span>
       </div>
+
+      {/* Panel: Más filtros */}
+      {showMore && (
+        <div onClick={stop} style={{ ...panelStyle, padding: 14, marginBottom: 12 }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+            {opts.mon.length > 0 && (
+              <Field label="Moneda"><select value={f.moneda} onChange={e => setFilter("moneda", e.target.value)} style={selStyle(!!f.moneda)}><option value="">Todas</option>{opts.mon.map(x => <option key={x} value={x}>{x}</option>)}</select></Field>
+            )}
+            {opts.can.length > 0 && (
+              <Field label="Canal"><select value={f.canal} onChange={e => setFilter("canal", e.target.value)} style={selStyle(!!f.canal)}><option value="">Todos</option>{opts.can.map(x => <option key={x} value={x}>{x}</option>)}</select></Field>
+            )}
+            {opts.tra.length > 0 && (
+              <Field label="Trader"><select value={f.trader} onChange={e => setFilter("trader", e.target.value)} style={selStyle(!!f.trader)}><option value="">Todos</option>{opts.tra.map(x => <option key={x} value={x}>{x}</option>)}</select></Field>
+            )}
+            {opts.seg.length > 0 && (
+              <Field label="Segmento"><select value={f.segmento} onChange={e => setFilter("segmento", e.target.value)} style={selStyle(!!f.segmento)}><option value="">Todos</option>{opts.seg.map(x => <option key={x} value={x}>{x}</option>)}</select></Field>
+            )}
+            <Field label="Actividad 3M"><select value={f.act3m} onChange={e => setFilter("act3m", e.target.value)} style={selStyle(!!f.act3m)}><option value="">Cualquiera</option><option value="con">Con flujo</option><option value="sin">Sin flujo</option></select></Field>
+            <Field label="Actividad 12M"><select value={f.act12m} onChange={e => setFilter("act12m", e.target.value)} style={selStyle(!!f.act12m)}><option value="">Cualquiera</option><option value="con">Activo</option><option value="sin">Inactivo</option></select></Field>
+            <Field label="N° operaciones">
+              <div style={{ display: "flex", gap: 6 }}>
+                <input type="number" value={f.opsMin} onChange={e => setFilter("opsMin", e.target.value)} placeholder="mín" style={{ ...numStyle, width: 72 }} />
+                <input type="number" value={f.opsMax} onChange={e => setFilter("opsMax", e.target.value)} placeholder="máx" style={{ ...numStyle, width: 72 }} />
+              </div>
+            </Field>
+            <Field label="N° cotizaciones">
+              <div style={{ display: "flex", gap: 6 }}>
+                <input type="number" value={f.quotesMin} onChange={e => setFilter("quotesMin", e.target.value)} placeholder="mín" style={{ ...numStyle, width: 72 }} />
+                <input type="number" value={f.quotesMax} onChange={e => setFilter("quotesMax", e.target.value)} placeholder="máx" style={{ ...numStyle, width: 72 }} />
+              </div>
+            </Field>
+            <Field label="Fecha última cotización">
+              <div style={{ display: "flex", gap: 6 }}>
+                <input type="date" value={f.lastQuoteFrom} onChange={e => setFilter("lastQuoteFrom", e.target.value)} style={{ ...ctl, width: 140 }} />
+                <input type="date" value={f.lastQuoteTo} onChange={e => setFilter("lastQuoteTo", e.target.value)} style={{ ...ctl, width: 140 }} />
+              </div>
+            </Field>
+            <Field label="Fecha última operación">
+              <div style={{ display: "flex", gap: 6 }}>
+                <input type="date" value={f.lastOpFrom} onChange={e => setFilter("lastOpFrom", e.target.value)} style={{ ...ctl, width: 140 }} />
+                <input type="date" value={f.lastOpTo} onChange={e => setFilter("lastOpTo", e.target.value)} style={{ ...ctl, width: 140 }} />
+              </div>
+            </Field>
+            <Field label="Riesgo / Actividad">
+              <div style={{ display: "flex", gap: 6 }}>
+                <button onClick={() => setFilter("riesgo", !f.riesgo)} className="pill" style={chipToggle(f.riesgo, "var(--reject)")}>⚠ En riesgo</button>
+                <button onClick={() => setFilter("nunca", !f.nunca)} className="pill" style={chipToggle(f.nunca, "var(--blue)")}>Nunca operó</button>
+              </div>
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {/* Chips de filtros aplicados */}
+      {chips.length > 0 && (
+        <div style={{ display: "flex", gap: 7, marginBottom: 12, flexWrap: "wrap", alignItems: "center" }}>
+          {chips.map(c => (
+            <button key={c.key} onClick={c.clear} className="pill" title="Quitar filtro" style={{ display: "flex", alignItems: "center", gap: 6, height: 28, borderRadius: 8, padding: "0 8px 0 11px", fontSize: 12, fontWeight: 700, background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)" }}>
+              {c.label}<Icon name="x" size={12} strokeWidth={2.6} />
+            </button>
+          ))}
+          <button onClick={clearFilters} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>Limpiar todo</button>
+        </div>
+      )}
 
       {pinnedCount > 0 && (
         <div style={{ display: "flex", alignItems: "center", gap: 7, margin: "0 0 10px 2px", fontSize: 12, color: "var(--muted)" }}>
@@ -335,26 +721,33 @@ function ClientsRoster({ navigate }) {
           {pinnedCount} {pinnedCount === 1 ? "cliente fijado" : "clientes fijados"} arriba
         </div>
       )}
-      <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "30px 1.35fr 1.35fr 0.7fr 1.55fr 0.9fr 0.85fr 0.8fr 30px", padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 9 }}>
-          {["", "Cliente", "Actividad mensual (12M)", "ROF", "Spreads hist. / 3M", "Última cotización", "Volumen total", "Estado", ""].map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10.5 }}>{h}</span>)}
+
+      <div className="card" style={{ overflow: "visible" }}>
+        <div style={{ display: "grid", gridTemplateColumns: gridCols, padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 9 }}>
+          <span />
+          {colObjs.map(col => {
+            const sk = ROSTER_COL_SORT[col.key];
+            const isActive = sk && sort === sk;
+            return (
+              <button key={col.key} disabled={!sk}
+                onClick={() => { if (!sk) return; if (sort === sk) setSortDir(d => d === "asc" ? "desc" : "asc"); else { setSort(sk); setSortDir(col.key === "cliente" ? "asc" : "desc"); } }}
+                className="eyebrow" style={{ fontSize: 10.5, textAlign: "left", display: "flex", alignItems: "center", gap: 4, cursor: sk ? "pointer" : "default", color: isActive ? "var(--ink-2)" : undefined }}>
+                {col.label}{isActive && <Icon name={sortDir === "asc" ? "arrowUp" : "arrowDn"} size={11} strokeWidth={2.4} />}
+              </button>
+            );
+          })}
+          <span />
         </div>
         {rows.length === 0 && (
           <div style={{ padding: "34px 20px", textAlign: "center", color: "var(--muted)", fontSize: 13.5 }}>Sin clientes para esta combinación de filtros.</div>
         )}
         {pageRows.map((c, i) => {
           const pinned = window.KYO.isClientPinned(c.cu);
-          const act = c.activity;
-          const q0 = act?.lastQuote || (c.quotes || []).find(q => q.product === "Spot" && q.spreadQuoted != null);
-          const lastQuote = q0 ? {
-            spread: q0.spread ?? q0.spreadQuoted,
-            tc: q0.tc,
-          } : null;
           return (
           <div key={c.cu} role="button" tabIndex={0} onClick={() => navigate("clients", { cu: c.cu })}
             onKeyDown={e => { if (e.key === "Enter") navigate("clients", { cu: c.cu }); }} style={{
-            display: "grid", gridTemplateColumns: "30px 1.35fr 1.35fr 0.7fr 1.55fr 0.9fr 0.85fr 0.8fr 30px", alignItems: "center", width: "100%", textAlign: "left", cursor: "pointer", gap: 9,
-            padding: "12px 16px", borderBottom: i < pageRows.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .12s",
+            display: "grid", gridTemplateColumns: gridCols, alignItems: "center", width: "100%", textAlign: "left", cursor: "pointer", gap: 9,
+            padding: "11px 16px", borderBottom: i < pageRows.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .12s",
             background: pinned ? "color-mix(in srgb, var(--gold-600) 5%, transparent)" : "transparent" }}
             onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"} onMouseLeave={e => e.currentTarget.style.background = pinned ? "color-mix(in srgb, var(--gold-600) 5%, transparent)" : "transparent"}>
             <button onClick={e => togglePin(e, c.cu)} title={pinned ? "Quitar de fijados" : "Fijar cliente"} style={{
@@ -362,40 +755,26 @@ function ClientsRoster({ navigate }) {
               color: pinned ? "var(--gold-600)" : "var(--muted-2)", background: pinned ? "var(--gold-soft)" : "transparent" }}>
               <Icon name="bookmark" size={15} strokeWidth={pinned ? 2.4 : 1.8} style={pinned ? { fill: "var(--gold-600)" } : undefined} />
             </button>
-            <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-              <Avatar name={c.name} size={38} />
-              <div style={{ lineHeight: 1.3, minWidth: 0 }}>
-                <div style={{ fontSize: 14, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</div>
-                <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{c.cu}{c.ejecutivo ? " · " + c.ejecutivo : ""}</div>
-              </div>
-            </div>
-            <ActivityHeatmap activity={act} />
-            <div style={{ lineHeight: 1.3 }}>
-              {act?.totalRevenue > 0 ? (
-                <span className="mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--green-700)" }}>{fmt.usd(act.totalRevenue)}</span>
-              ) : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>}
-              {act?.totalRevenue3m > 0 && (
-                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>3M: {fmt.usd(act.totalRevenue3m)}</div>
+            {colObjs.map(col => <div key={col.key} style={{ minWidth: 0 }}>{renderCell(col.key, c)}</div>)}
+            <div style={{ position: "relative", display: "grid", placeItems: "center" }} onClick={stop}>
+              <button title="Acciones" onClick={(e) => { stop(e); setOpenMenuCu(openMenuCu === c.cu ? null : c.cu); }}
+                style={{ width: 28, height: 28, borderRadius: 7, display: "grid", placeItems: "center", color: "var(--muted)", fontSize: 19, lineHeight: 1, fontWeight: 700 }}>⋯</button>
+              {openMenuCu === c.cu && (
+                <div style={{ position: "absolute", top: 30, right: 0, zIndex: 40, width: 188, ...panelStyle, padding: 5 }}>
+                  {[
+                    { ic: "external", label: "Ver detalle",       fn: () => navigate("clients", { cu: c.cu }) },
+                    { ic: "history",  label: "Ver en Calendario",  fn: () => navigate("calendar", { cu: c.cu }) },
+                    { ic: "download", label: "Exportar cliente",   fn: () => downloadRosterExcel(colObjs, [c], fmt, "cliente_" + rosterSlug(c.name || c.cu) + "_" + new Date().toISOString().slice(0, 10)) },
+                    { ic: "note",     label: "Crear seguimiento",  fn: () => navigate("clients", { cu: c.cu, seguimiento: true }) },
+                  ].map(it => (
+                    <button key={it.label} onClick={() => { setOpenMenuCu(null); it.fn(); }} style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", textAlign: "left", padding: "7px 9px", borderRadius: 7, fontSize: 12.5, color: "var(--ink-2)" }}
+                      onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                      <Icon name={it.ic} size={14} strokeWidth={2} style={{ color: "var(--muted)" }} />{it.label}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-            <SpreadRangeCell activity={act} />
-            <LastQuoteCell quote={lastQuote} />
-            <div style={{ lineHeight: 1.3 }}>
-              <span className="mono" style={{ fontSize: 13.5, fontWeight: 700 }}>{fmt.usd(act?.volumeUsd ?? c.stats.totalVolumeUSD)}</span>
-              {act?.volumePen != null && <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.sol(act.volumePen)}</div>}
-            </div>
-            <div>
-              {act?.risk ? (
-                <span className="pill" title={act.riskReason} style={{ fontSize: 10.5, padding: "3px 9px", background: "var(--reject-soft)", color: "var(--reject)" }}>⚠ En riesgo</span>
-              ) : (act?.activeMonths12m || 0) === 0 ? (
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", background: "var(--surface-3)", color: "var(--muted)" }}>Sin actividad 12M</span>
-              ) : (act?.monthsSinceLast || 0) <= 1 ? (
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", background: "var(--green-soft)", color: "var(--green-700)" }}>Activo</span>
-              ) : (
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", background: "var(--negotiate-soft)", color: "var(--negotiate)" }}>{act.monthsSinceLast} m. sin operar</span>
-              )}
-            </div>
-            <div style={{ display: "grid", placeItems: "center", color: "var(--muted-2)" }}><Icon name="chevronR" size={16} /></div>
           </div>
           );
         })}
@@ -454,459 +833,10 @@ function HourRangeBar({ hourHistogram, peakHour }) {
   );
 }
 
-function ClientsFeaturedView({ navigate }) {
-  const { fmt } = window.KYO;
-  const [horizon, setHorizon] = useStateCl("day");
-  const [data, setData] = useStateCl(null);
-  const [loading, setLoading] = useStateCl(true);
-  const [error, setError] = useStateCl("");
-  const [prodF, setProdF] = useStateCl("all");
-  const [dirF, setDirF] = useStateCl("all");
-  const [version, setVersion] = useStateCl(0);
-
-  useEffectCl(() => {
-    // La vista "Hoy" usa /api/featured; las vistas semanal/mensual usan el
-    // calendario (FeaturedCalendar) con su propio fetch. Cargamos "day" una vez
-    // para la tarjeta-grid de hoy y el badge del modelo en la cabecera.
-    let cancelled = false;
-    setLoading(true);
-    window.KYO.loadFeatured("day")
-      .then(d => { if (!cancelled) { setData(d); setError(""); } })
-      .catch(e => { if (!cancelled) setError(e.message || "Featured no disponible."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffectCl(() => {
-    const onUser = () => setVersion(v => v + 1);
-    window.addEventListener("kyo:user-updated", onUser);
-    return () => window.removeEventListener("kyo:user-updated", onUser);
-  }, []);
-
-  const allFeaturedRows = useMemoCl(() => {
-    let r = window.KYO.getVisibleFeatured(data);
-    if (prodF !== "all") r = r.filter(x => x.product === prodF);
-    if (dirF !== "all") r = r.filter(x => x.direction === dirF);
-    return r;
-  }, [data, prodF, dirF, version]);
-
-  const rows = useMemoCl(() =>
-    allFeaturedRows.filter(x => (x.probability || 0) >= 0.60)
-  , [allFeaturedRows]);
-
-  const atRiskRows = useMemoCl(() =>
-    allFeaturedRows.filter(x =>
-      (x.probability || 0) < 0.60 &&
-      x.monthsSinceLast != null &&
-      x.monthsSinceLast >= 2 &&
-      x.monthsSinceLast <= 5
-    )
-  , [allFeaturedRows]);
-
-  const chip = (on, color) => ({ cursor: "pointer", padding: "6px 13px", fontSize: 12.5, fontWeight: 600,
-    background: on ? (color || "var(--ink)") : "var(--surface)", color: on ? "#fff" : "var(--ink-2)",
-    border: "1px solid " + (on ? (color || "var(--ink)") : "var(--line)") });
-  return (
-    <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
-      <button onClick={() => navigate("clients")} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13.5, fontWeight: 600, color: "var(--muted)", marginBottom: 16 }}>
-        <Icon name="chevronL" size={15} strokeWidth={2.2} />Clientes
-      </button>
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", marginBottom: 18, flexWrap: "wrap", gap: 14 }}>
-        <div>
-          <div className="eyebrow">Clientes · Featured</div>
-          <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 10 }}>
-            Clientes que cotizarán hoy
-            {data && <span className="pill" style={{ fontSize: 11, padding: "4px 10px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{data.modelTrained ? "LogReg + Gradient Boosting" : "Heurístico"}</span>}
-          </h1>
-          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>
-            {horizon === "day"
-              ? "Clientes con ≥ 60% de probabilidad de operar hoy."
-              : horizon === "week"
-                ? "Calendario semanal (Lun–Vie): clientes con ≥ 50% de operar cada día."
-                : "Calendario mensual: clientes con ≥ 50% de operar cada día. Navega a fechas futuras para ver quién operaría."}
-          </p>
-        </div>
-        {window.PortfolioSelector && <PortfolioSelector compact />}
-      </div>
-
-      {/* Filtros: producto, compra/venta, horizonte (día/semana/mes) */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 18, flexWrap: "wrap", alignItems: "center" }}>
-        <div style={{ display: "flex", gap: 7 }}>
-          {[["day", "Hoy"], ["week", "Vista semanal"], ["month", "Vista mensual"]].map(([k, l]) => (
-            <button key={k} onClick={() => setHorizon(k)} className="pill" style={chip(horizon === k, "var(--gold-600)")}>{l}</button>
-          ))}
-        </div>
-        <span style={{ width: 1, height: 22, background: "var(--line)" }} />
-        <div style={{ display: "flex", gap: 7 }}>
-          {["all", "Spot", "Forward", "Swap"].map(p => (
-            <button key={p} onClick={() => setProdF(p)} className="pill" style={chip(prodF === p)}>{p === "all" ? "Todo producto" : p}</button>
-          ))}
-        </div>
-        <div style={{ display: "flex", gap: 7 }}>
-          {["all", "Compra", "Venta"].map(d => (
-            <button key={d} onClick={() => setDirF(d)} className="pill" style={chip(dirF === d, d === "Venta" ? "var(--blue)" : "var(--green-700)")}>{d === "all" ? "Compra y venta" : d}</button>
-          ))}
-        </div>
-      </div>
-
-      {error && <div style={{ padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13, marginBottom: 14 }}>{error}</div>}
-      {loading && <div style={{ padding: 20, fontSize: 13, color: "var(--muted)" }}>Calculando probabilidades…</div>}
-
-      {horizon !== "day" ? (
-        <FeaturedCalendar view={horizon} navigate={navigate} prodF={prodF} dirF={dirF} />
-      ) : (<>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 14 }}>
-        {rows.map(r => {
-          const pct = Math.round((r.probability || 0) * 100);
-          const probCol = pct >= 65 ? "var(--green-700)" : pct >= 40 ? "var(--gold-600)" : "var(--muted)";
-          const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
-          const lastTxt = r.monthsSinceLast == null ? null
-            : r.monthsSinceLast <= 0 ? "operó este mes"
-            : r.monthsSinceLast === 1 ? "hace 1 mes"
-            : "hace " + r.monthsSinceLast + " meses";
-          return (
-            <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} className="card" style={{ padding: "15px 15px 12px", textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 10, transition: "box-shadow .15s, transform .15s" }}
-              onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
-              onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
-
-              {/* Cabecera: probabilidad de operar HOY + dirección esperada */}
-              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
-                <div style={{ lineHeight: 1 }}>
-                  <span className="mono" style={{ fontSize: 25, fontWeight: 800, letterSpacing: "-0.02em", color: probCol }}>{pct}%</span>
-                  <div style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 3, textTransform: "uppercase", letterSpacing: "0.04em" }}>prob. de operar hoy</div>
-                </div>
-                <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol }}>{r.direction}</span>
-              </div>
-
-              {/* Identidad del cliente: nombre prominente, CU secundario */}
-              <div style={{ lineHeight: 1.25 }}>
-                <div style={{ fontSize: 14, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.name || r.cu}>{r.name || r.cu}</div>
-                <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}</div>
-              </div>
-
-              {/* Predicción del día: monto estimado claramente etiquetado */}
-              <div style={{ background: "var(--surface-2)", borderRadius: 9, padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: 10, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.03em" }}>Monto estimado hoy</span>
-                <span className="mono" style={{ fontSize: 15, fontWeight: 800, color: "var(--ink)" }}>≈ {fmt.usd(r.amountUsd || 0)}</span>
-              </div>
-
-              {/* Contexto histórico */}
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)", gap: 6 }}>
-                <span>{r.opsHist} ops. hist.</span>
-                {r.acceptanceRate != null && <span>{r.acceptanceRate}% acept.</span>}
-                {lastTxt && <span>{lastTxt}</span>}
-              </div>
-
-            </button>
-          );
-        })}
-      </div>
-      {!loading && !rows.length && !error && (
-        <div className="card" style={{ padding: "44px 30px", textAlign: "center", color: "var(--muted)", fontSize: 13.5 }}>
-          Sin clientes featured con estos filtros en la cartera activa.
-        </div>
-      )}
-
-      {/* En riesgo: activos en los últimos 5 meses pero sin operar hace 2+ meses */}
-      {!loading && atRiskRows.length > 0 && (
-        <div style={{ marginTop: 32 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
-            <span style={{ width: 8, height: 8, borderRadius: 99, background: "var(--gold-600)", display: "inline-block" }} />
-            <div className="eyebrow" style={{ color: "var(--gold-600)" }}>En riesgo · {atRiskRows.length} cliente{atRiskRows.length > 1 ? "s" : ""}</div>
-            <span style={{ fontSize: 12.5, color: "var(--muted)" }}>Operaban con frecuencia — llevan 2–5 meses sin operar</span>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 14 }}>
-            {atRiskRows.map(r => {
-              const pct = Math.round((r.probability || 0) * 100);
-              const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
-              const lastTxt = r.monthsSinceLast == null ? null
-                : r.monthsSinceLast === 1 ? "hace 1 mes"
-                : "hace " + r.monthsSinceLast + " meses";
-              return (
-                <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} className="card" style={{ padding: "15px 15px 12px", textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", gap: 10, transition: "box-shadow .15s, transform .15s", borderTop: "2.5px solid var(--gold-600)" }}
-                  onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
-                  onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
-                    <div style={{ lineHeight: 1 }}>
-                      <span className="mono" style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--gold-600)" }}>{pct}%</span>
-                      <div style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 3, textTransform: "uppercase", letterSpacing: "0.04em" }}>prob. hoy</div>
-                    </div>
-                    <span className="pill" style={{ fontSize: 10.5, padding: "3px 9px", fontWeight: 700, background: "var(--gold-soft)", color: "var(--gold-600)" }}>En riesgo</span>
-                  </div>
-                  <div style={{ lineHeight: 1.25 }}>
-                    <div style={{ fontSize: 14, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.name || r.cu}>{r.name || r.cu}</div>
-                    <div className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)" }}>CU {r.cu}</div>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--muted)", gap: 6 }}>
-                    <span>{r.opsHist} ops. hist.</span>
-                    {r.acceptanceRate != null && <span>{r.acceptanceRate}% acept.</span>}
-                    {lastTxt && <span style={{ color: "var(--gold-600)", fontWeight: 700 }}>{lastTxt}</span>}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-      </>)}
-    </div>
-  );
-}
-
-/* =========== Calendario predictivo (Vista semanal / mensual) =========== */
-/* Semanal: tabla Lun–Vie con los clientes que el modelo predice ≥50% ese día.
-   Mensual: rejilla de semanas, máx 4 clientes por día + "ver N más"; al hacer
-   clic en un día se abre el detalle con TODOS los clientes de esa fecha exacta.
-   Navegable a cualquier semana/mes futuro. */
 function isoLocal(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 const WD_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie"];
-
-function FeaturedCalendar({ view, navigate, prodF, dirF }) {
-  const { fmt } = window.KYO;
-  const [anchor, setAnchor] = useStateCl(() => isoLocal(new Date()));
-  const [data, setData] = useStateCl(null);
-  const [loading, setLoading] = useStateCl(true);
-  const [error, setError] = useStateCl("");
-  const [selectedDay, setSelectedDay] = useStateCl(null);
-  const [version, setVersion] = useStateCl(0);
-  const todayIso = isoLocal(new Date());
-
-  useEffectCl(() => {
-    let cancelled = false;
-    setLoading(true);
-    setSelectedDay(null);
-    window.KYO.loadFeaturedCalendar(view, anchor)
-      .then(d => {
-        if (cancelled) return;
-        setData(d);
-        setError(d && d.demo ? "El calendario predictivo requiere un libro cargado (Excel)." : "");
-      })
-      .catch(e => { if (!cancelled) setError(e.message || "Calendario no disponible."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [view, anchor]);
-
-  useEffectCl(() => {
-    const onUser = () => setVersion(v => v + 1);
-    window.addEventListener("kyo:user-updated", onUser);
-    return () => window.removeEventListener("kyo:user-updated", onUser);
-  }, []);
-
-  // Días visibles (cartera/ejecutivo) + filtros producto/dirección.
-  const days = useMemoCl(() => {
-    const raw = window.KYO.getVisibleFeaturedCalendar(data);
-    if (prodF === "all" && dirF === "all") return raw;
-    const out = {};
-    Object.entries(raw).forEach(([iso, rows]) => {
-      out[iso] = rows.filter(r =>
-        (prodF === "all" || r.product === prodF) &&
-        (dirF === "all" || r.direction === dirF));
-    });
-    return out;
-  }, [data, prodF, dirF, version]);
-
-  const shift = (deltaDays) => {
-    const d = new Date(anchor + "T00:00:00");
-    d.setDate(d.getDate() + deltaDays);
-    setAnchor(isoLocal(d));
-  };
-  const shiftMonth = (delta) => {
-    const d = new Date(anchor + "T00:00:00");
-    d.setMonth(d.getMonth() + delta, 1);
-    setAnchor(isoLocal(d));
-  };
-  const goToday = () => setAnchor(todayIso);
-
-  const navBtn = { display: "flex", alignItems: "center", gap: 6, padding: "7px 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontWeight: 700, color: "var(--ink-2)" };
-
-  // Rango/título legible
-  const anchorDate = new Date(anchor + "T00:00:00");
-  const monthTitle = fmt.monthYear(isoLocal(anchorDate).slice(0, 7));
-  const weekMon = (() => { const d = new Date(anchor + "T00:00:00"); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d; })();
-  const weekFri = (() => { const d = new Date(weekMon); d.setDate(d.getDate() + 4); return d; })();
-
-  const clientRow = (r, i, arr) => {
-    const pct = Math.round((r.probability || 0) * 100);
-    const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
-    return (
-      <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })}
-        style={{ display: "flex", alignItems: "center", gap: 7, width: "100%", textAlign: "left", padding: "5px 7px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line-2)", cursor: "pointer" }}
-        onMouseEnter={e => e.currentTarget.style.background = "var(--surface-3)"}
-        onMouseLeave={e => e.currentTarget.style.background = "var(--surface-2)"}>
-        <span className="mono" style={{ fontSize: 11, fontWeight: 800, color: pct >= 65 ? "var(--green-700)" : "var(--gold-600)", flexShrink: 0, width: 30 }}>{pct}%</span>
-        <span style={{ fontSize: 11.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }} title={r.name}>{r.name}</span>
-        <span style={{ width: 6, height: 6, borderRadius: 99, background: dirCol, flexShrink: 0 }} title={r.direction} />
-      </button>
-    );
-  };
-
-  const header = (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, gap: 10, flexWrap: "wrap" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <button onClick={() => view === "week" ? shift(-7) : shiftMonth(-1)} style={navBtn}><Icon name="chevronL" size={14} strokeWidth={2.2} />Anterior</button>
-        <button onClick={goToday} style={{ ...navBtn, color: "var(--green-700)", background: "var(--green-soft)", border: "1px solid color-mix(in srgb, var(--green-700) 22%, #fff)" }}>Hoy</button>
-        <button onClick={() => view === "week" ? shift(7) : shiftMonth(1)} style={navBtn}>Siguiente<Icon name="chevronR" size={14} strokeWidth={2.2} /></button>
-      </div>
-      <div style={{ fontSize: 15, fontWeight: 800, textTransform: "capitalize" }}>
-        {view === "week"
-          ? (fmt.date(isoLocal(weekMon)) + " — " + fmt.date(isoLocal(weekFri)))
-          : monthTitle}
-      </div>
-    </div>
-  );
-
-  if (error) return (<><div style={{ padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13 }}>{error}</div></>);
-
-  return (
-    <div>
-      {header}
-      {loading && <div style={{ padding: 20, fontSize: 13, color: "var(--muted)" }}>Calculando probabilidades del periodo…</div>}
-      {!loading && view === "week" && <WeekGrid days={days} clientRow={clientRow} weekMon={weekMon} todayIso={todayIso} />}
-      {!loading && view === "month" && (
-        <MonthGrid days={days} anchorIso={anchor} todayIso={todayIso} onPickDay={setSelectedDay} fmt={fmt} />
-      )}
-      {!loading && selectedDay && (
-        <DayDetail iso={selectedDay} rows={days[selectedDay] || []} onClose={() => setSelectedDay(null)} clientRow={clientRow} fmt={fmt} navigate={navigate} />
-      )}
-    </div>
-  );
-}
-
-/* Semana: 5 columnas Lun–Vie, cada una lista los clientes del día. */
-function WeekGrid({ days, clientRow, weekMon, todayIso }) {
-  const cols = [];
-  for (let i = 0; i < 5; i++) {
-    const d = new Date(weekMon); d.setDate(weekMon.getDate() + i);
-    cols.push(isoLocal(d));
-  }
-  return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 10, alignItems: "start" }}>
-      {cols.map((iso, i) => {
-        const rows = days[iso] || [];
-        const isToday = iso === todayIso;
-        return (
-          <div key={iso} className="card" style={{ padding: 10, minHeight: 120, border: isToday ? "1.5px solid var(--green)" : "1px solid var(--line)", boxShadow: "none" }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: isToday ? "var(--green-700)" : "var(--ink-2)" }}>{WD_LABELS[i]}</span>
-              <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{iso.slice(8, 10)}-{window.KYO.fmt.monthYear(iso.slice(0, 7)).split(" ")[0]}</span>
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-              {rows.length === 0 && <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>}
-              {rows.slice(0, 12).map(clientRow)}
-              {rows.length > 12 && <span style={{ fontSize: 10.5, color: "var(--muted)", padding: "2px 4px" }}>+{rows.length - 12} más</span>}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/* Mes: rejilla de semanas Lun–Vie; máx 4 clientes/día + "ver N más" (→ detalle). */
-function MonthGrid({ days, anchorIso, todayIso, onPickDay, fmt }) {
-  const a = new Date(anchorIso + "T00:00:00");
-  const year = a.getFullYear(), month = a.getMonth();
-  const first = new Date(year, month, 1);
-  const mon = new Date(first); mon.setDate(first.getDate() - ((first.getDay() + 6) % 7));
-  const last = new Date(year, month + 1, 0);
-  const weeks = [];
-  let cur = new Date(mon);
-  while (cur <= last) {
-    const wk = [];
-    for (let i = 0; i < 5; i++) { const d = new Date(cur); d.setDate(cur.getDate() + i); wk.push(d); }
-    weeks.push(wk);
-    cur.setDate(cur.getDate() + 7);
-  }
-  return (
-    <div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8, marginBottom: 8 }}>
-        {WD_LABELS.map(w => <div key={w} className="eyebrow" style={{ fontSize: 10.5, textAlign: "center" }}>{w}</div>)}
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {weeks.map((wk, wi) => (
-          <div key={wi} style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8 }}>
-            {wk.map(d => {
-              const iso = isoLocal(d);
-              const inMonth = d.getMonth() === month;
-              const rows = days[iso] || [];
-              const isToday = iso === todayIso;
-              return (
-                <div key={iso} className="card" style={{ padding: 8, minHeight: 104, boxShadow: "none",
-                  border: isToday ? "1.5px solid var(--green)" : "1px solid var(--line)",
-                  background: inMonth ? "var(--surface)" : "var(--surface-2)", opacity: inMonth ? 1 : 0.5 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-                    <span style={{ fontSize: 12, fontWeight: 800, color: isToday ? "var(--green-700)" : "var(--ink-2)" }}>{d.getDate()}</span>
-                    {inMonth && rows.length > 0 && <span className="pill" style={{ fontSize: 9.5, padding: "1px 6px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{rows.length}</span>}
-                  </div>
-                  {inMonth && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                      {rows.slice(0, 4).map(r => {
-                        const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
-                        return (
-                          <button key={r.cu} onClick={() => onPickDay(iso)} title={r.name + " · " + Math.round((r.probability || 0) * 100) + "%"}
-                            style={{ display: "flex", alignItems: "center", gap: 4, textAlign: "left", fontSize: 10, padding: "2px 4px", borderRadius: 5, background: "var(--surface-2)", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis", cursor: "pointer" }}>
-                            <span style={{ width: 5, height: 5, borderRadius: 99, background: dirCol, flexShrink: 0 }} />
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</span>
-                          </button>
-                        );
-                      })}
-                      {rows.length > 4 && (
-                        <button onClick={() => onPickDay(iso)} style={{ fontSize: 10, fontWeight: 700, color: "var(--green-700)", textAlign: "left", padding: "1px 4px" }}>
-                          ver {rows.length - 4} más
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/* Detalle de un día: TODOS los clientes que operarían esa fecha exacta. */
-function DayDetail({ iso, rows, onClose, clientRow, fmt, navigate }) {
-  return (
-    <div className="card fade-up" style={{ marginTop: 16, padding: 18 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
-          {fmt.date(iso)} · {rows.length} cliente{rows.length === 1 ? "" : "s"} con ≥ 50%
-        </h3>
-        <button onClick={onClose} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12.5, fontWeight: 700, color: "var(--muted)", padding: "6px 10px", borderRadius: 8, border: "1px solid var(--line)" }}>
-          <Icon name="x" size={13} strokeWidth={2.2} />Cerrar
-        </button>
-      </div>
-      {rows.length === 0 ? (
-        <div style={{ padding: 16, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>Ningún cliente de la cartera con ≥ 50% ese día.</div>
-      ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 8 }}>
-          {rows.map(r => {
-            const pct = Math.round((r.probability || 0) * 100);
-            const dirCol = r.direction === "Venta" ? "var(--blue)" : "var(--green-700)";
-            return (
-              <button key={r.cu} onClick={() => navigate("clients", { cu: r.cu })}
-                style={{ display: "flex", alignItems: "center", gap: 10, textAlign: "left", padding: "9px 11px", borderRadius: 9, background: "var(--surface-2)", border: "1px solid var(--line-2)", cursor: "pointer" }}
-                onMouseEnter={e => e.currentTarget.style.background = "var(--surface-3)"}
-                onMouseLeave={e => e.currentTarget.style.background = "var(--surface-2)"}>
-                <span className="mono" style={{ fontSize: 15, fontWeight: 800, color: pct >= 65 ? "var(--green-700)" : "var(--gold-600)", flexShrink: 0 }}>{pct}%</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</div>
-                  <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)" }}>CU {r.cu} · {r.product} · ≈ {fmt.usd(r.amountUsd || 0)}</div>
-                </div>
-                <span className="pill" style={{ fontSize: 10, padding: "2px 8px", fontWeight: 700, background: "color-mix(in srgb," + dirCol + " 12%, #fff)", color: dirCol, flexShrink: 0 }}>{r.direction}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /* Bloque Featured del perfil: probabilidad de hoy + rango horario + actividad. */
 function ClientFeaturedCard({ c }) {
@@ -1287,80 +1217,6 @@ function QuotesTable({ c }) {
 }
 
 /* ---- REJECTED QUOTES TAB ---- */
-function QuoteCaptureChat({ c, onSaved }) {
-  const [text, setText] = useStateCl("");
-  const [busy, setBusy] = useStateCl(false);
-  const [draft, setDraft] = useStateCl(null); // parsed fields, editable
-  const GUIDE = "Ej.: Rechacé Alicorp, forward 2M, coticé 15 bps, se fue con BCP a 13";
-
-  const parse = async () => {
-    if (!text.trim()) return;
-    setBusy(true);
-    try {
-      const r = await fetch("/api/quotes/parse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-      const d = await r.json();
-      const f = (d && d.fields) || {};
-      setDraft({
-        producto: f.producto || c.stats.mainProduct, tipo: f.tipo || "Compra",
-        volumen_usd: f.volumen_usd || "", spread: f.spread || "", tc: f.tc || "",
-        spread_competidor: f.spread_competidor || "", contraoferta: f.contraoferta || "",
-        motivo_rechazo: f.motivo_rechazo || "", notas: f.notas || "", estado: f.estado || "Rechazada",
-      });
-    } catch (e) { console.warn("[KYO] parse:", e.message); }
-    setBusy(false);
-  };
-
-  const save = async () => {
-    const payload = window.KYO.fx.completeQuote({ ...draft, cu: c.cu, cliente: c.name, moneda: c.pair, trader: c.stats.mainTrader, source: "chat" });
-    try {
-      const r = await fetch("/api/quotes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const d = await r.json();
-      if (!d.ok) throw new Error(d.error);
-      setText(""); setDraft(null);
-      if (onSaved) onSaved(d.quote);
-    } catch (e) { console.warn("[KYO] guardar chat:", e.message); }
-  };
-
-  const field = (k, label) => (
-    <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-      <span style={{ color: "var(--muted)", fontWeight: 600 }}>{label}</span>
-      <input value={draft[k] ?? ""} onChange={e => setDraft(d => ({ ...d, [k]: e.target.value }))}
-        style={{ height: 32, padding: "0 9px", borderRadius: 8, border: "1px solid var(--line)", fontFamily: "var(--font)", fontSize: 12.5 }} />
-    </label>
-  );
-
-  return (
-    <div style={{ padding: 16, borderRadius: 13, background: "var(--surface-2)", border: "1px solid var(--line)", marginBottom: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-        <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
-        <span style={{ fontSize: 13.5, fontWeight: 700 }}>Captura rápida con IA</span>
-      </div>
-      <div style={{ position: "relative" }}>
-        {!text && <div style={{ position: "absolute", top: 10, left: 12, right: 12, color: "var(--muted-2)", fontSize: 12.5, pointerEvents: "none", opacity: 0.6 }}>{GUIDE}</div>}
-        <textarea value={text} onChange={e => setText(e.target.value)} rows={2}
-          style={{ width: "100%", padding: "10px 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontFamily: "var(--font)", resize: "vertical" }} />
-      </div>
-      <button onClick={parse} disabled={busy || !text.trim()} style={{ marginTop: 8, padding: "8px 16px", borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: "#fff", background: busy || !text.trim() ? "var(--muted-2)" : "var(--blue)" }}>
-        {busy ? "Procesando…" : "Procesar con IA"}
-      </button>
-
-      {draft && (
-        <div className="fade-up" style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
-          <div className="eyebrow" style={{ fontSize: 10, marginBottom: 10 }}>Revisa y confirma</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            {field("producto", "Producto")}{field("tipo", "Tipo")}{field("volumen_usd", "Volumen USD")}
-            {field("spread", "Spread (bps)")}{field("tc", "TC cotizado")}{field("spread_competidor", "Competidor")}
-            {field("contraoferta", "Contraoferta")}{field("motivo_rechazo", "Motivo")}{field("notas", "Notas")}
-          </div>
-          <button onClick={save} style={{ marginTop: 12, padding: "9px 18px", borderRadius: 9, fontSize: 13, fontWeight: 700, color: "#fff", background: "var(--green)" }}>
-            <Icon name="check" size={15} strokeWidth={2.5} style={{ verticalAlign: "-2px", marginRight: 6 }} />Guardar cotización
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function RejectedQuotesTab({ c }) {
   const [showForm, setShowForm] = useStateCl(false);
   const [notes, setNotes] = useStateCl(c.rejectedQuoteNotes || []);
@@ -1419,7 +1275,6 @@ function RejectedQuotesTab({ c }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <QuoteCaptureChat c={c} onSaved={(q) => setNotes(prev => [{ id: q.id, date: "Hoy", product: q.producto, pair: q.moneda, spreadQuoted: q.spread, reason: q.motivo_rechazo, competitorSpread: q.spread_competidor, counterSpread: q.contraoferta, volumeUSD: q.volumen_usd, notes: q.notas, trader: q.trader, tags: [] }, ...prev])} />
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 700 }}>Cotizaciones rechazadas</h3>
@@ -1551,85 +1406,6 @@ function RejectedQuotesTab({ c }) {
 }
 
 /* ---- AI NOTES SUMMARY ---- */
-/* Conversaciones del cliente (prep): muestra chats importados del export
-   (cerró / duración / fecha) y permite subir el Excel cuando esté listo. La
-   capa de "personalidad" derivada se construirá sobre estos datos. */
-function ClientChatsSection({ c }) {
-  const [data, setData] = useStateCl(null);
-  const [uploading, setUploading] = useStateCl(false);
-  const [error, setError] = useStateCl(null);
-  const fileRef = React.useRef(null);
-
-  const refetch = React.useCallback(() => {
-    fetch("/api/chats?cu=" + encodeURIComponent(c.cu)).then(r => r.json())
-      .then(d => { if (d.ok) setData(d); }).catch(() => {});
-  }, [c.cu]);
-  React.useEffect(() => { refetch(); }, [refetch]);
-
-  const upload = async (file) => {
-    if (!file) return;
-    setUploading(true); setError(null);
-    try {
-      const b64 = await new Promise((res, rej) => {
-        const reader = new FileReader();
-        reader.onerror = () => rej(new Error("No se pudo leer el archivo."));
-        reader.onload = () => { const v = String(reader.result || ""); res(v.includes(",") ? v.split(",")[1] : v); };
-        reader.readAsDataURL(file);
-      });
-      const d = await fetch("/api/chats/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: file.name, contentBase64: b64 }) }).then(r => r.json());
-      if (!d.ok) throw new Error(d.error || "No se pudo procesar.");
-      refetch();
-    } catch (e) { setError(e.message); }
-    setUploading(false);
-    if (fileRef.current) fileRef.current.value = "";
-  };
-
-  const stats = (data && data.stats) || { total: 0 };
-  const chats = (data && data.chats) || [];
-
-  return (
-    <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid var(--line)" }}>
-      <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={e => upload(e.target.files && e.target.files[0])} />
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-          <Icon name="chat" size={16} strokeWidth={2} style={{ color: "#6B5BD2" }} />Conversaciones
-          {stats.total > 0 && <span className="pill mono" style={{ fontSize: 10, padding: "2px 8px", background: "var(--surface-3)", color: "var(--muted)" }}>{stats.total}</span>}
-          <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: "var(--blue-tint)", color: "var(--blue)" }}>beta</span>
-        </h3>
-        <button onClick={() => fileRef.current && fileRef.current.click()} disabled={uploading} style={{ fontSize: 12, fontWeight: 700, color: "var(--ink-2)", display: "flex", alignItems: "center", gap: 5, padding: "6px 11px", borderRadius: 8, border: "1px solid var(--line)" }}>
-          <Icon name="upload" size={13} strokeWidth={2} />{uploading ? "Procesando…" : "Subir export de chats"}
-        </button>
-      </div>
-      {error && <div style={{ padding: 10, borderRadius: 9, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12, marginBottom: 10 }}>{error}</div>}
-      {stats.total === 0 ? (
-        <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.55 }}>
-          Aún sin conversaciones importadas. Cuando tengas el export (fecha, CU, resultado cerró/no cerró,
-          duración, monto y texto del chat), súbelo aquí: KYO lo unirá al perfil para construir la
-          personalidad conversacional del cliente.
-        </p>
-      ) : (
-        <>
-          <div style={{ display: "flex", gap: 18, marginBottom: 12, fontSize: 12.5 }}>
-            <span>Tasa de cierre: <b className="mono" style={{ color: "var(--green-700)" }}>{stats.tasaCierre}%</b></span>
-            {stats.duracionMediaMin != null && <span>Duración media: <b className="mono">{stats.duracionMediaMin} min</b></span>}
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {chats.slice(0, 5).map(ch => (
-              <div key={ch.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderRadius: 10, background: "var(--surface-2)", border: "1px solid var(--line)", fontSize: 12.5 }}>
-                <span className="pill" style={{ fontSize: 10, padding: "2px 8px", background: ch.cerro ? "var(--accept-soft)" : "var(--reject-soft)", color: ch.cerro ? "var(--accept)" : "var(--reject)", flexShrink: 0 }}>{ch.cerro ? "Cerró" : "No cerró"}</span>
-                <span className="mono" style={{ color: "var(--muted)", flexShrink: 0 }}>{window.KYO.fmt.date(ch.fecha)}</span>
-                {ch.producto && <span style={{ flexShrink: 0 }}>{ch.producto}</span>}
-                {ch.duracion_min != null && <span className="mono" style={{ color: "var(--muted)", flexShrink: 0 }}>{ch.duracion_min} min</span>}
-                <span style={{ color: "var(--ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ch.resumen || ch.raw_text}</span>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 // Module-level cache so the local-AI summary is requested once per client
 // per notes-state, not on every render/tab switch.
 const _aiNotesCache = {};
@@ -2167,9 +1943,6 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
               <button onClick={openNotes} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, background: "var(--surface)", border: "1px solid var(--line)", color: "var(--ink-2)", fontWeight: 700, fontSize: 13.5, padding: "11px 14px", borderRadius: 11 }}>
                 <Icon name="note" size={16} strokeWidth={2} />Nota rápida
               </button>
-              <button onClick={() => navigate("chat", { cu: c.cu })} title="Abrir escenario" style={{ display: "flex", alignItems: "center", justifyContent: "center", background: "var(--surface)", border: "1px solid var(--line)", color: "var(--ink-2)", fontWeight: 700, fontSize: 13.5, padding: "11px 14px", borderRadius: 11 }}>
-                <Icon name="chat" size={16} strokeWidth={2} />
-              </button>
             </div>
           </div>
         </div>
@@ -2283,11 +2056,10 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
       {profileTab === "notes" && (
         <div className="card fade-up" style={{ padding: 22 }}>
           <NotesTab c={c} notes={notes} onAdd={addNote} initialOpen={notesInitOpen} />
-          <ClientChatsSection c={c} />
         </div>
       )}
     </div>
   );
 }
 
-Object.assign(window, { ClientsRoster, ClientProfile, ClientsFeaturedView, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, AINotesSummary, SpreadTcCell });
+Object.assign(window, { ClientsRoster, ClientProfile, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, AINotesSummary, SpreadTcCell });

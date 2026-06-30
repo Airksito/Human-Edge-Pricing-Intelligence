@@ -10,13 +10,13 @@ Returned object (camelCase, JSON-ready for the JS frontend):
 
     {
       "pair", "base", "quote", "label",
-      "spot", "intradayLow", "intradayHigh", "intradayRangeLabel",
+      "spot", "intradayRangeLabel",
       "realizedVolatility", "bidAsk", "bidAskSource",
       "liquidity", "session", "marketStatus",
-      "source", "lastUpdated", "isFallback", "warnings"
+      "source", "lastUpdated", "warnings"
     }
 
-Real API values:  spot, intradayLow/High, bidAsk (when quote provides it).
+Real API values:  spot, intradayRangeLabel, bidAsk (when quote provides it).
 Calculated:       realizedVolatility, intradayRangeLabel, liquidity,
                   session, marketStatus.
 Proxy (MVP):      bidAsk may be a (high-low) proxy; liquidity is derived.
@@ -292,14 +292,14 @@ def _latest_trading_day(candles: list[dict]) -> list[dict]:
     return same_day or candles
 
 
-def calculate_intraday_range(candles: list[dict]):
-    """(low, high, 'low – high') over the latest trading day. Range is None-safe."""
+def calculate_intraday_range(candles: list[dict]) -> str:
+    """Formatted 'low – high' label for the latest trading day."""
     day = _latest_trading_day(candles)
     if not day:
-        return None, None, "No disponible"
+        return "No disponible"
     low = min(c["low"] for c in day)
     high = max(c["high"] for c in day)
-    return low, high, f"{low:.4f} – {high:.4f}"
+    return f"{low:.4f} – {high:.4f}"
 
 
 def calculate_realized_volatility(closes: list[float]):
@@ -389,79 +389,7 @@ def _extract_quote_bid_ask(quote: dict | None):
     return None, None
 
 
-# --------------------------------------------------------------------------- #
-# Yahoo Finance (free, no key) — intraday FX bars + commodity/index quotes
-# --------------------------------------------------------------------------- #
-YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart"
-YAHOO_CHART_ALT = "https://query2.finance.yahoo.com/v8/finance/chart"
-YAHOO_PAIR_SYMBOL = {
-    "USD/PEN": "USDPEN=X", "EUR/PEN": "EURPEN=X",
-    "JPY/PEN": "JPYPEN=X", "GBP/PEN": "GBPPEN=X",
-}
-
-# Top-bar commodity ticker (Yahoo Finance futures, free/no-key).
-# Copper HG=F → USD/lb, Gold GC=F → USD/oz, Brent BZ=F → USD/bbl.
-YAHOO_COMMODITIES = [
-    {"sym": "Cobre", "yahoo": "HG=F", "scale": 1.0, "decimals": 2, "unit": " $/lb"},
-    {"sym": "Oro",   "yahoo": "GC=F", "scale": 1.0, "decimals": 0, "unit": " $/oz", "sep": True},
-    {"sym": "Brent", "yahoo": "BZ=F", "scale": 1.0, "decimals": 2, "unit": " $/bbl"},
-]
-
 _TICKER_CACHE: dict = {"t": 0.0, "data": None}
-
-
-def _yahoo_chart(symbol: str, interval: str, range_: str) -> dict | None:
-    qs = urllib.parse.urlencode({"interval": interval, "range": range_})
-    sym = urllib.parse.quote(symbol)
-    data = _http_get_json(f"{YAHOO_CHART}/{sym}?{qs}")
-    if data is None:
-        data = _http_get_json(f"{YAHOO_CHART_ALT}/{sym}?{qs}")
-    return data
-
-
-def parse_yahoo_candles(data: dict) -> list[dict]:
-    """Parse a Yahoo chart response into chronologically-sorted numeric candles."""
-    try:
-        result = data["chart"]["result"][0]
-        ts = result.get("timestamp") or []
-        q = result["indicators"]["quote"][0]
-        o, h, lo, c = q.get("open", []), q.get("high", []), q.get("low", []), q.get("close", [])
-    except (KeyError, TypeError, IndexError):
-        return []
-    candles = []
-    for i in range(len(ts)):
-        try:
-            if None in (o[i], h[i], lo[i], c[i]):
-                continue
-            dt = datetime.fromtimestamp(ts[i], timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            candles.append({"datetime": dt, "open": float(o[i]), "high": float(h[i]),
-                            "low": float(lo[i]), "close": float(c[i])})
-        except (IndexError, TypeError, ValueError):
-            continue
-    candles.sort(key=lambda x: x["datetime"])
-    return candles
-
-
-def fetch_yahoo_intraday(pair: str) -> list[dict] | None:
-    """Intraday 5-min candles for a PEN pair via Yahoo, or None."""
-    symbol = YAHOO_PAIR_SYMBOL.get(pair)
-    if not symbol:
-        return None
-    candles = parse_yahoo_candles(_yahoo_chart(symbol, "5m", "1d") or {})
-    return candles or None
-
-
-def fetch_yahoo_quote(symbol: str) -> dict | None:
-    """Latest price + daily change% for any Yahoo symbol, or None."""
-    data = _yahoo_chart(symbol, "1d", "5d")
-    try:
-        meta = data["chart"]["result"][0]["meta"]
-        price = float(meta["regularMarketPrice"])
-        prev = meta.get("chartPreviousClose") or meta.get("previousClose")
-        change_pct = round((price - float(prev)) / float(prev) * 100, 2) if prev else None
-        return {"price": price, "changePct": change_pct}
-    except (KeyError, TypeError, ValueError, IndexError):
-        return None
 
 
 def _format_ticker_px(value: float, item: dict) -> str:
@@ -496,6 +424,11 @@ def _currency_api_rates(date: str = "latest"):
     if not data or "usd" not in data:
         return None, None
     result = (data["usd"], data.get("date"))
+    if len(_CDN_CACHE) >= 10:
+        # Evict oldest dated entries; keep "latest" always.
+        dated = sorted((k for k in _CDN_CACHE if k != "latest"), key=lambda k: _CDN_CACHE[k][0])
+        for old in dated[:max(1, len(dated) // 2)]:
+            _CDN_CACHE.pop(old, None)
     _CDN_CACHE[date] = (time.time(), result)
     return result
 
@@ -568,8 +501,7 @@ def _with_change(item: dict, change_pct) -> dict:
 
 def get_market_ticker() -> dict:
     """Live top-bar ticker — real values from free APIs: Kambista USD/PEN
-    compra/venta, fresh FX crosses + DXY via the CDN currency-api, and Yahoo
-    Finance commodities. 60s cache, never raises."""
+    compra/venta, fresh FX crosses + DXY via the CDN currency-api. 60s cache, never raises."""
     if _TICKER_CACHE["data"] and (time.time() - _TICKER_CACHE["t"]) < CACHE_TTL:
         return _TICKER_CACHE["data"]
 
@@ -602,18 +534,10 @@ def get_market_ticker() -> dict:
             if dxy:
                 ticker.append(_with_change({"sym": "DXY", "px": f"{dxy:.2f}"}, changes.get("DXY")))
 
-        for it in YAHOO_COMMODITIES:
-            q = fetch_yahoo_quote(it["yahoo"])
-            if not q:
-                continue
-            chg = q["changePct"]
-            direction = 0 if chg is None else (1 if chg > 0 else -1 if chg < 0 else 0)
-            ticker.append({"sym": it["sym"], "px": _format_ticker_px(q["price"] * it["scale"], it),
-                           "chg": abs(chg) if chg is not None else 0.0, "dir": direction})
     except Exception as exc:  # never break the ticker
         _log("ticker build failed:", repr(exc))
 
-    result = {"ticker": ticker, "asOf": _lima_iso(), "source": "Kambista + currency-api + Yahoo Finance"}
+    result = {"ticker": ticker, "asOf": _lima_iso(), "source": "Kambista + currency-api"}
     _TICKER_CACHE["t"], _TICKER_CACHE["data"] = time.time(), result
     return result
 
@@ -722,7 +646,6 @@ def _base_object(pair: str) -> dict:
     return {
         "pair": pair, "base": cfg["base"], "quote": cfg["quote"], "label": cfg["label"],
         "spot": None, "change": None, "changePct": None,
-        "intradayLow": None, "intradayHigh": None,
         "intradayRangeLabel": "No disponible", "realizedVolatility": None,
         "bidAsk": None, "bidAskSource": "unavailable", "liquidity": "No disponible",
         "session": calculate_lima_session(), "marketStatus": "No disponible",
@@ -730,7 +653,7 @@ def _base_object(pair: str) -> dict:
         "buy": None, "sell": None, "fxHousePrimary": None, "fxHouses": [],
         "bestBuy": None, "bestSell": None, "avgBuy": None, "avgSell": None,
         "source": "Fallback/Mock", "lastUpdated": _lima_iso(),
-        "isFallback": True, "warnings": [],
+        "warnings": [],
     }
 
 
@@ -747,7 +670,6 @@ def _build_from_candles(pair, candles, source, bid_ask_override=(None, None)):
         return _mock_object(pair, f"{source} devolvió datos vacíos. Usando fallback.")
     obj = _base_object(pair)
     obj["source"] = source
-    obj["isFallback"] = False
     warnings: list[str] = []
 
     closes = [c["close"] for c in candles]
@@ -760,8 +682,7 @@ def _build_from_candles(pair, candles, source, bid_ask_override=(None, None)):
         obj["change"] = round(obj["spot"] - day_open, 6)
         obj["changePct"] = round((obj["spot"] - day_open) / day_open * 100, 2)
 
-    low, high, label = calculate_intraday_range(candles)
-    obj["intradayLow"], obj["intradayHigh"], obj["intradayRangeLabel"] = low, high, label
+    obj["intradayRangeLabel"] = calculate_intraday_range(candles)
 
     rv = calculate_realized_volatility(closes)
     obj["realizedVolatility"] = rv
@@ -827,7 +748,6 @@ def _build_from_fallback(pair: str, spot: float, source: str = "currency-api (CD
     obj = _base_object(pair)
     obj["source"] = source
     obj["spot"] = spot
-    obj["isFallback"] = True
     obj["session"] = calculate_lima_session()
     obj["lastUpdated"] = _lima_iso()
     obj["warnings"] = [
@@ -851,9 +771,7 @@ def get_market_context(pair: str, api_key: str | None = None, use_cache: bool = 
         if cached and (time.time() - cached[0]) < CACHE_TTL:
             return cached[1]
 
-    # USD/PEN is shown to traders as live compra/venta. Avoid the legacy Yahoo
-    # intraday request on startup when a Peruvian exchange-house quote is enough
-    # to populate the dashboard and topbar.
+    # USD/PEN is shown to traders as live compra/venta from Peruvian exchange houses.
     if normalized == "USD/PEN":
         try:
             houses = get_peru_fx_houses()
@@ -865,7 +783,6 @@ def get_market_context(pair: str, api_key: str | None = None, use_cache: bool = 
                 _overlay_fx_houses(result)
                 result["change"] = 0.0
                 result["changePct"] = 0.0
-                result["isFallback"] = False
                 result["warnings"] = [
                     "USD/PEN inicial usa compra/venta de casa de cambio; intradia institucional no consultada en el arranque."
                 ]
@@ -882,22 +799,17 @@ def get_market_context(pair: str, api_key: str | None = None, use_cache: bool = 
             quote_raw = fetch_twelve_data_quote(normalized, api_key)
             result = _build_from_twelve_data(normalized, ts_raw, quote_raw)
         else:
-            # Free, no-key primary: Yahoo Finance intraday bars (full context).
-            yahoo_candles = fetch_yahoo_intraday(normalized)
-            if yahoo_candles:
-                result = _build_from_candles(normalized, yahoo_candles, "Yahoo Finance")
+            # Fresh spot: CDN currency-api (real-time, no limit),
+            # ExchangeRate-API only as a last resort (it lags ~1 day).
+            spot = fetch_currency_api_spot(normalized)
+            if spot is not None:
+                result = _build_from_fallback(normalized, spot, "currency-api (CDN)")
             else:
-                # Fresh spot: CDN currency-api first (real-time, no limit),
-                # ExchangeRate-API only as a last resort (it lags ~1 day).
-                spot = fetch_currency_api_spot(normalized)
+                spot = fetch_fallback_spot(normalized)
                 if spot is not None:
-                    result = _build_from_fallback(normalized, spot, "currency-api (CDN)")
+                    result = _build_from_fallback(normalized, spot, "ExchangeRate-API")
                 else:
-                    spot = fetch_fallback_spot(normalized)
-                    if spot is not None:
-                        result = _build_from_fallback(normalized, spot, "ExchangeRate-API")
-                    else:
-                        result = _mock_object(normalized, "Market API no disponible. Usando datos de respaldo.")
+                    result = _mock_object(normalized, "Market API no disponible. Usando datos de respaldo.")
     except Exception as exc:  # absolute safety net — UI must never crash
         _log("get_market_context unexpected error:", repr(exc))
         result = _mock_object(normalized, "Error inesperado obteniendo datos de mercado.")
@@ -919,7 +831,7 @@ def get_market_context(pair: str, api_key: str | None = None, use_cache: bool = 
     # Only flag the missing key when we actually degraded to a spot-only source.
     if not api_key and result.get("source") in ("ExchangeRate-API", "Fallback/Mock"):
         result["warnings"].append(
-            "Sin TWELVE_DATA_API_KEY; datos en vivo vía fuentes gratuitas (Yahoo / ExchangeRate-API)."
+            "Sin TWELVE_DATA_API_KEY; datos en vivo vía fuentes gratuitas (currency-api / ExchangeRate-API)."
         )
 
     _CACHE[normalized] = (time.time(), result)

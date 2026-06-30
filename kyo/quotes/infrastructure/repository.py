@@ -12,6 +12,11 @@ COLUMNS = [
     "motivo_rechazo", "spread_competidor", "contraoferta", "notas",
     "sim_meta", "source", "created_at", "updated_at",
 ]
+# Subset returned by the list endpoint — omits detail-only fields loaded lazily.
+SLIM_COLUMNS = [
+    "id", "fecha", "cu", "cliente", "producto", "moneda", "tipo",
+    "volumen_usd", "spread", "tc", "estado", "trader", "source",
+]
 _FILTERABLE  = {"cu", "trader", "estado", "producto", "source"}
 _NUMERIC     = {"volumen_usd", "spread", "tc", "spread_competidor", "contraoferta"}
 
@@ -48,6 +53,21 @@ def query(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
     if filters.get("fecha_desde"): where.append("fecha >= ?"); params.append(filters["fecha_desde"])
     if filters.get("fecha_hasta"): where.append("fecha <= ?"); params.append(filters["fecha_hasta"])
     sql = "SELECT * FROM quotes" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY fecha DESC"
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def query_slim(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
+    """List endpoint subset — excludes detail-only columns (canal, notas, motivo_rechazo, etc.)."""
+    filters = filters or {}
+    where, params = [], []
+    for k in _FILTERABLE:
+        v = filters.get(k)
+        if v not in (None, ""):
+            where.append(f"{k} = ?"); params.append(v)
+    if filters.get("fecha_desde"): where.append("fecha >= ?"); params.append(filters["fecha_desde"])
+    if filters.get("fecha_hasta"): where.append("fecha <= ?"); params.append(filters["fecha_hasta"])
+    cols = ", ".join(SLIM_COLUMNS)
+    sql = f"SELECT {cols} FROM quotes" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY fecha DESC"
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 

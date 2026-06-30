@@ -19,7 +19,7 @@ from kyo import settings as config
 from kyo.shared.infrastructure.database import connect as db_connect, close as db_close
 from kyo.operations.application.orchestrator import restore_last_upload
 from kyo.shared.application.state import app_state
-from kyo.ai.infrastructure.local_provider import configure_environment, schedule_bootstrap_if_enabled
+from kyo.ai.infrastructure.local_provider import configure_environment
 
 # Importar routers
 from kyo.ai.presentation import api as ai_api
@@ -45,8 +45,6 @@ async def lifespan(app: FastAPI):
     logger.info("[kyo] starting")
     db_connect(config.DB_PATH)
     configure_environment()
-    if schedule_bootstrap_if_enabled():
-        logger.info("[kyo] local AI bootstrap scheduled")
     restore_last_upload()
     yield
     db_close()

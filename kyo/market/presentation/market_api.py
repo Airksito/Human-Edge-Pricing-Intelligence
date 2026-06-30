@@ -18,12 +18,27 @@ async def market_context(request: Request):
 
 @router.get("/api/market/ticker")
 async def ticker(request: Request):
-    symbol = request.query_params.get("symbol", "USDPEN")
     try:
-        from kyo.market.infrastructure.data_provider import get_ticker
-        return get_ticker(symbol)
+        from kyo.market.infrastructure.data_provider import get_market_ticker
+        return get_market_ticker()
     except Exception as exc:
-        return {"error": str(exc), "symbol": symbol, "price": None}
+        return {"error": str(exc), "ticker": []}
+
+
+@router.get("/api/shell/init")
+async def shell_init():
+    """Single endpoint for shell bootstrap — replaces 3 separate fetches on page load."""
+    try:
+        from kyo.market.infrastructure.data_provider import get_market_context, get_market_ticker
+        from kyo.quotes.infrastructure.repository import query_slim
+        from kyo.shared.infrastructure.database import get_conn
+        market = get_market_context("USD/PEN")
+        ticker_data = get_market_ticker().get("ticker", [])
+        quotes = [q for q in query_slim(get_conn()) if q.get("source") != "upload"]
+        pending = sum(1 for q in quotes if q.get("estado") in ("Pendiente", "Negociada", "En negociación"))
+        return {"market": market, "ticker": ticker_data, "pendingCount": pending}
+    except Exception as exc:
+        return {"market": None, "ticker": [], "pendingCount": 0}
 
 
 @router.get("/api/market/vol")
