@@ -49,9 +49,7 @@ const CAL_COLUMNS = {
     { id: "amountUsd", label: "Volumen esperado" },
     { id: "spread", label: "Spread esperado" },
     { id: "rof", label: "ROF esperado" },
-    { id: "probability", label: "Probabilidad" },
-    { id: "hour", label: "Hora sugerida" },
-    { id: "actions", label: "Acciones" },
+    { id: "weekProb", label: "Probabilidad (L-V)" },
   ],
   week: [
     { id: "date", label: "Fecha" },
@@ -65,20 +63,28 @@ const CAL_COLUMNS = {
     { id: "spread", label: "Spread esperado" },
     { id: "rof", label: "ROF esperado" },
     { id: "probability", label: "Probabilidad" },
-    { id: "actions", label: "Acciones" },
   ],
   month: [
-    { id: "date", label: "Fecha" },
     { id: "name", label: "Cliente" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
     { id: "product", label: "Producto esperado" },
+    { id: "direction", label: "Compra/Venta" },
+    { id: "moneda", label: "Moneda" },
     { id: "amountUsd", label: "Volumen esperado" },
+    { id: "spread", label: "Spread esperado" },
     { id: "rof", label: "ROF esperado" },
-    { id: "probability", label: "Probabilidad" },
-    { id: "actions", label: "Acciones" },
+    { id: "weekProb", label: "Probabilidad (L-V)" },
   ],
 };
+
+function calDefaultVisibleColumns() {
+  return {
+    day: CAL_COLUMNS.day.filter(c => c.id !== "actions").map(c => c.id),
+    week: CAL_COLUMNS.week.filter(c => c.id !== "actions").map(c => c.id),
+    month: CAL_COLUMNS.month.filter(c => c.id !== "actions").map(c => c.id),
+  };
+}
 
 function calIso(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -228,7 +234,14 @@ function applyCalendarFilters(rows, filters) {
     if (filters.trader !== "all" && String(row.trader || row.cartera || "Sin datos") !== filters.trader) return false;
     if (filters.cartera !== "all" && String(row.cartera || "Sin datos") !== filters.cartera) return false;
     if (filters.segment !== "all" && String(row.segment || "Sin datos") !== filters.segment) return false;
-    if (filters.weekday !== "all" && calDate(row.date).getDay() !== Number(filters.weekday)) return false;
+    if (filters.weekday !== "all") {
+      const wd = Number(filters.weekday);
+      // Filas agregadas (vista Dia / detalle Mes): pasan si el cliente tiene senal
+      // ESE dia de la semana en su dayMap, no segun un dia representativo arbitrario.
+      if (row.dayMap) {
+        if (!Object.keys(row.dayMap).some(iso => calDate(iso).getDay() === wd)) return false;
+      } else if (calDate(row.date).getDay() !== wd) return false;
+    }
     if (filters.risk === "risk" && !row.riskFlag) return false;
     if (filters.risk === "none" && row.riskFlag) return false;
     if (filters.recurrence === "high" && !(Number(row.ops30d || 0) >= 4 || row.signal === "fuerte")) return false;
@@ -424,28 +437,30 @@ function CalendarColumnPicker({ view, visibleColumns, setVisibleColumns }) {
   );
 }
 
-function CalendarDayTable({ rows, columns, schema = "day", fmt, navigate, onDetail, onExportOne, onFollowup }) {
-  const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id) || c.id === "actions");
+function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, navigate }) {
+  const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id) || c.id === "weekProb");
   return (
     <div className="card" style={{ padding: 0, overflow: "hidden" }}>
       <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", minWidth: schema === "day" ? 1040 : 1120, borderCollapse: "collapse" }}>
+        <table style={{ width: "100%", minWidth: 1120, borderCollapse: "collapse" }}>
           <thead>
             <tr style={{ background: "var(--surface-2)" }}>
-              {visible.map(c => <th key={c.id} style={{ textAlign: "left", padding: "11px 12px", fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)" }}>{c.label}</th>)}
+              {visible.map(c => <th key={c.id} style={{ textAlign: c.id === "weekProb" ? "center" : "left", padding: "11px 12px", fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)" }}>{c.label}</th>)}
             </tr>
           </thead>
           <tbody>
             {rows.map(r => (
-              <tr key={r.date + ":" + r.cu} style={{ borderBottom: "1px solid var(--line-2)" }}>
-                {visible.map(c => c.id === "actions" ? (
-                  <td key={c.id} style={{ padding: "9px 10px", whiteSpace: "nowrap" }}>
-                    <CalendarRowActions row={r} navigate={navigate} onDetail={onDetail} onExportOne={onExportOne} onFollowup={onFollowup} />
+              <tr key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} title={"Abrir perfil de " + (r.name || r.cu)}
+                style={{ borderBottom: "1px solid var(--line-2)", cursor: "pointer" }}
+                onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
+                onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+                {visible.map(c => c.id === "weekProb" ? (
+                  <td key={c.id} style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>
+                    <WeekProbSquares weekIsos={weekIsos} dayMap={r.dayMap} />
                   </td>
                 ) : (
                   <td key={c.id} style={{ padding: "10px 12px", fontSize: 12.5, color: "var(--ink)", maxWidth: 190, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={calField(r, c.id, fmt)}>
-                    {c.id === "probability" ? <ProbabilityPill p={r.probability} />
-                      : c.id === "direction" ? <DirectionPill direction={r.direction} />
+                    {c.id === "direction" ? <DirectionPill direction={r.direction} />
                       : c.id === "name" ? <span style={{ fontWeight: 800 }}>{calField(r, c.id, fmt)}</span>
                       : calField(r, c.id, fmt)}
                   </td>
@@ -456,6 +471,31 @@ function CalendarDayTable({ rows, columns, schema = "day", fmt, navigate, onDeta
         </table>
       </div>
       {!rows.length && <div style={{ padding: 28, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>Sin clientes para la fecha y filtros seleccionados.</div>}
+    </div>
+  );
+}
+
+/* Columna de probabilidad: 5 cuadrados Lun–Vie coloreados por P(opera ese dia)
+   con tooltip del % exacto. Semaforo 70/40 (verde/amarillo/gris). */
+function WeekProbSquares({ weekIsos, dayMap }) {
+  const labels = ["L", "M", "M", "J", "V"];
+  const full = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
+  return (
+    <div style={{ display: "inline-flex", gap: 4 }}>
+      {(weekIsos || []).slice(0, 5).map((iso, i) => {
+        const dr = dayMap && dayMap[iso];
+        const pct = dr ? Math.round((dr.probability || 0) * 100) : null;
+        const has = pct != null;
+        const bg = !has ? "var(--surface-3)" : pct >= 70 ? "var(--green-soft)" : pct >= 40 ? "var(--gold-soft)" : "var(--surface-3)";
+        const fg = !has ? "var(--muted-2)" : pct >= 70 ? "var(--green-700)" : pct >= 40 ? "var(--gold-600)" : "var(--muted)";
+        return (
+          <div key={iso || i} title={full[i] + ": " + (has ? pct + "%" : "sin senal")}
+            style={{ width: 36, height: 34, borderRadius: 7, background: bg, color: fg, border: "1px solid var(--line-2)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.05 }}>
+            <span style={{ fontSize: 8, fontWeight: 800, opacity: 0.75 }}>{labels[i]}</span>
+            <span className="mono" style={{ fontSize: 10.5, fontWeight: 900 }}>{has ? pct : "–"}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -473,36 +513,30 @@ function DirectionPill({ direction }) {
   return <span className="pill" style={{ background: "color-mix(in srgb," + col + " 11%, #fff)", color: col, fontSize: 10.5, padding: "3px 8px", fontWeight: 900 }}>{dir}</span>;
 }
 
-function CalendarRowActions({ row, navigate, onDetail, onExportOne, onFollowup }) {
-  const btn = { width: 28, height: 28, borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", display: "inline-grid", placeItems: "center", color: "var(--ink-2)", marginRight: 4 };
-  return (
-    <>
-      <button title="Ver cliente" onClick={() => navigate("clients", { cu: row.cu })} style={btn}><Icon name="users" size={13} strokeWidth={2} /></button>
-      <button title="Ver detalle" onClick={() => onDetail(row)} style={btn}><Icon name="search" size={13} strokeWidth={2} /></button>
-      <button title="Crear seguimiento" onClick={() => onFollowup(row)} style={btn}><Icon name="check" size={13} strokeWidth={2.4} /></button>
-      <button title="Exportar oportunidad" onClick={() => onExportOne(row)} style={btn}><Icon name="download" size={13} strokeWidth={2} /></button>
-    </>
-  );
-}
-
-function buildWeekRows(rows, weekIsos, sort) {
+/* Agrupa las filas por-dia en una fila por cliente con dayMap[iso] -> fila del
+   dia, y agrega probability (pico de la semana) + weeklyProb (promedio). Es la
+   base de la columna de 5 cuadrados en las vistas Dia y detalle de Mes. */
+function buildSquareRows(calRows, weekIsos) {
   const byCu = {};
-  rows.forEach(r => {
-    const rec = byCu[r.cu] || { ...r, dayMap: {}, probability: 0 };
+  (calRows || []).forEach(r => {
+    const rec = byCu[r.cu] || { dayMap: {}, _maxP: -1 };
     rec.dayMap[r.date] = r;
-    if ((r.probability || 0) > (rec.probability || 0)) Object.assign(rec, { ...r, dayMap: rec.dayMap });
+    if ((r.probability || 0) > rec._maxP) {
+      const dayMap = rec.dayMap;
+      Object.assign(rec, r, { dayMap, _maxP: r.probability || 0 });
+    }
     byCu[r.cu] = rec;
   });
-  const out = Object.values(byCu).map(r => {
-    const sum = weekIsos.reduce((s, iso) => s + ((r.dayMap[iso] && r.dayMap[iso].probability) || 0), 0);
-    return { ...r, weeklyProb: sum / 5, probability: sum / 5 };
+  return Object.values(byCu).map(rec => {
+    const probs = (weekIsos || []).map(iso => (rec.dayMap[iso] && rec.dayMap[iso].probability) || 0);
+    const peak = probs.length ? Math.max.apply(null, probs) : 0;
+    const weekly = probs.length ? probs.reduce((s, p) => s + p, 0) / probs.length : 0;
+    const { _maxP, ...rest } = rec;
+    return { ...rest, probability: peak, weeklyProb: weekly };
   });
-  if (sort === "rof") return out.sort((a, b) => (b.rofEsperado || 0) - (a.rofEsperado || 0) || (b.weeklyProb || 0) - (a.weeklyProb || 0));
-  if (sort === "volume") return out.sort((a, b) => (b.amountUsd || 0) - (a.amountUsd || 0) || (b.weeklyProb || 0) - (a.weeklyProb || 0));
-  return out.sort((a, b) => (b.weeklyProb || 0) - (a.weeklyProb || 0) || (b.rofEsperado || 0) - (a.rofEsperado || 0));
 }
 
-function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate, onDetail, onExportOne, onFollowup }) {
+function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate }) {
   const byDay = {};
   weekIsos.forEach(iso => { byDay[iso] = []; });
   rows.forEach(r => {
@@ -547,8 +581,9 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
             <div key={iso} style={{ borderRight: i < 4 ? "1px solid var(--line)" : "none", padding: 8, minWidth: 0 }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
                 {visible.map((r, idx) => (
-                  <div key={r.date + ":" + r.cu + ":" + idx} role="button" tabIndex={0} onClick={() => onDetail(r)}
-                    onKeyDown={e => { if (e.key === "Enter") onDetail(r); }}
+                  <div key={r.date + ":" + r.cu + ":" + idx} role="button" tabIndex={0} onClick={() => navigate("clients", { cu: r.cu })}
+                    onKeyDown={e => { if (e.key === "Enter") navigate("clients", { cu: r.cu }); }}
+                    title={"Abrir perfil de " + (r.name || r.cu)}
                     style={{ padding: 9, borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", boxShadow: "none", cursor: "pointer" }}>
                     <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
                       <div style={{ minWidth: 0 }}>
@@ -566,11 +601,6 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                       <span className="mono" style={{ color: "var(--muted)" }}>{calField(r, "spread", fmt)}</span>
                       <span className="mono" style={{ color: "var(--green-700)", fontWeight: 900 }}>{calField(r, "rof", fmt)}</span>
                       <span style={{ color: "var(--muted)" }}>{r.ejecutivo || "Sin ejecutivo"}</span>
-                    </div>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 4, marginTop: 7 }} onClick={e => e.stopPropagation()}>
-                      <button title="Ver cliente" onClick={() => navigate("clients", { cu: r.cu })} style={{ width: 24, height: 24, borderRadius: 7, border: "1px solid var(--line)", display: "grid", placeItems: "center", color: "var(--ink-2)" }}><Icon name="users" size={12} strokeWidth={2} /></button>
-                      <button title="Crear seguimiento" onClick={() => onFollowup(r)} style={{ width: 24, height: 24, borderRadius: 7, border: "1px solid var(--line)", display: "grid", placeItems: "center", color: "var(--ink-2)" }}><Icon name="check" size={12} strokeWidth={2.4} /></button>
-                      <button title="Exportar oportunidad" onClick={() => onExportOne(r)} style={{ width: 24, height: 24, borderRadius: 7, border: "1px solid var(--line)", display: "grid", placeItems: "center", color: "var(--ink-2)" }}><Icon name="download" size={12} strokeWidth={2} /></button>
                     </div>
                   </div>
                 ))}
@@ -653,36 +683,9 @@ function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
   );
 }
 
-function CalendarDetailPanel({ row, rows, onClose, fmt, navigate }) {
-  if (!row && !(rows && rows.length)) return null;
-  const list = row ? [row] : rows;
-  return (
-    <div className="card fade-up" style={{ padding: 16, marginTop: 12, boxShadow: "none" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", marginBottom: 10 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 900 }}>{row ? row.name : fmt.date(list[0].date) + " · " + list.length + " clientes"}</h3>
-        <button onClick={onClose} title="Cerrar" style={{ width: 30, height: 30, borderRadius: 8, border: "1px solid var(--line)", display: "grid", placeItems: "center" }}><Icon name="x" size={14} strokeWidth={2.2} /></button>
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 8 }}>
-        {list.map(r => (
-          <button key={r.date + r.cu} onClick={() => navigate("clients", { cu: r.cu })} style={{ padding: 11, borderRadius: 10, background: "var(--surface-2)", border: "1px solid var(--line-2)", textAlign: "left" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", marginBottom: 6 }}>
-              <b style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.name}</b>
-              <ProbabilityPill p={r.probability} />
-            </div>
-            <div className="mono" style={{ fontSize: 10.5, color: "var(--muted)", marginBottom: 7 }}>CU {r.cu} · {r.product || "Sin datos"} · {calField(r, "amountUsd", fmt)}</div>
-            <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-              <DirectionPill direction={r.direction} />
-              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{calField(r, "spread", fmt)}</span>
-              <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 900 }}>{calField(r, "rof", fmt)}</span>
-            </div>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
+const CAL_EXPORT_DAY_NAMES = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
 
-function buildCalendarExport({ view, rows, weekRows, weekIsos, selectedDay, visibleColumns, fmt, savedViewName }) {
+function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedViewName }) {
   if (view === "week") {
     const cols = CAL_COLUMNS.week.filter(c => visibleColumns.week.includes(c.id));
     const source = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)) || (b.probability || 0) - (a.probability || 0));
@@ -693,14 +696,28 @@ function buildCalendarExport({ view, rows, weekRows, weekIsos, selectedDay, visi
       rows: source.map(r => cols.map(c => calField(r, c.id, fmt))),
     };
   }
-  const cols = CAL_COLUMNS[view].filter(c => visibleColumns[view].includes(c.id));
-  const source = view === "month" && selectedDay ? rows.filter(r => r.date === selectedDay) : rows;
-  return {
-    view,
-    savedViewName,
-    headers: cols.map(c => c.label),
-    rows: source.map(r => cols.map(c => calField(r, c.id, fmt))),
-  };
+  // Dia y detalle de Mes: expandir la columna de cuadrados a 5 columnas (Lun–Vie)
+  // con el % de cada dia, para que el Excel refleje exactamente lo visible.
+  const cols = CAL_COLUMNS[view].filter(c => visibleColumns[view].includes(c.id) || c.id === "weekProb");
+  const isos = (weekIsos || []).slice(0, 5);
+  const headers = [];
+  cols.forEach(c => {
+    if (c.id === "weekProb") CAL_EXPORT_DAY_NAMES.forEach(d => headers.push("Prob " + d));
+    else headers.push(c.label);
+  });
+  const rowsOut = (rows || []).map(r => {
+    const out = [];
+    cols.forEach(c => {
+      if (c.id === "weekProb") {
+        isos.forEach(iso => {
+          const dr = r.dayMap && r.dayMap[iso];
+          out.push(dr ? Math.round((dr.probability || 0) * 100) + "%" : "-");
+        });
+      } else out.push(calField(r, c.id, fmt));
+    });
+    return out;
+  });
+  return { view, savedViewName, headers, rows: rowsOut };
 }
 
 function CalendarView({ navigate, viewParams }) {
@@ -718,12 +735,7 @@ function CalendarView({ navigate, viewParams }) {
   const [showMore, setShowMore] = useStateCal(false);
   const [savedViews, setSavedViews] = useStateCal(() => window.KYO.getSavedCalendarViews ? window.KYO.getSavedCalendarViews() : []);
   const [activeSaved, setActiveSaved] = useStateCal("");
-  const [visibleColumns, setVisibleColumns] = useStateCal(() => ({
-    day: CAL_COLUMNS.day.filter(c => c.id !== "actions").map(c => c.id),
-    week: CAL_COLUMNS.week.filter(c => c.id !== "actions").map(c => c.id),
-    month: CAL_COLUMNS.month.filter(c => c.id !== "actions").map(c => c.id),
-  }));
-  const [selectedRow, setSelectedRow] = useStateCal(null);
+  const [visibleColumns, setVisibleColumns] = useStateCal(calDefaultVisibleColumns);
   const [selectedDay, setSelectedDay] = useStateCal(anchor);
   const [expandedDays, setExpandedDays] = useStateCal({});
   const [notice, setNotice] = useStateCal("");
@@ -758,7 +770,7 @@ function CalendarView({ navigate, viewParams }) {
     };
   }, []);
 
-  useEffectCal(() => { setSelectedDay(anchor); setSelectedRow(null); setExpandedDays({}); }, [anchor, view]);
+  useEffectCal(() => { setSelectedDay(anchor); setExpandedDays({}); }, [anchor, view]);
 
   const dayRowsByCu = useMemoCal(() => {
     const out = {};
@@ -777,27 +789,46 @@ function CalendarView({ navigate, viewParams }) {
     (window.KYO.getVisibleFeatured(dayData) || []).map(r => calNormalizeRow(r, anchor, dayRowsByCu))
   , [dayData, anchor, dayRowsByCu, version]);
 
-  const activeBaseRows = useMemoCal(() => {
-    if (view === "day") {
-      const dateRows = calendarRows.filter(r => r.date === anchor);
-      const hasCalendar = calendarData && calendarData.ok && !calendarData.demo;
-      return hasCalendar ? dateRows : fallbackDayRows;
-    }
-    if (view === "week") {
-      const set = new Set(calWeekIsos(anchor));
-      return calendarRows.filter(r => set.has(r.date));
-    }
+  const weekIsos = useMemoCal(() => calWeekIsos(anchor), [anchor]);
+  const monthWeekIsos = useMemoCal(() => calWeekIsos(selectedDay || anchor), [selectedDay, anchor]);
+
+  // Vista Dia: una fila por cliente con dayMap de la semana del ancla (cuadrados L–V).
+  const dayBase = useMemoCal(() => {
+    const hasCalendar = calendarData && calendarData.ok && !calendarData.demo;
+    if (!hasCalendar) return buildSquareRows(fallbackDayRows, [anchor]);
+    const set = new Set(weekIsos);
+    return buildSquareRows(calendarRows.filter(r => set.has(r.date)), weekIsos);
+  }, [calendarData, calendarRows, fallbackDayRows, weekIsos, anchor]);
+
+  // Vista Semana (agenda) y Mes (rejilla): filas por-dia del rango.
+  const weekBase = useMemoCal(() => {
+    const set = new Set(weekIsos);
+    return calendarRows.filter(r => set.has(r.date));
+  }, [calendarRows, weekIsos]);
+
+  const monthBase = useMemoCal(() => {
     const set = new Set(calMonthIsos(anchor));
     return calendarRows.filter(r => set.has(r.date));
-  }, [view, anchor, calendarRows, fallbackDayRows]);
+  }, [calendarRows, anchor]);
 
-  const filteredRows = useMemoCal(() => applyCalendarFilters(activeBaseRows, filters), [activeBaseRows, filters]);
-  const sortedRows = useMemoCal(() => calSortRows(filteredRows, sort), [filteredRows, sort]);
-  const options = useMemoCal(() => calFilterOptions(activeBaseRows), [activeBaseRows]);
+  // Detalle de Mes (bajo la rejilla): igual que Dia, para la semana del dia elegido,
+  // limitado a los clientes con senal ese dia.
+  const monthDetailBase = useMemoCal(() => {
+    if (!selectedDay) return [];
+    const set = new Set(monthWeekIsos);
+    const built = buildSquareRows(calendarRows.filter(r => set.has(r.date)), monthWeekIsos);
+    const onDay = new Set(calendarRows.filter(r => r.date === selectedDay).map(r => r.cu));
+    return built.filter(r => onDay.has(r.cu));
+  }, [calendarRows, selectedDay, monthWeekIsos]);
+
+  const dayRows = useMemoCal(() => calSortRows(applyCalendarFilters(dayBase, filters), sort), [dayBase, filters, sort]);
+  const weekAgendaRows = useMemoCal(() => calSortRows(applyCalendarFilters(weekBase, filters), sort), [weekBase, filters, sort]);
+  const monthGridRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthBase, filters), sort), [monthBase, filters, sort]);
+  const monthDetailRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthDetailBase, filters), sort), [monthDetailBase, filters, sort]);
+  const currentRows = view === "day" ? dayRows : view === "week" ? weekAgendaRows : monthGridRows;
+  const optionBase = view === "day" ? dayBase : view === "week" ? weekBase : monthBase;
+  const options = useMemoCal(() => calFilterOptions(optionBase), [optionBase]);
   const chips = useMemoCal(() => calFilterChips(filters), [filters]);
-  const weekIsos = useMemoCal(() => calWeekIsos(anchor), [anchor]);
-  const weekRows = useMemoCal(() => buildWeekRows(sortedRows, weekIsos, sort), [sortedRows, weekIsos, sort]);
-  const selectedDayRows = useMemoCal(() => sortedRows.filter(r => r.date === selectedDay), [sortedRows, selectedDay]);
 
   const setFilter = (key, value) => setFilters(prev => ({ ...prev, [key]: value }));
   const clearFilter = (key) => setFilters(prev => ({ ...prev, [key]: CAL_DEFAULT_FILTERS[key] }));
@@ -843,7 +874,13 @@ function CalendarView({ navigate, viewParams }) {
     setAnchor(v.anchor || calToday());
     setFilters({ ...CAL_DEFAULT_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "prob");
-    if (v.visibleColumns) setVisibleColumns(v.visibleColumns);
+    const def = calDefaultVisibleColumns();
+    const vc = v.visibleColumns || {};
+    setVisibleColumns({
+      day: Array.isArray(vc.day) ? vc.day : def.day,
+      week: Array.isArray(vc.week) ? vc.week : def.week,
+      month: Array.isArray(vc.month) ? vc.month : def.month,
+    });
   };
 
   const deleteSaved = () => {
@@ -854,31 +891,24 @@ function CalendarView({ navigate, viewParams }) {
     setNotice("Vista eliminada.");
   };
 
-  const exportPayload = async (oneRow) => {
-    const payload = oneRow
-      ? buildCalendarExport({ view: "day", rows: [oneRow], weekRows: [], weekIsos, selectedDay, visibleColumns, fmt, savedViewName: oneRow.name })
-      : buildCalendarExport({ view, rows: sortedRows, weekRows, weekIsos, selectedDay, visibleColumns, fmt, savedViewName: activeSaved });
+  const exportPayload = async () => {
+    const payload = view === "day"
+      ? buildCalendarExport({ view: "day", rows: dayRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
+      : view === "week"
+        ? buildCalendarExport({ view: "week", rows: weekAgendaRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
+        : buildCalendarExport({ view: "month", rows: monthDetailRows, weekIsos: monthWeekIsos, visibleColumns, fmt, savedViewName: activeSaved });
     const filename = await window.KYO.exportCalendar(payload);
     setNotice("Excel exportado: " + filename);
   };
 
-  const createFollowup = (row) => {
-    const key = "kyo_calendar_followups";
-    let rows = [];
-    try { rows = JSON.parse(localStorage.getItem(key) || "[]"); } catch (e) {}
-    rows.unshift({ id: "CAL-" + Date.now(), cu: row.cu, name: row.name, date: row.date, product: row.product, probability: row.probability, createdAt: new Date().toISOString(), status: "open" });
-    localStorage.setItem(key, JSON.stringify(rows.slice(0, 100)));
-    setNotice("Seguimiento creado para " + (row.name || row.cu) + ".");
-  };
-
   const kpis = useMemoCal(() => {
-    const rows = sortedRows;
+    const rows = currentRows;
     const count = rows.length;
     const vol = rows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
     const rof = rows.reduce((s, r) => s + (Number(r.rofEsperado) || 0), 0);
     const prob = rows.length ? rows.reduce((s, r) => s + (Number(r.probability) || Number(r.weeklyProb) || 0), 0) / rows.length : 0;
     return { count, vol, rof, prob };
-  }, [view, sortedRows]);
+  }, [view, dayRows, weekAgendaRows, monthGridRows]);
 
   const segBtn = (on) => ({ height: 36, padding: "0 13px", borderRadius: 9, border: "1px solid " + (on ? "var(--green)" : "var(--line)"), background: on ? "var(--green)" : "var(--surface)", color: on ? "#fff" : "var(--ink-2)", fontSize: 12.5, fontWeight: 900 });
   const navBtn = { height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 800 };
@@ -941,21 +971,19 @@ function CalendarView({ navigate, viewParams }) {
       {loading && <div style={{ padding: 18, fontSize: 13, color: "var(--muted)" }}>Calculando calendario...</div>}
 
       {!loading && view === "day" && (
-        <CalendarDayTable rows={sortedRows} columns={visibleColumns.day} fmt={fmt} navigate={navigate} onDetail={setSelectedRow} onExportOne={exportPayload} onFollowup={createFollowup} />
+        <CalendarDayTable rows={dayRows} weekIsos={weekIsos} columns={visibleColumns.day} fmt={fmt} navigate={navigate} />
       )}
       {!loading && view === "week" && (
-        <CalendarWeekAgenda rows={sortedRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} onDetail={setSelectedRow} onExportOne={exportPayload} onFollowup={createFollowup} />
+        <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} />
       )}
       {!loading && view === "month" && (
         <>
-          <CalendarMonthGrid anchor={anchor} rows={sortedRows} selectedDay={selectedDay} setSelectedDay={(iso) => { setSelectedDay(iso); setSelectedRow(null); }} fmt={fmt} />
+          <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDay={selectedDay} setSelectedDay={setSelectedDay} fmt={fmt} />
           <div style={{ marginTop: 12 }}>
-            <CalendarDayTable rows={selectedDayRows} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} onDetail={setSelectedRow} onExportOne={exportPayload} onFollowup={createFollowup} />
+            <CalendarDayTable rows={monthDetailRows} weekIsos={monthWeekIsos} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} />
           </div>
         </>
       )}
-
-      <CalendarDetailPanel row={selectedRow} rows={[]} onClose={() => setSelectedRow(null)} fmt={fmt} navigate={navigate} />
     </div>
   );
 }
