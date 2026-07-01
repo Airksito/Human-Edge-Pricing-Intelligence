@@ -1,8 +1,15 @@
 /* ============================================================
-   KYO — Datos sintéticos + motor de pricing conductual
+   Human Edge — Datos sintéticos + motor de pricing conductual
    Plain JS. Expone window.KYO = { clients, market, engine, fmt }
    ============================================================ */
 (function () {
+  const BRAND = {
+    shortName: "HE",
+    name: "Human Edge",
+    productName: "HE: Human Edge",
+    tagline: "PRICING INTELLIGENCE",
+  };
+
   // ---- Seeded RNG (deterministic so the demo is stable) ----
   function mulberry32(a) {
     return function () {
@@ -398,7 +405,7 @@
       return "S/ " + Math.round(v);
     },
     tc(n) { const v = Number(n); return Number.isFinite(v) && v > 0 ? v.toFixed(4) : "—"; },
-    /* Formato de fecha estándar de KYO: "25-Jun-2026".
+    /* Formato de fecha estándar de Human Edge: "25-Jun-2026".
        Acepta ISO (YYYY-MM-DD[THH:MM…]) y mes (YYYY-MM); cualquier otra cosa la
        devuelve tal cual (ya legible). Usar en TODA la app para fechas. */
     date(value) {
@@ -427,7 +434,7 @@
      House convention (same as the Kambista chip in the topbar):
        Compra → la mesa compra USD → TC bajo el spot  (spot − spread)
        Venta  → la mesa vende USD  → TC sobre el spot (spot + spread)
-     Used wherever KYO shows a quote: the trader always sees BOTH the spread
+     Used wherever Human Edge shows a quote: the trader always sees BOTH the spread
      in bps and the TC it implies (≈ marks values derived with current spot). */
   const fx = {
     spot() {
@@ -556,8 +563,8 @@
   }
 
   function initials(name) {
-    const parts = String(name || "KYO").trim().split(/\s+/).filter(Boolean);
-    return (parts[0]?.[0] || "K") + (parts.length > 1 ? parts[parts.length - 1][0] : "");
+    const parts = String(name || BRAND.shortName).trim().split(/\s+/).filter(Boolean);
+    return (parts[0]?.[0] || "H") + (parts.length > 1 ? parts[parts.length - 1][0] : "");
   }
 
   const user = loadUserProfile();
@@ -1275,6 +1282,35 @@
     return filename;
   }
 
+  /* ---- Export de perfil de cliente a Excel (multi-hoja, backend) ---- */
+  async function exportClientProfile(client, notes) {
+    const resp = await fetch("/api/clients/profile-export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client,
+        notes: notes || client.notes || [],
+        generatedBy: (window.KYO.user && window.KYO.user.name) || "",
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(detail || "No se pudo exportar el perfil.");
+    }
+    const blob = await resp.blob();
+    const cd = resp.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^"]+)"?/i);
+    const filename = m ? m[1] : "perfil_cliente.xlsx";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 0);
+    return filename;
+  }
+
   /* ---- Unified leads (Accionables: tags Market Pulse / TradeSense) ---- */
   async function loadUnifiedLeads(filters = {}) {
     const qs = new URLSearchParams();
@@ -1405,12 +1441,21 @@
     return out;
   }
 
+  // Sugerencias de pre-carga del cotizador derivadas de las notas (por CU).
+  // Las llena AINotesSummary cuando el perfil pide /api/ai/notes-summary y las
+  // consume el Simulador para pre-cargar producto/dirección/spread.
+  const _quoteAutofill = {};
+  function setQuoteAutofill(cu, autofill) { if (cu) _quoteAutofill[cu] = autofill || null; }
+  function getQuoteAutofill(cu) { return cu ? (_quoteAutofill[cu] || null) : null; }
+
   window.KYO = {
+    brand: BRAND,
     clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user,
     REJECTION_REASONS, NOTE_TAGS, operations, allQuotes, dataStore,
     marketPulseInsights, marketPulseMeta, tradeSenseLeads, tradeSenseMeta,
     localAiState,
     generateTracker, generateAINotesSummary,
+    setQuoteAutofill, getQuoteAutofill, exportClientProfile,
     generateClientReminders,
     saveUserProfile, hasUserProfile, logoutUser, initials,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,

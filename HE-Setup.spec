@@ -1,28 +1,28 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec del instalador de KYO.
+"""PyInstaller spec del instalador de Human Edge.
 
-Genera un único KYO-Setup.exe (onefile, con GUI) que lleva la app KYO completa
-adentro (carpeta payload "KYOApp") y, al ejecutarse, la instala en el usuario y
+Genera un único HE-Setup.exe (onefile, con GUI) que lleva la app Human Edge completa
+adentro (carpeta payload "HEApp") y, al ejecutarse, la instala en el usuario y
 crea los accesos directos.
 
-Construir con:   .venv\\Scripts\\pyinstaller KYO-Setup.spec --noconfirm
-Salida:          dist\\KYO-Setup.exe
-Requisito:       la app debe estar construida antes en dist\\KYO\\ (build.bat / KYO.spec).
+Construir con:   .venv\\Scripts\\pyinstaller HE-Setup.spec --noconfirm
+Salida:          dist\\HE-Setup.exe
+Requisito:       la app debe estar construida antes en dist\\HE\\ (build.bat / HE.spec).
 """
 import os
 
-APP_SRC = "dist/KYO"
+APP_SRC = "dist/HE"
 
-# Empaquetar TODO el árbol de la app bajo "KYOApp" (excluyendo datos de usuario).
-app_datas = [("kyo.ico", ".")]
+# Empaquetar TODO el árbol de la app bajo "HEApp" (excluyendo datos de usuario).
+app_datas = [("he.ico", ".")]
 for root, _dirs, files in os.walk(APP_SRC):
     parts = os.path.normpath(root).split(os.sep)
-    if "KYO_data" in parts:
+    if "KYO_data" in parts or "HE_data" in parts:
         continue
     for f in files:
         src = os.path.join(root, f)
         rel = os.path.relpath(root, APP_SRC)
-        dest = "KYOApp" if rel == "." else os.path.join("KYOApp", rel)
+        dest = "HEApp" if rel == "." else os.path.join("HEApp", rel)
         app_datas.append((src, dest))
 
 a = Analysis(
@@ -50,7 +50,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="KYO-Setup",
+    name="HE-Setup",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -62,5 +62,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="kyo.ico",
+    icon="he.ico",
 )

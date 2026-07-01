@@ -1,4 +1,4 @@
-"""TradeSense commercial lead engine for KYO."""
+"""TradeSense commercial lead engine for Human Edge."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def build_tradesense(
     marketpulse: list[dict] | None = None,
     use_ai: bool = True,
 ) -> dict:
-    """Build prioritized commercial leads from all currently available KYO signals."""
+    """Build prioritized commercial leads from all currently available Human Edge signals."""
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     clients = clients or []
     operations = operations or []
@@ -148,7 +148,7 @@ def local_ai_tradesense_summary(leads: list[dict]) -> str | None:
             f"{lead['summary']} Accion: {lead['recommendedAction']}"
         )
     text = "\n".join(prompt)
-    provider = os.environ.get("KYO_AI_PROVIDER", "ollama").strip().lower()
+    provider = (os.environ.get("HE_AI_PROVIDER") or os.environ.get("KYO_AI_PROVIDER") or "ollama").strip().lower()
     return _call_groq(text) if provider == "groq" else _call_ollama(text)
 
 
@@ -272,7 +272,7 @@ def _call_groq(prompt: str) -> str | None:
     key = os.environ.get("GROQ_API_KEY", "").strip()
     if not key:
         return None
-    model = os.environ.get("GROQ_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or "llama-3.3-70b-versatile"
+    model = os.environ.get("GROQ_MODEL") or os.environ.get("HE_LOCAL_AI_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or "llama-3.3-70b-versatile"
     payload = {
         "model": model,
         "temperature": 0.22,

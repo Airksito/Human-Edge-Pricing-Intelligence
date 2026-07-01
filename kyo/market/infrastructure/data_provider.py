@@ -1,4 +1,4 @@
-"""KYO — Market data service for the "Contexto de mercado" card.
+"""Human Edge — Market data service for the "Contexto de mercado" card.
 
 Provides live FX market context for {USD,EUR,JPY,GBP}/PEN from Twelve Data,
 with an ExchangeRate-API spot fallback and a final mock fallback so the UI
@@ -599,7 +599,7 @@ def fetch_sunat() -> dict | None:
                   data.get("fecha"), "https://www.sunat.gob.pe")
 
 
-# Registry — KYO now prioritizes digital exchange-house compra/venta for USD/PEN.
+# Registry — Human Edge now prioritizes digital exchange-house compra/venta for USD/PEN.
 # SUNAT remains available as a helper but is not queried at startup because that
 # legacy public endpoint is rate-limited and does not represent the trader's
 # buy/sell quote surface.

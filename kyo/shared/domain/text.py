@@ -1,4 +1,4 @@
-"""Shared helper utilities for KYO."""
+"""Shared helper utilities for Human Edge."""
 
 import unicodedata
 

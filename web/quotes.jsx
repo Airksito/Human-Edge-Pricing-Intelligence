@@ -3,7 +3,7 @@
 const { useState: useStateQ, useMemo: useMemoQ, useCallback: useCbQ, useEffect: useEffectQ } = React;
 
 /* ---- helpers ---- */
-/* Fecha estándar KYO: "25-Jun-2026" (delega en el formateador global). */
+/* Fecha estándar Human Edge: "25-Jun-2026" (delega en el formateador global). */
 function qShortDate(value) {
   return (window.KYO && window.KYO.fmt && window.KYO.fmt.date)
     ? window.KYO.fmt.date(value)
@@ -232,7 +232,7 @@ function GlobalQuoteCapture({ clients, onSaved }) {
         <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Notas IA — captura rápida de cotizaciones</h3>
       </div>
       <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--muted)" }}>
-        Escribe la cotización en una línea (cliente, producto, TC o spread, volumen, qué pasó). KYO detecta el cliente, arma la tarjeta y tú confirmas antes de guardar.
+        Escribe la cotización en una línea (cliente, producto, TC o spread, volumen, qué pasó). Human Edge detecta el cliente, arma la tarjeta y tú confirmas antes de guardar.
       </p>
       <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
         <div style={{ position: "relative", flex: 1 }}>
@@ -326,7 +326,7 @@ function QuotesView({ navigate, initialSection }) {
         saveQuotesCache(rows);
         setDbQuotes(rows.map(mapDbQuote));
       }
-    } catch (e) { console.warn("[KYO] quotes db:", e.message); }
+    } catch (e) { console.warn("[HE] quotes db:", e.message); }
   }, []);
   useEffectQ(() => { refetchDb(); }, []);
 
@@ -418,7 +418,7 @@ function QuotesView({ navigate, initialSection }) {
             return next;
           });
         }
-      } catch (e) { console.warn("[KYO] estado:", e.message); }
+      } catch (e) { console.warn("[HE] estado:", e.message); }
     } else {
       setLocalStatus(prev => ({ ...prev, [q.id]: newStatus }));
     }
@@ -436,7 +436,7 @@ function QuotesView({ navigate, initialSection }) {
     try {
       const d = await fetch("/api/quotes/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: q.id }) }).then(r => r.json());
       if (!d.ok) throw new Error("No se pudo eliminar");
-    } catch (e) { console.warn("[KYO] eliminar cotización:", e.message); refetchDb(); }
+    } catch (e) { console.warn("[HE] eliminar cotización:", e.message); refetchDb(); }
   }, [refetchDb]);
 
   // Guardar edición completa de una cotización persistida
@@ -490,8 +490,8 @@ function QuotesView({ navigate, initialSection }) {
       setFormError("");
       setForm({ clientCU: "", product: "Spot", tipo: "Compra", pair: "USD/PEN", spread: "", tc: "", volume: "", trader: defaultTrader, channel: "Mesa de dinero", estado: "Pendiente", notes: "", fecha: new Date().toISOString().slice(0, 10) }); // pair siempre USD/PEN
     } catch (e) {
-      console.warn("[KYO] guardar cotización:", e.message);
-      setFormError(e.message || "No se pudo guardar. Verifica que el servidor KYO esté corriendo.");
+      console.warn("[HE] guardar cotización:", e.message);
+      setFormError(e.message || "No se pudo guardar. Verifica que el servidor de Human Edge esté corriendo.");
     }
     setSavingForm(false);
   }, [form, clients, dbQuotes]);

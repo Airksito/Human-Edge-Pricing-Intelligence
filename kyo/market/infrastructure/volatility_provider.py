@@ -2,8 +2,8 @@
 
 Today (no API key): daily realized volatility from the free, no-key
 currency-api CDN history (one snapshot per day, fetched in parallel and
-cached). When a market-data API key becomes available, set KYO_VOL_API_KEY
-(or TWELVE_DATA_API_KEY) and plug the provider into `_provider_history` —
+cached). When a market-data API key becomes available, set HE_VOL_API_KEY
+(or legacy KYO_VOL_API_KEY / TWELVE_DATA_API_KEY) and plug the provider into `_provider_history` —
 everything downstream (regime, premium, pricing) stays the same.
 
 Outputs are deliberately desk-friendly:
@@ -99,7 +99,7 @@ def _fetch_day(day: date) -> tuple[str, float] | None:
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "KYO-vol/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "HumanEdge-vol/1.0"})
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT, context=_ssl_context()) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             pen = (data.get("usd") or {}).get("pen")
@@ -123,9 +123,9 @@ def _free_history(days: int = HISTORY_DAYS) -> list[tuple[str, float]]:
 
 def _provider_history(days: int = HISTORY_DAYS) -> list[tuple[str, float]] | None:
     """Future paid/keyed provider hook (e.g. Twelve Data daily series). Returns
-    None until KYO_VOL_API_KEY / TWELVE_DATA_API_KEY is configured AND a
+    None until HE_VOL_API_KEY / KYO_VOL_API_KEY / TWELVE_DATA_API_KEY is configured AND a
     provider implementation is wired here."""
-    key = os.environ.get("KYO_VOL_API_KEY") or os.environ.get("TWELVE_DATA_API_KEY")
+    key = os.environ.get("HE_VOL_API_KEY") or os.environ.get("KYO_VOL_API_KEY") or os.environ.get("TWELVE_DATA_API_KEY")
     if not key:
         return None
     # TODO(api-key): implement provider fetch (daily USD/PEN closes) when the
@@ -144,7 +144,7 @@ def get_vol_context(use_cache: bool = True) -> dict:
             history = _free_history()
         ctx = compute_vol_stats(history)
         ctx["source"] = source
-        ctx["keyConfigured"] = bool(os.environ.get("KYO_VOL_API_KEY") or os.environ.get("TWELVE_DATA_API_KEY"))
+        ctx["keyConfigured"] = bool(os.environ.get("HE_VOL_API_KEY") or os.environ.get("KYO_VOL_API_KEY") or os.environ.get("TWELVE_DATA_API_KEY"))
     except Exception as exc:
         ctx = {"available": False, "reason": repr(exc), "regime": "No disponible",
                "volPremiumBps": 0, "dailyVolPct": None, "annualizedVolPct": None,

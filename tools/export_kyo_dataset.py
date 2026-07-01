@@ -1,4 +1,4 @@
-"""Exporta localmente todos los outputs procesados de KYO a un solo Excel.
+"""Exporta localmente todos los outputs procesados de Human Edge a un solo Excel.
 
 Ejemplos:
     python tools/export_kyo_dataset.py data/demo_operations.xlsx
@@ -59,8 +59,8 @@ def compile_file(input_path: Path, output_path: Path, calendar_days: int = 31) -
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compila todos los outputs de KYO en un Excel")
-    parser.add_argument("input", type=Path, help="Libro Excel/CSV de operaciones que procesa KYO")
+    parser = argparse.ArgumentParser(description="Compila todos los outputs de Human Edge en un Excel")
+    parser.add_argument("input", type=Path, help="Libro Excel/CSV de operaciones que procesa Human Edge")
     parser.add_argument("--output", "-o", type=Path, default=None, help="Ruta del .xlsx resultante")
     parser.add_argument("--calendar-days", type=int, default=31, help="Dias calendario futuros a exportar")
     args = parser.parse_args()
@@ -68,7 +68,7 @@ def main() -> None:
     if not args.input.exists():
         parser.error(f"No existe el archivo: {args.input}")
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
-    output = args.output or Path(f"kyo_dataset_compilado_{stamp}.xlsx")
+    output = args.output or Path(f"he_dataset_compilado_{stamp}.xlsx")
     compile_file(args.input, output, args.calendar_days)
 
 

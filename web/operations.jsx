@@ -55,7 +55,7 @@ function OperationsView({ navigate, embedded }) {
       setServerTotal(d.total || 0);
       setServerPages(d.pages || 1);
       setServerStats(d.stats || { volumenTotal: 0, spreadPromedio: 0, clientesUnicos: 0 });
-    } catch (e) { console.warn("[KYO] ops:", e.message); }
+    } catch (e) { console.warn("[HE] ops:", e.message); }
     finally { setServerLoading(false); }
   }, [isUploaded, filterClient, filterProduct, filterTrader, search, PAGE_SIZE]);
 

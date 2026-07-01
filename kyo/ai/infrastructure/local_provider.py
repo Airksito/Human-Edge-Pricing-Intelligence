@@ -1,6 +1,6 @@
-"""Local AI runtime integration for KYO.
+"""Local AI runtime integration for Human Edge.
 
-This module is the single contract for the bundled app: KYO prefers Ollama
+This module is the single contract for the bundled app: Human Edge prefers Ollama
 with the recommended small model, reports readiness to the UI, and can pull
 the model when Ollama is already installed on the target computer.
 """
@@ -37,7 +37,7 @@ DEFAULT_MANIFEST = {
 
 
 def manifest() -> dict[str, Any]:
-    """Return the versioned local-AI contract shipped with KYO."""
+    """Return the versioned local-AI contract shipped with Human Edge."""
     data = dict(DEFAULT_MANIFEST)
     try:
         with open(MANIFEST_PATH, encoding="utf-8") as fh:
@@ -65,16 +65,19 @@ class LocalAIConfig:
 
 
 def get_config() -> LocalAIConfig:
-    """Return KYO's local AI config, with product defaults baked in."""
-    provider = os.environ.get("KYO_AI_PROVIDER", DEFAULT_PROVIDER).strip().lower() or DEFAULT_PROVIDER
-    url = os.environ.get("KYO_LOCAL_AI_URL") or os.environ.get("OLLAMA_HOST") or DEFAULT_URL
-    model = os.environ.get("KYO_LOCAL_AI_MODEL") or os.environ.get("OLLAMA_MODEL") or DEFAULT_MODEL
+    """Return Human Edge's local AI config, with product defaults baked in."""
+    provider = (os.environ.get("HE_AI_PROVIDER") or os.environ.get("KYO_AI_PROVIDER") or DEFAULT_PROVIDER).strip().lower() or DEFAULT_PROVIDER
+    url = os.environ.get("HE_LOCAL_AI_URL") or os.environ.get("KYO_LOCAL_AI_URL") or os.environ.get("OLLAMA_HOST") or DEFAULT_URL
+    model = os.environ.get("HE_LOCAL_AI_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or os.environ.get("OLLAMA_MODEL") or DEFAULT_MODEL
     return LocalAIConfig(provider=provider, url=url.rstrip("/"), model=model)
 
 
 def configure_environment() -> LocalAIConfig:
     """Set defaults early so PyInstaller builds behave like dev without .env."""
     cfg = get_config()
+    os.environ.setdefault("HE_AI_PROVIDER", cfg.provider)
+    os.environ.setdefault("HE_LOCAL_AI_URL", cfg.url)
+    os.environ.setdefault("HE_LOCAL_AI_MODEL", cfg.model)
     os.environ.setdefault("KYO_AI_PROVIDER", cfg.provider)
     os.environ.setdefault("KYO_LOCAL_AI_URL", cfg.url)
     os.environ.setdefault("KYO_LOCAL_AI_MODEL", cfg.model)
@@ -154,7 +157,7 @@ def status() -> dict[str, Any]:
     if server and not model_installed:
         warnings.append(f"Modelo {cfg.model} no descargado todavia.")
     if not command:
-        warnings.append("CLI de Ollama no encontrado; instala Ollama para preparar el modelo desde KYO.")
+        warnings.append("CLI de Ollama no encontrado; instala Ollama para preparar el modelo desde Human Edge.")
     ready = bool(server and model_installed)
     return {
         "ok": True,
@@ -174,7 +177,7 @@ def status() -> dict[str, Any]:
         "autoBootstrap": auto_bootstrap_enabled(),
         "bootstrapPhase": bootstrap_phase(),
         "repoPortable": True,
-        "setupCommand": (contract.get("install") or {}).get("repoSetup", "python3 tools/setup_kyo.py --with-ai"),
+        "setupCommand": (contract.get("install") or {}).get("repoSetup", "run.bat"),
         "warnings": warnings,
     }
 
@@ -215,7 +218,7 @@ def _ssl_ctx() -> "ssl.SSLContext | None":
 def _download_file(url: str, dest: str, timeout: int = 180) -> None:
     """Descarga url→dest. Igual que market_data: ante un proxy corporativo con
     MITM (certificado no confiable) cae a SSL no verificado en vez de fallar."""
-    req = urllib.request.Request(url, headers={"User-Agent": "KYO/2.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "HumanEdge/2.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_ssl_ctx()) as r, open(dest, "wb") as fh:
             shutil.copyfileobj(r, fh)
@@ -273,7 +276,9 @@ def ensure_ollama_installed(timeout_seconds: int = 600) -> str | None:
 
 
 def auto_bootstrap_enabled() -> bool:
-    raw = os.environ.get("KYO_LOCAL_AI_AUTO_BOOTSTRAP")
+    raw = os.environ.get("HE_LOCAL_AI_AUTO_BOOTSTRAP")
+    if raw is None:
+        raw = os.environ.get("KYO_LOCAL_AI_AUTO_BOOTSTRAP")
     if raw is not None:
         return raw.strip().lower() not in {"0", "false", "no", "off"}
     return bool(manifest().get("autoBootstrap", False))
@@ -295,7 +300,7 @@ def schedule_bootstrap_if_enabled() -> bool:
         except Exception:
             pass
 
-    threading.Thread(target=_runner, name="kyo-local-ai-bootstrap", daemon=True).start()
+    threading.Thread(target=_runner, name="he-local-ai-bootstrap", daemon=True).start()
     return True
 
 

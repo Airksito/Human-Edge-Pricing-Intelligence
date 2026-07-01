@@ -1,11 +1,11 @@
-"""launcher.py — Punto de entrada de escritorio de KYO.
+"""launcher.py — Punto de entrada de escritorio de Human Edge.
 
 Arranca el servidor FastAPI en un puerto LIBRE (elegido automáticamente, así
-nunca choca con otro programa) y abre KYO en una ventana nativa de Windows
+nunca choca con otro programa) y abre Human Edge en una ventana nativa de Windows
 (WebView2). Sin consola negra, sin navegador, sin URL: para el usuario es una
 app normal que se abre con doble clic.
 
-Se empaqueta como KYO.exe con PyInstaller (ver KYO.spec).
+Se empaqueta como HE.exe con PyInstaller (ver HE.spec).
 """
 
 from __future__ import annotations
@@ -57,16 +57,16 @@ _LOADING_HTML = """<!doctype html><html><head><meta charset="utf-8">
     font-family:'Segoe UI',system-ui,sans-serif;}}
   .wrap{{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}}
   .logo{{width:64px;height:64px;border-radius:16px;background:#05BE50;display:grid;place-items:center;
-    font-size:34px;font-weight:800;color:#0E1726;box-shadow:0 8px 30px rgba(5,190,80,.35)}}
+    font-size:26px;font-weight:900;color:#fff;box-shadow:0 8px 30px rgba(5,190,80,.35)}}
   .name{{font-size:22px;font-weight:800;letter-spacing:-.01em}}
   .sub{{font-size:13px;color:#8b98ad}}
   .bar{{width:200px;height:4px;border-radius:99px;background:#1e2a3d;overflow:hidden;margin-top:6px}}
   .bar > div{{height:100%;width:40%;border-radius:99px;background:#05BE50;animation:slide 1.1s ease-in-out infinite}}
   @keyframes slide{{0%{{transform:translateX(-120%)}}100%{{transform:translateX(320%)}}}}
 </style></head><body><div class="wrap">
-  <div class="logo">K</div>
-  <div class="name">KYO</div>
-  <div class="sub" id="msg">Iniciando KYO…</div>
+  <div class="logo">HE</div>
+  <div class="name">Human Edge</div>
+  <div class="sub" id="msg">Iniciando Human Edge...</div>
   <div class="bar"><div></div></div>
 </div><script>
   var target="{target}", health="{health}", tries=0;
@@ -108,7 +108,7 @@ def _force_direct_proxy_in_webview() -> None:
     ya evita el proxy por la regla <local> del sistema)."""
     try:
         from webview.platforms import edgechromium as ec
-        if getattr(ec, "_kyo_direct_proxy", False):
+        if getattr(ec, "_he_direct_proxy", False):
             return
         extra = ' --proxy-server="direct://" --proxy-bypass-list="<-loopback>;localhost;127.0.0.1"'
         orig_init = ec.EdgeChrome.__init__
@@ -125,7 +125,7 @@ def _force_direct_proxy_in_webview() -> None:
                 pass
 
         ec.EdgeChrome.__init__ = patched_init
-        ec._kyo_direct_proxy = True
+        ec._he_direct_proxy = True
     except Exception:
         pass
 
@@ -140,12 +140,12 @@ def _port_available(port: int) -> bool:
 
 
 def _run_browser() -> None:
-    """Modo por defecto: igual que run.bat — consola con logs + abre KYO en el
+    """Modo por defecto: igual que run.bat — consola con logs + abre Human Edge en el
     navegador del sistema en localhost (que el proxy corporativo SÍ exime). Sin
     ventana embebida, sin instalación: doble clic y listo."""
     import webbrowser
     port = 8502 if _port_available(8502) else _free_port()
-    url = f"http://localhost:{port}/KYO.html"
+    url = f"http://localhost:{port}/HE.html"
 
     def _open_when_ready():
         if _wait_until_ready(port, timeout=120):
@@ -157,10 +157,10 @@ def _run_browser() -> None:
     threading.Thread(target=_open_when_ready, daemon=True).start()
 
     print("=" * 60)
-    print("  KYO — Pricing Intelligence")
+    print("  HE: Human Edge — Pricing Intelligence")
     print("  Iniciando servidor... el navegador se abrira solo en unos segundos.")
     print(f"  Si no abre, entra manualmente a:  {url}")
-    print("  Deja ESTA ventana abierta mientras uses KYO (cierrala para apagarlo).")
+    print("  Deja ESTA ventana abierta mientras uses Human Edge (cierrala para apagarlo).")
     print("=" * 60)
 
     # uvicorn en primer plano: la consola muestra los logs (como run.bat).
@@ -168,7 +168,7 @@ def _run_browser() -> None:
 
 
 def _run_desktop() -> None:
-    """Modo ventana nativa (WebView2). Opcional: KYO_DESKTOP=1."""
+    """Modo ventana nativa (WebView2). Opcional: HE_DESKTOP=1."""
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         '--proxy-server="direct://" --proxy-bypass-list="<-loopback>;localhost;127.0.0.1"',
@@ -176,14 +176,14 @@ def _run_desktop() -> None:
     port = _free_port()
     server = _ServerThread(port)
     server.start()
-    app_url = f"http://localhost:{port}/KYO.html"
+    app_url = f"http://localhost:{port}/HE.html"
     health = f"http://localhost:{port}/api/health"
 
     import webview
     _force_direct_proxy_in_webview()
     loading = _LOADING_HTML.format(target=app_url, health=health)
     webview.create_window(
-        "KYO — Pricing Intelligence", html=loading,
+        "HE: Human Edge — Pricing Intelligence", html=loading,
         width=1380, height=880, min_size=(1024, 680), confirm_close=False,
     )
     webview.start()
@@ -192,16 +192,16 @@ def _run_desktop() -> None:
 
 def main() -> None:
     # Hook de prueba: valida el arranque del server sin abrir nada.
-    if os.environ.get("KYO_NO_WINDOW") == "1":
+    if os.environ.get("HE_NO_WINDOW") == "1" or os.environ.get("KYO_NO_WINDOW") == "1":
         port = _free_port()
         server = _ServerThread(port)
         server.start()
         ready = _wait_until_ready(port, timeout=120)
-        print(f"KYO_READY={ready} URL=http://localhost:{port}/KYO.html")
+        print(f"HE_READY={ready} URL=http://localhost:{port}/HE.html")
         server.stop()
         return
 
-    if os.environ.get("KYO_DESKTOP") == "1":
+    if os.environ.get("HE_DESKTOP") == "1" or os.environ.get("KYO_DESKTOP") == "1":
         _run_desktop()
     else:
         _run_browser()

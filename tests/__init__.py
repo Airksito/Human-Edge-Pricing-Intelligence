@@ -1,1 +1,1 @@
-"""Pruebas de regresión y arquitectura de KYO."""
+"""Pruebas de regresión y arquitectura de Human Edge."""

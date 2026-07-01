@@ -1,4 +1,4 @@
-"""config.py — Todos los constantes de KYO2 en un solo lugar."""
+"""config.py — Constantes de Human Edge en un solo lugar."""
 
 import sys
 from pathlib import Path
@@ -12,10 +12,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR))
 
 # DATA_DIR: datos persistentes y ESCRIBIBLES (db, uploads, modelos, logs).
-# En el .exe se guardan junto al ejecutable (carpeta "KYO_data"), nunca dentro
+# En el .exe se guardan junto al ejecutable (carpeta "HE_data"), nunca dentro
 # del bundle temporal que PyInstaller borra al cerrar.
 if _FROZEN:
-    DATA_DIR = Path(sys.executable).parent / "KYO_data"
+    new_data_dir = Path(sys.executable).parent / "HE_data"
+    legacy_data_dir = Path(sys.executable).parent / "KYO_data"
+    DATA_DIR = legacy_data_dir if legacy_data_dir.exists() and not new_data_dir.exists() else new_data_dir
 else:
     DATA_DIR = ROOT_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)   # garantizar que exista (logs, db, ...)

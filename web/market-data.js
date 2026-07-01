@@ -1,5 +1,5 @@
 /* ============================================================
-   KYO — Market Data Service
+   Human Edge — Market Data Service
    Fetches FX data from ExchangeRate-API (free, no key).
    Calculates derived fields: volatility, liquidity, session, etc.
    ============================================================ */
@@ -109,7 +109,7 @@
         return { spot: data.rates.PEN, source: "ExchangeRate-API", timestamp: data.time_last_update_utc || new Date().toISOString() };
       }
     } catch (e) {
-      console.warn("[KYO Market] ExchangeRate-API failed for " + pair + ":", e.message);
+      console.warn("[HE Market] ExchangeRate-API failed for " + pair + ":", e.message);
     }
     return null;
   }
@@ -144,7 +144,7 @@
         }
       }
     } catch (e) {
-      console.warn("[KYO] internal market API unavailable, using client fallback:", e.message);
+      console.warn("[HE] internal market API unavailable, using client fallback:", e.message);
     }
 
     const demo = DEMO_MARKET[pair] || DEMO_MARKET["USD/PEN"];
@@ -210,7 +210,7 @@
         }
       }
     } catch (e) {
-      console.warn("[KYO] fintech rates unavailable:", e.message);
+      console.warn("[HE] fintech rates unavailable:", e.message);
     }
     return { houses: [], bestBuy: null, bestSell: null, source: "No disponible" };
   }

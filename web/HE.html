@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Human Edge — Pricing Intelligence</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2" />
+  <link rel="alternate icon" type="image/x-icon" href="favicon.ico?v=2" />
+  <link rel="shortcut icon" href="favicon.ico?v=2" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="root"></div>
+
+  <!-- Data + engine (plain JS, no JSX) -->
+  <script src="market-data.js"></script>
+  <script src="data.js"></script>
+
+  <!-- React (vendored locally — fully self-contained, no external CDN) -->
+  <script src="vendor/react.development.js"></script>
+  <script src="vendor/react-dom.development.js"></script>
+  <script src="vendor/babel.min.js"></script>
+
+  <!-- Tweaks panel -->
+  <script type="text/babel" src="tweaks-panel.jsx"></script>
+
+  <!-- Shared UI primitives -->
+  <script type="text/babel" src="ui.jsx"></script>
+
+  <!-- Shell (sidebar, topbar, ticker) -->
+  <script type="text/babel" src="shell.jsx"></script>
+
+  <!-- Market panel -->
+  <script type="text/babel" src="market.jsx"></script>
+
+  <!-- Views -->
+  <script type="text/babel" src="client.jsx"></script>
+  <script type="text/babel" src="calendar.jsx"></script>
+  <script type="text/babel" src="home.jsx"></script>
+  <script type="text/babel" src="marketpulse.jsx"></script>
+  <script type="text/babel" src="simulator.jsx"></script>
+  <script type="text/babel" src="account.jsx"></script>
+  <script type="text/babel" src="datasources.jsx?v=20260624-compiled-export"></script>
+  <script type="text/babel" src="settings.jsx"></script>
+  <script type="text/babel" src="quotes.jsx"></script>
+  <script type="text/babel" src="operations.jsx"></script>
+
+  <!-- App root -->
+  <script type="text/babel">
+    const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+      "accentHue": "green",
+      "density": "balanced"
+    }/*EDITMODE-END*/;
+
+    function ProfileOnboarding({ onDone }) {
+      const defaultTrader = (window.KYO.TRADERS || [])[0] || "";
+      const [step, setStep] = React.useState(1); // 1=fuente de datos, 2=perfil/cartera
+      const [form, setForm] = React.useState({ name: "", team: "Banca Corporativa", position: "Trader", portfolioName: defaultTrader });
+      const [uploading, setUploading] = React.useState(false);
+      const [uploadError, setUploadError] = React.useState(null);
+      const [dragOver, setDragOver] = React.useState(false);
+      const [loadedData, setLoadedData] = React.useState(null); // datos reales ya cargados en el server
+      const fileInputRef = React.useRef(null);
+
+      // Al abrir, detectar si el server ya tiene un dataset real listo (restaurado
+      // de una carga previa) para ofrecer "Continuar con los datos cargados".
+      React.useEffect(() => {
+        fetch("/api/data/upload-status").then(r => r.json()).then(async d => {
+          if (d && d.status === "ready" && d.filename) {
+            let meta = {};
+            try {
+              const state = await fetch("/api/data/state").then(r => r.json());
+              meta = state.meta || {};
+            } catch (e) {}
+            setLoadedData({ filename: d.filename, latestDate: meta.latest_date, rows: meta.clean_rows });
+          }
+        }).catch(() => {});
+      }, []);
+
+      const continueWithLoaded = () => {
+        localStorage.setItem("kyo_data_mode", "uploaded");
+        if (loadedData && loadedData.filename) localStorage.setItem("kyo_data_filename", loadedData.filename);
+        if (window.KYO.dataStore) window.KYO.dataStore.mode = "uploaded";
+        window.KYO.uploadProcessing = true;
+        setForm(prev => ({ ...prev, portfolioName: "__all__" }));
+        setStep(2);
+      };
+
+      const update = (k, v) => setForm(prev => {
+        const next = { ...prev, [k]: v };
+        if (k === "position" && v === "Analista" && !next.portfolioName) next.portfolioName = "__all__";
+        if (k === "position" && v === "Trader" && next.portfolioName === "__all__") next.portfolioName = defaultTrader;
+        return next;
+      });
+      const portfolioOptions = window.KYO.getPortfolioOptions ? window.KYO.getPortfolioOptions() : (window.KYO.TRADERS || []);
+      const canSave = form.name.trim().length >= 2 && !!form.portfolioName;
+      const inputStyle = { height: 42, padding: "0 13px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 14, fontFamily: "var(--font)", outline: "none" };
+      const labelStyle = { fontSize: 12, fontWeight: 700, color: "var(--ink-2)" };
+
+      const readFileBase64 = (file) => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+        reader.onload = () => {
+          const value = String(reader.result || "");
+          resolve(value.includes(",") ? value.split(",")[1] : value);
+        };
+        reader.readAsDataURL(file);
+      });
+
+      const handleExcelUpload = async (file) => {
+        if (!file) return;
+        setUploading(true);
+        setUploadError(null);
+        try {
+          // El backend espera un archivo multipart y procesa en segundo plano,
+          // devolviendo {status:"processing"}. La pantalla de carga luego hace
+          // poll de /api/data/upload-status hasta que esté listo.
+          const fd = new FormData();
+          fd.append("file", file, file.name);
+          const resp = await fetch("/api/data/upload", { method: "POST", body: fd });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
+          // Upload no bloqueante: el server procesa en segundo plano. Marcamos el
+          // modo y pasamos al login; Human Edge mostrará una pantalla de carga hasta que
+          // el dataset esté listo (las carteras reales aparecen al terminar).
+          localStorage.setItem("kyo_data_mode", "uploaded");
+          if (data.filename) localStorage.setItem("kyo_data_filename", data.filename);
+          if (window.KYO.dataStore) window.KYO.dataStore.mode = "uploaded";
+          window.KYO.uploadProcessing = true;
+          setForm(prev => ({ ...prev, portfolioName: "__all__" }));
+          setStep(2);
+        } catch (err) {
+          setUploadError(err.message || "Error procesando el archivo.");
+        } finally {
+          setUploading(false);
+        }
+      };
+
+      // ---- Step 1: data source selection ----
+      if (step === 1) {
+        return (
+          <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "var(--bg)", padding: 24 }}>
+            <div className="card fade-up" style={{ width: "min(560px, 100%)", padding: 28 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 18 }}>
+                <Logo />
+              </div>
+              <div className="eyebrow">Paso 1 de 2</div>
+              <h1 style={{ margin: "6px 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.01em" }}>¿Con qué datos trabajar?</h1>
+              <p style={{ margin: "0 0 24px", fontSize: 14, color: "var(--muted)", lineHeight: 1.5 }}>
+                Puedes explorar Human Edge con datos demo o cargar tu propio Excel de operaciones.
+              </p>
+
+              {/* Datos ya cargados (restaurados de una sesión previa) */}
+              {loadedData && (
+                <button onClick={continueWithLoaded}
+                  style={{ width: "100%", display: "flex", alignItems: "center", gap: 16, padding: "18px 20px", marginBottom: 12, borderRadius: 14, border: "1px solid var(--green)", background: "var(--green-tint)", textAlign: "left", cursor: "pointer", transition: "box-shadow .15s" }}
+                  onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; }}
+                  onMouseLeave={e => { e.currentTarget.style.boxShadow = "none"; }}>
+                  <span style={{ width: 44, height: 44, borderRadius: 12, flexShrink: 0, display: "grid", placeItems: "center", background: "var(--green)", color: "#fff" }}>
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M20 6L9 17l-5-5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                  </span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 3 }}>Usar datos reales precargados</div>
+                    <div style={{ fontSize: 13, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {loadedData.filename}{loadedData.latestDate ? " · hasta " + loadedData.latestDate : ""}{loadedData.rows ? " · " + loadedData.rows.toLocaleString() + " ops" : ""}
+                    </div>
+                  </div>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" style={{ color: "var(--green-700)", flexShrink: 0 }}><path d="M9 18l6-6-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                </button>
+              )}
+
+              {/* Demo option */}
+              <button onClick={() => { window.KYO.dataStore.resetDemo(); setForm(prev => ({ ...prev, portfolioName: defaultTrader })); setStep(2); }}
+                style={{ width: "100%", display: "flex", alignItems: "center", gap: 16, padding: "18px 20px", marginBottom: 12, borderRadius: 14, border: "1px solid var(--line)", background: "var(--surface)", textAlign: "left", cursor: "pointer", transition: "box-shadow .15s, border-color .15s" }}
+                onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.borderColor = "var(--green)"; }}
+                onMouseLeave={e => { e.currentTarget.style.boxShadow = "none"; e.currentTarget.style.borderColor = "var(--line)"; }}>
+                <span style={{ width: 44, height: 44, borderRadius: 12, flexShrink: 0, display: "grid", placeItems: "center", background: "var(--green-tint)", color: "var(--green-700)" }}>
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M3 3h18v18H3zM3 9h18M9 21V9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                </span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 3 }}>Continuar con datos demo</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>12 clientes peruanos ficticios con historial de cotizaciones y operaciones sintéticas.</div>
+                </div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" style={{ color: "var(--muted-2)", flexShrink: 0 }}><path d="M9 18l6-6-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              </button>
+
+              {/* Excel upload option */}
+              <div style={{ borderRadius: 14, border: "1px solid var(--line)", background: "var(--surface)", overflow: "hidden" }}>
+                <div style={{ padding: "18px 20px 14px", display: "flex", alignItems: "flex-start", gap: 16 }}>
+                  <span style={{ width: 44, height: 44, borderRadius: 12, flexShrink: 0, display: "grid", placeItems: "center", background: "#EEF4FF", color: "var(--blue)" }}>
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M12 18v-6M9 15l3 3 3-3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                  </span>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 3 }}>Actualizar datos reales</div>
+                    <div style={{ fontSize: 13, color: "var(--muted)" }}>Carga un nuevo detalle de operaciones para reemplazar y actualizar el historial real.</div>
+                  </div>
+                </div>
+                <div
+                  onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                  onDragLeave={() => setDragOver(false)}
+                  onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files[0]; if (f) handleExcelUpload(f); }}
+                  style={{ margin: "0 20px 16px", borderRadius: 10, border: "2px dashed " + (dragOver ? "var(--green)" : "var(--line)"), background: dragOver ? "var(--green-tint)" : "var(--bg)", padding: "20px 16px", textAlign: "center", transition: "all .15s", cursor: "pointer" }}
+                  onClick={() => fileInputRef.current && fileInputRef.current.click()}>
+                  <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={e => { const f = e.target.files[0]; if (f) handleExcelUpload(f); }} />
+                  {uploading ? (
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, color: "var(--muted)" }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" style={{ animation: "spin 1s linear infinite" }}><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>
+                      Procesando archivo…
+                    </div>
+                  ) : (
+                    <div style={{ color: "var(--muted)", fontSize: 13.5 }}>
+                      <div style={{ fontWeight: 600, marginBottom: 4, color: "var(--ink-2)" }}>Arrastra tu archivo aquí o haz clic para seleccionar</div>
+                      <div>.xlsx · .xls · .csv</div>
+                    </div>
+                  )}
+                </div>
+                {uploadError && (
+                  <div style={{ margin: "0 20px 16px", padding: "10px 14px", borderRadius: 8, background: "color-mix(in srgb, var(--reject) 10%, #fff)", color: "var(--reject)", fontSize: 13, fontWeight: 600 }}>
+                    {uploadError}
+                  </div>
+                )}
+              </div>
+
+              <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+            </div>
+          </div>
+        );
+      }
+
+      // ---- Step 2: profile + portfolio form ----
+      return (
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "var(--bg)", padding: 24 }}>
+          <div className="card fade-up" style={{ width: "min(560px, 100%)", padding: 28 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 18 }}>
+              <Logo />
+            </div>
+            <div className="eyebrow">Paso 2 de 2 · Login operativo</div>
+            <h1 style={{ margin: "6px 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.01em" }}>Selecciona tu cartera</h1>
+            <p style={{ margin: "0 0 20px", fontSize: 14, color: "var(--muted)", lineHeight: 1.5 }}>
+              La cartera define el universo de datos de tu sesión. Dentro de Human Edge podrás filtrar
+              la sub-cartera de cada ejecutivo; el filtro se propaga a Home, MarketPulse, Leads,
+              Clientes y Cotizador.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, gridColumn: "1 / -1" }}>
+                <label style={labelStyle}>Nombre</label>
+                <input value={form.name} onChange={e => update("name", e.target.value)} placeholder="Tu nombre" autoFocus style={inputStyle} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                <label style={labelStyle}>Equipo</label>
+                <select value={form.team} onChange={e => update("team", e.target.value)} style={inputStyle}>
+                  <option>Banca Empresa</option>
+                  <option>Banca Corporativa</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                <label style={labelStyle}>Puesto</label>
+                <select value={form.position} onChange={e => update("position", e.target.value)} style={inputStyle}>
+                  <option>Trader</option>
+                  <option>Analista</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, gridColumn: "1 / -1" }}>
+                <label style={labelStyle}>Cartera visible</label>
+                <select value={form.portfolioName} onChange={e => update("portfolioName", e.target.value)} style={inputStyle}>
+                  <option value="__all__">Todas las carteras</option>
+                  {!window.KYO.uploadProcessing && portfolioOptions.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+                {window.KYO.uploadProcessing && (
+                  <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Tus carteras aparecerán al terminar de cargar; podrás elegirla desde la barra superior.</span>
+                )}
+              </div>
+            </div>
+            <button disabled={!canSave} onClick={() => {
+              const saved = window.KYO.saveUserProfile({
+                ...form,
+                role: form.position,
+                desk: form.team,
+                traderName: form.portfolioName === "__all__" ? "" : form.portfolioName,
+                showOnlyOwn: form.portfolioName !== "__all__",
+              });
+              window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
+              onDone(saved);
+            }} style={{ width: "100%", height: 46, marginTop: 20, borderRadius: 12, background: canSave ? "var(--green)" : "var(--muted-2)", color: "#fff", fontSize: 14.5, fontWeight: 800 }}>
+              Entrar a Human Edge
+            </button>
+            <button onClick={() => setStep(1)} style={{ marginTop: 14, fontSize: 13, color: "var(--muted)", display: "flex", alignItems: "center", gap: 5 }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M15 18l-6-6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              Cambiar fuente de datos
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    /* ---- Hash router: #/view, #/view/CU, #/view/CU?spread=12&product=Forward
+       Every section of Human Edge has its own URL, so reloading the page (or using
+       back/forward) returns exactly where the trader left off. The last route
+       is also mirrored to localStorage as fallback when the hash is empty. */
+    const ROUTE_VIEWS = ["home", "marketpulse", "clients", "calendar", "quotes", "operations", "simulator", "account", "data", "settings"]; // "operations" redirige a quotes con pestaña Operaciones
+
+    function parseRoute() {
+      const h = String(window.location.hash || "").replace(/^#\/?/, "");
+      if (!h) return null;
+      const [pathPart, queryPart] = h.split("?");
+      const segs = pathPart.split("/").filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (e) { return s; } });
+      if (!ROUTE_VIEWS.includes(segs[0])) return null;
+      if (segs[0] === "clients" && segs[1] === "featured") return { view: "calendar", params: {} };
+      const params = {};
+      if (segs[1]) params.cu = segs[1];
+      if (queryPart) new URLSearchParams(queryPart).forEach((v, k) => {
+        params[k] = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+      });
+      return { view: segs[0], params };
+    }
+
+    function buildRouteHash(view, params = {}) {
+      let h = "#/" + view;
+      if (params.cu) h += "/" + encodeURIComponent(params.cu);
+      const extras = Object.entries(params).filter(([k, v]) => k !== "cu" && v != null && v !== "");
+      if (extras.length) h += "?" + new URLSearchParams(extras.map(([k, v]) => [k, String(v)])).toString();
+      return h;
+    }
+
+    function savedRoute() {
+      try {
+        const r = JSON.parse(localStorage.getItem("kyo_last_route") || "null");
+        if (r && r.view === "clients" && r.params && r.params.cu === "featured") return { view: "calendar", params: {} };
+        return r && ROUTE_VIEWS.includes(r.view) ? r : null;
+      } catch (e) { return null; }
+    }
+
+    /* Pantalla de carga mientras el server procesa el Excel en segundo plano.
+       Aparece tras el login y desaparece cuando el dataset está listo. */
+    function DataLoadingScreen({ filename, error, onUseDemo }) {
+      const steps = ["Leyendo el Excel", "Construyendo perfiles de clientes", "Calculando actividad y spreads", "Preparando modelos e insights"];
+      const [idx, setIdx] = React.useState(0);
+      React.useEffect(() => {
+        if (error) return;
+        const id = setInterval(() => setIdx(i => (i + 1) % steps.length), 1400);
+        return () => clearInterval(id);
+      }, [error]);
+      return (
+        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "var(--bg)", padding: 24 }}>
+          <div className="card fade-up" style={{ width: "min(440px, 100%)", padding: 32, textAlign: "center" }}>
+            <div style={{ display: "flex", justifyContent: "center", marginBottom: 22 }}><Logo /></div>
+            {error ? (
+              <>
+                <div style={{ width: 52, height: 52, borderRadius: 14, display: "inline-grid", placeItems: "center", background: "var(--reject-soft)", color: "var(--reject)", marginBottom: 14 }}>
+                  <Icon name="alert" size={26} strokeWidth={2} />
+                </div>
+                <h2 style={{ margin: "0 0 8px", fontSize: 19, fontWeight: 800 }}>No se pudo procesar el archivo</h2>
+                <p style={{ margin: "0 0 20px", fontSize: 13.5, color: "var(--muted)", lineHeight: 1.5 }}>{error}</p>
+                <button onClick={onUseDemo} style={{ height: 44, padding: "0 22px", borderRadius: 11, background: "var(--green)", color: "#fff", fontSize: 14, fontWeight: 800 }}>Continuar con datos demo</button>
+              </>
+            ) : (
+              <>
+                <div style={{ width: 56, height: 56, margin: "0 auto 20px", position: "relative" }}>
+                  <svg width="56" height="56" viewBox="0 0 56 56" style={{ animation: "spin 1s linear infinite" }}>
+                    <circle cx="28" cy="28" r="22" fill="none" stroke="var(--surface-3)" strokeWidth="5" />
+                    <circle cx="28" cy="28" r="22" fill="none" stroke="var(--green)" strokeWidth="5" strokeLinecap="round" strokeDasharray="138" strokeDashoffset="100" />
+                  </svg>
+                </div>
+                <h2 style={{ margin: "0 0 6px", fontSize: 20, fontWeight: 800 }}>Cargando tus datos…</h2>
+                <p style={{ margin: "0 0 18px", fontSize: 13.5, color: "var(--muted)" }}>
+                  {filename ? <span className="mono" style={{ color: "var(--ink-2)" }}>{filename}</span> : "Procesando operaciones"} · esto puede tardar unos segundos la primera vez.
+                </p>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, textAlign: "left" }}>
+                  {steps.map((s, i) => (
+                    <div key={s} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, color: i <= idx ? "var(--ink-2)" : "var(--muted-2)", fontWeight: i === idx ? 700 : 500 }}>
+                      <span style={{ width: 18, height: 18, borderRadius: 99, flexShrink: 0, display: "grid", placeItems: "center", background: i < idx ? "var(--green)" : i === idx ? "var(--green-soft)" : "var(--surface-3)", color: i < idx ? "#fff" : "var(--green-700)" }}>
+                        {i < idx ? <Icon name="check" size={11} strokeWidth={3} /> : i === idx ? <span className="spin" style={{ display: "grid" }}><Icon name="refresh" size={11} strokeWidth={2.4} /></span> : <span style={{ width: 5, height: 5, borderRadius: 99, background: "var(--muted-2)" }} />}
+                      </span>
+                      {s}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+          </div>
+        </div>
+      );
+    }
+
+    /* Error boundary: si una vista lanza en render, en vez de dejar la app
+       en blanco mostramos una tarjeta y el resto de la UI (sidebar) sigue viva.
+       Se resetea con la prop `resetKey` (la vista activa). */
+    class ViewErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      componentDidCatch(error, info) {
+        try { console.error("[HE] vista falló:", error, info && info.componentStack); } catch (e) {}
+      }
+      componentDidUpdate(prev) {
+        if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
+      }
+      render() {
+        if (!this.state.error) return this.props.children;
+        const msg = (this.state.error && (this.state.error.message || String(this.state.error))) || "Error desconocido";
+        return (
+          <div style={{ minHeight: "60vh", display: "grid", placeItems: "center", padding: 32 }}>
+            <div className="card fade-up" style={{ width: "min(480px, 100%)", padding: 28, textAlign: "center" }}>
+              <div style={{ width: 52, height: 52, borderRadius: 14, display: "inline-grid", placeItems: "center", background: "var(--reject-soft)", color: "var(--reject)", marginBottom: 14 }}>
+                <Icon name="alert" size={26} strokeWidth={2} />
+              </div>
+              <h2 style={{ margin: "0 0 8px", fontSize: 19, fontWeight: 800 }}>Algo salió mal en esta vista</h2>
+              <p style={{ margin: "0 0 18px", fontSize: 13.5, color: "var(--muted)", lineHeight: 1.5 }}>
+                Pudiste haber llegado a un estado sin datos suficientes. Puedes volver al inicio o recargar.
+              </p>
+              <div style={{ display: "flex", gap: 10, justifyContent: "center" }}>
+                <button onClick={() => { this.setState({ error: null }); if (this.props.onHome) this.props.onHome(); }}
+                  style={{ height: 42, padding: "0 20px", borderRadius: 11, background: "var(--green)", color: "#fff", fontSize: 14, fontWeight: 800 }}>
+                  Volver al inicio
+                </button>
+                <button onClick={() => window.location.reload()}
+                  style={{ height: 42, padding: "0 20px", borderRadius: 11, background: "var(--surface-2)", color: "var(--ink-2)", border: "1px solid var(--line)", fontSize: 14, fontWeight: 700 }}>
+                  Recargar
+                </button>
+              </div>
+              <details style={{ marginTop: 16, textAlign: "left" }}>
+                <summary style={{ cursor: "pointer", fontSize: 11.5, color: "var(--muted-2)" }}>Detalle técnico</summary>
+                <pre className="mono" style={{ fontSize: 10.5, color: "var(--muted)", whiteSpace: "pre-wrap", marginTop: 8 }}>{msg}</pre>
+              </details>
+            </div>
+          </div>
+        );
+      }
+    }
+
+    /* Renderiza la vista DENTRO del subárbol del boundary: así cualquier throw
+       de renderView() (incluido el switch) ocurre en un descendiente y SÍ se atrapa. */
+    function ViewHost({ render }) { return render(); }
+
+    function App() {
+      const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+      // Popup mode: opened as a separate browser window for one client's detail.
+      const popupParams = React.useMemo(() => new URLSearchParams(window.location.search), []);
+      const isPopup = popupParams.get("popup") === "1";
+      const initialRoute = React.useMemo(() => {
+        if (isPopup) return { view: popupParams.get("view") || "clients", params: popupParams.get("cu") ? { cu: popupParams.get("cu") } : {} };
+        return parseRoute() || savedRoute() || { view: "home", params: {} };
+      }, []);
+      const [view, setView] = React.useState(initialRoute.view);
+      const [viewParams, setViewParams] = React.useState(initialRoute.params || {});
+      const [dataVersion, setDataVersion] = React.useState(0);
+      const [profileReady, setProfileReady] = React.useState(window.KYO.hasUserProfile());
+      const [userVersion, setUserVersion] = React.useState(0);
+      // "ready" | "loading": pantalla de carga mientras el server procesa un Excel.
+      const [dataPhase, setDataPhase] = React.useState(() => (!isPopup && localStorage.getItem("kyo_data_mode") === "uploaded" ? "loading" : "ready"));
+      const [loadError, setLoadError] = React.useState("");
+
+      const applyRoute = React.useCallback((route) => {
+        setView(route.view);
+        setViewParams(route.params || {});
+        try { localStorage.setItem("kyo_last_route", JSON.stringify(route)); } catch (e) {}
+        const main = document.getElementById("kyo-main");
+        if (main) main.scrollTop = 0;
+      }, []);
+
+      const navigate = React.useCallback((v, params) => {
+        const route = { view: v, params: params || {} };
+        if (isPopup) { applyRoute(route); return; }
+        const target = buildRouteHash(v, params || {});
+        if (window.location.hash === target) applyRoute(route);
+        else window.location.hash = target; // hashchange handler applies the route
+      }, [applyRoute, isPopup]);
+
+      React.useEffect(() => {
+        if (isPopup) return;
+        // Reflect the restored route in the URL without adding a history entry.
+        const target = buildRouteHash(initialRoute.view, initialRoute.params || {});
+        if (window.location.hash !== target) {
+          try { history.replaceState(null, "", target); } catch (e) { window.location.hash = target; }
+        }
+        try { localStorage.setItem("kyo_last_route", JSON.stringify(initialRoute)); } catch (e) {}
+        const onHash = () => { const r = parseRoute(); if (r) applyRoute(r); };
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
+      }, []);
+
+      React.useEffect(() => {
+        const handler = (e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "k") e.preventDefault();
+        };
+        window.addEventListener("keydown", handler);
+        return () => window.removeEventListener("keydown", handler);
+      }, []);
+
+      React.useEffect(() => {
+        const onLogout = () => {
+          window.KYO.dataStore.resetDemo();
+          window.KYO.uploadProcessing = false;
+          setView("home");
+          setViewParams({});
+          try { history.replaceState(null, "", "#/home"); localStorage.setItem("kyo_last_route", JSON.stringify({ view: "home", params: {} })); } catch (e) {}
+          setProfileReady(false);
+          setDataPhase("ready");
+          setLoadError("");
+          setDataVersion(v => v + 1);
+          setUserVersion(v => v + 1);
+        };
+        window.addEventListener("kyo:logout", onLogout);
+        return () => window.removeEventListener("kyo:logout", onLogout);
+      }, []);
+
+      React.useEffect(() => {
+        const onUser = () => setUserVersion(v => v + 1);
+        window.addEventListener("kyo:user-updated", onUser);
+        return () => window.removeEventListener("kyo:user-updated", onUser);
+      }, []);
+
+      React.useEffect(() => {
+        let cancelled = false;
+        const applyState = (state) => {
+          const wantsUploaded = localStorage.getItem("kyo_data_mode") === "uploaded";
+          if (!cancelled && state && Array.isArray(state.clients) && state.clients.length) {
+            window.KYO.dataStore.applyBackendState(state);
+            setDataVersion(v => v + 1);
+          } else if (!cancelled && !wantsUploaded && window.KYO.dataStore.mode === "uploaded") {
+            window.KYO.dataStore.resetDemo();
+            setDataVersion(v => v + 1);
+          }
+        };
+        fetch("/api/data/state")
+          .then(r => (r.ok ? r.json() : Promise.reject()))
+          .then(applyState)
+          .catch(() => {});
+
+        const onData = (e) => {
+          if (e.detail) window.KYO.dataStore.applyBackendState(e.detail);
+          setDataVersion(v => v + 1);
+        };
+        window.addEventListener("kyo:data-updated", onData);
+        return () => {
+          cancelled = true;
+          window.removeEventListener("kyo:data-updated", onData);
+        };
+      }, []);
+
+      React.useEffect(() => {
+        const r = document.documentElement;
+        if (t.accentHue === "blue") {
+          r.style.setProperty("--green", "var(--blue)");
+          r.style.setProperty("--green-600", "var(--blue-600)");
+          r.style.setProperty("--green-700", "var(--blue-700)");
+          r.style.setProperty("--green-soft", "var(--blue-soft)");
+          r.style.setProperty("--green-tint", "var(--blue-tint)");
+        } else {
+          r.style.removeProperty("--green");
+          r.style.removeProperty("--green-600");
+          r.style.removeProperty("--green-700");
+          r.style.removeProperty("--green-soft");
+          r.style.removeProperty("--green-tint");
+        }
+      }, [t.accentHue]);
+
+      React.useEffect(() => {
+        document.documentElement.style.setProperty("--sidebar-w", t.density === "compact" ? "220px" : "248px");
+      }, [t.density]);
+
+      const insightCount = React.useMemo(() => {
+        const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
+        return clients.filter(c => c.scores.price >= 70).length
+             + clients.filter(c => c.scores.rel >= 78 && c.scores.price <= 55).length
+             + (window.KYO.market.regime === "Volátil" ? 1 : 0);
+      }, [dataVersion, userVersion]);
+
+      // Poll de progreso del upload: aplica el dataset cuando está listo y baja
+      // la pantalla de carga. Solo corre mientras dataPhase === "loading".
+      React.useEffect(() => {
+        if (isPopup || dataPhase !== "loading") return;
+        let cancelled = false, timer = null, errStreak = 0;
+        const maxContactMisses = 180;
+        const poll = async () => {
+          try {
+            const d = await fetch("/api/data/upload-status").then(r => r.json());
+            if (cancelled) return;
+            if (d.status === "ready") {
+              const state = await fetch("/api/data/state").then(r => r.json());
+              if (cancelled) return;
+              // Applying the dataset must never leave the loading screen stuck: if
+              // it throws, surface the error (with the demo fallback) instead of
+              // silently retrying forever.
+              try {
+                window.KYO.dataStore.applyBackendState(state);
+              } catch (applyErr) {
+                console.error("[HE] applyBackendState falló:", applyErr);
+                setLoadError("No se pudieron aplicar los datos cargados: " + (applyErr && applyErr.message || applyErr));
+                return;
+              }
+              window.KYO.uploadProcessing = false;
+              window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+              setDataVersion(v => v + 1);
+              setDataPhase("ready");
+            } else if (d.status === "error") {
+              setLoadError(d.error || "No se pudo procesar el archivo.");
+            } else if (d.status === "processing") {
+              errStreak = 0;
+              timer = setTimeout(poll, 600);
+            } else {
+              // idle: el server no tiene un upload en curso → seguir con lo que haya.
+              window.KYO.uploadProcessing = false;
+              setDataPhase("ready");
+            }
+          } catch (e) {
+            // Network/parse hiccup. Retry a bounded number of times, then give the
+            // user a way out instead of an endless spinner.
+            if (cancelled) return;
+            errStreak += 1;
+            if (errStreak >= maxContactMisses) {
+              setLoadError("No se pudo contactar al servidor de Human Edge durante la carga. Si el archivo es grande, espera un momento y recarga; si persiste, reinicia la app (run.bat).");
+            } else {
+              timer = setTimeout(poll, 1000);
+            }
+          }
+        };
+        poll();
+        return () => { cancelled = true; if (timer) clearTimeout(timer); };
+      }, [dataPhase, isPopup]);
+
+      const useDemoFallback = React.useCallback(() => {
+        window.KYO.dataStore.resetDemo();
+        window.KYO.uploadProcessing = false;
+        try { localStorage.setItem("kyo_data_mode", "demo"); localStorage.removeItem("kyo_data_filename"); } catch (e) {}
+        fetch("/api/data/reset", { method: "POST" })
+          .then(() => fetch("/api/data/state"))
+          .then(r => r.json())
+          .then(state => {
+            window.KYO.dataStore.applyBackendState(state);
+            window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+          })
+          .catch(() => {});
+        setLoadError("");
+        setDataVersion(v => v + 1);
+        setDataPhase("ready");
+      }, []);
+
+      // Popup windows skip onboarding — they inherit the session via localStorage.
+      if (!profileReady && !isPopup) {
+        return <ProfileOnboarding onDone={() => {
+          setProfileReady(true);
+          setUserVersion(v => v + 1);
+          if (window.KYO.uploadProcessing) { setLoadError(""); setDataPhase("loading"); }
+        }} />;
+      }
+
+      // Pantalla de carga tras el login mientras el dataset se procesa.
+      if (!isPopup && dataPhase === "loading") {
+        return <DataLoadingScreen filename={localStorage.getItem("kyo_data_filename")} error={loadError} onUseDemo={useDemoFallback} />;
+      }
+
+      const renderView = () => {
+        switch (view) {
+          case "home":
+            return <HomeView navigate={navigate} />;
+          case "marketpulse":
+            return <MarketPulseView navigate={navigate} />;
+          case "calendar":
+            return <CalendarView navigate={navigate} viewParams={viewParams} />;
+          case "clients": {
+            if (viewParams.cu === "featured") return <CalendarView navigate={navigate} viewParams={{}} />;
+            if (viewParams.cu) {
+              const visible = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
+              const c = visible.find(cl => cl.cu === viewParams.cu);
+              if (c) return <ClientProfile c={c} navigate={navigate} isPopup={isPopup} />;
+            }
+            return <ClientsRoster navigate={navigate} />;
+          }
+          case "quotes":
+            return <QuotesView navigate={navigate} />;
+          case "operations":
+            return <QuotesView navigate={navigate} initialSection="operations" />;
+          case "simulator":
+            return <SimulatorView navigate={navigate} initialCU={viewParams.cu || ""} />;
+          case "account":
+            return <AccountView navigate={navigate} />;
+          case "data":
+            return <DataSourcesView navigate={navigate} />;
+          case "settings":
+            return <SettingsView navigate={navigate} />;
+          default:
+            return <HomeView navigate={navigate} />;
+        }
+      };
+
+      // ---- Standalone popup layout (separate browser window) ----
+      if (isPopup) {
+        return (
+          <div style={{ display: "flex", flexDirection: "column", height: "100vh", background: "var(--bg)" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 18px", borderBottom: "1px solid var(--line)", background: "var(--surface)" }}>
+              <Logo />
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <span style={{ fontSize: 11.5, color: "var(--muted)", display: "flex", alignItems: "center", gap: 5 }}>
+                  <Icon name="external" size={13} strokeWidth={2} />Ventana de detalle
+                </span>
+                <button onClick={() => window.close()} title="Cerrar ventana" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", border: "1px solid var(--line)", borderRadius: 9, padding: "7px 12px" }}>
+                  <Icon name="x" size={14} strokeWidth={2.2} />Cerrar
+                </button>
+              </div>
+            </div>
+            <main className="app-main" key={dataVersion + ":" + view + ":" + (viewParams.cu || "")} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
+              <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")}>
+                <ViewHost render={renderView} />
+              </ViewErrorBoundary>
+            </main>
+          </div>
+        );
+      }
+
+      return (
+        <div className="app">
+          <Sidebar key={"side-" + userVersion} view={view} navigate={navigate} insightCount={insightCount} />
+          <div className="app-content">
+            <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => {}} />
+            <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
+              <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")} onHome={() => navigate("home")}>
+                <ViewHost render={renderView} />
+              </ViewErrorBoundary>
+            </main>
+          </div>
+
+          <TweaksPanel title="Human Edge">
+            <TweakSection label="Apariencia" />
+            <TweakRadio label="Acento" value={t.accentHue} options={["green", "blue"]} onChange={v => setTweak("accentHue", v)} />
+            <TweakRadio label="Densidad" value={t.density} options={["compact", "balanced"]} onChange={v => setTweak("density", v)} />
+          </TweaksPanel>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>

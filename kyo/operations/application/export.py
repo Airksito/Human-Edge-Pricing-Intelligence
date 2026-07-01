@@ -1,4 +1,4 @@
-"""Construccion del workbook Excel que compila todos los outputs de KYO.
+"""Construccion del workbook Excel que compila todos los outputs de Human Edge.
 
 El modulo no depende de FastAPI: la API y el script local usan exactamente la
 misma funcion, evitando que el exportable y la aplicacion diverjan.
@@ -22,7 +22,7 @@ from kyo.pricing.domain.service import calculate_acceptance_probability
 
 SHEET_MAP = [
     ("00_Indice", "Inventario y trazabilidad de las hojas incluidas."),
-    ("01_Operaciones", "Dataset limpio normalizado usado por KYO."),
+    ("01_Operaciones", "Dataset limpio normalizado usado por Human Edge."),
     ("02_Features_Operacion", "Variables derivadas por operacion usadas por los modelos."),
     ("03_Features_Cliente", "Agregados historicos calculados por cliente."),
     ("04_Perfiles", "Scores, segmentos y perfiles conductuales por cliente."),
@@ -53,7 +53,7 @@ def build_kyo_workbook(
     calendar_start: date | None = None,
     calendar_days: int = 31,
 ) -> bytes:
-    """Devuelve un .xlsx en memoria con todos los outputs procesados de KYO."""
+    """Devuelve un .xlsx en memoria con todos los outputs procesados de Human Edge."""
     clean = _frame(clean)
     tx_features = _frame(tx_features)
     client_features = _frame(client_features)

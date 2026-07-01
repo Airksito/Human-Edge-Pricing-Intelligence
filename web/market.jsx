@@ -16,12 +16,12 @@ function MarketPanel({ lockedUSDPEN }) {
       const data = await MKT.getMarketContext(p);
       setCtx(data);
     } catch (e) {
-      console.warn("[KYO] Market fetch error:", e);
+      console.warn("[HE] Market fetch error:", e);
     }
     // Live Peruvian exchange-house compra/venta (only meaningful for USD/PEN).
     if (p === "USD/PEN") {
       try { setHouses(await MKT.getFintechRates()); }
-      catch (e) { console.warn("[KYO] fintech fetch error:", e); }
+      catch (e) { console.warn("[HE] fintech fetch error:", e); }
     }
     setLoading(false);
   }, []);

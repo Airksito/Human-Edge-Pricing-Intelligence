@@ -47,7 +47,7 @@ function AccountView({ navigate }) {
       {/* Profile header card */}
       <div className="card" style={{ padding: 28, marginBottom: 20, display: "flex", gap: 24, alignItems: "center" }}>
         <div style={{ width: 80, height: 80, borderRadius: 18, background: "linear-gradient(140deg, var(--blue) 0%, var(--blue-700) 100%)", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em", flexShrink: 0 }}>
-          {window.KYO.initials(user.name || "KYO")}
+          {window.KYO.initials(user.name || "HE")}
         </div>
         <div style={{ flex: 1 }}>
           <h2 style={{ margin: "0 0 4px", fontSize: 22, fontWeight: 800 }}>{user.name || "Perfil pendiente"}</h2>

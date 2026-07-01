@@ -1,6 +1,6 @@
-# KYO — Web Runtime
+# Human Edge — Web Runtime
 
-This is the active KYO frontend served by the FastAPI app (`../main.py`, uvicorn)
+This is the active Human Edge frontend served by the FastAPI app (`../main.py`, uvicorn)
 on port **8502**. It keeps the Interbank-green desktop style, wired to Python APIs
 for data upload, pricing, MarketPulse, TradeSense y el calendario predictivo.
 
@@ -30,7 +30,7 @@ Debe servirse por HTTP (Babel no transpila `.jsx` desde `file://`):
 
 ```bash
 uvicorn main:app --port 8502
-# luego abre http://localhost:8502/KYO.html
+# luego abre http://localhost:8502/HE.html
 ```
 
 En Windows: `../run.bat` (arranca uvicorn / `launcher.py` y abre el navegador). El diseño usa
@@ -40,8 +40,9 @@ Google Fonts (Schibsted Grotesk + JetBrains Mono), que cargan desde el navegador
 
 | File | What it is |
 |------|-----------|
-| `KYO.html` | entry point — carga scripts, router por hash, onboarding, pantalla de carga |
-| `index.html` | redirect a `KYO.html` |
+| `HE.html` | entry point — carga scripts, router por hash, onboarding, pantalla de carga |
+| `KYO.html` | redirect de compatibilidad a `HE.html` |
+| `index.html` | redirect a `HE.html` |
 | `styles.css` | design tokens + base (paleta Interbank) |
 | `data.js` | store + SDK del cliente: clientes demo, filtrado por cartera, estado de upload, clientes API |
 | `market-data.js` | helpers de datos de mercado del lado cliente |

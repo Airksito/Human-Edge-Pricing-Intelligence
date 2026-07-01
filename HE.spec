@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Especificación de PyInstaller para empaquetar KYO en un único KYO.exe.
+"""Especificación de PyInstaller para empaquetar Human Edge en HE.exe.
 
-Construir con:   .venv\\Scripts\\pyinstaller KYO.spec --noconfirm
-Salida:          dist\\KYO.exe   (un solo archivo, abre la ventana de KYO)
+Construir con:   .venv\\Scripts\\pyinstaller HE.spec --noconfirm
+Salida:          dist\\HE\\HE.exe
 """
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
@@ -10,7 +10,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 datas = [
     ('web', 'web'),                                  # frontend completo
     ('data/demo_operations.xlsx', 'data'),           # dataset demo (semilla)
-    ('kyo.ico', '.'),                                # ícono (para acceso directo)
+    ('he.ico', '.'),                                 # ícono (para acceso directo)
 ]
 binaries = []
 hiddenimports = []
@@ -26,7 +26,7 @@ for pkg in ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
         binaries += b
         hiddenimports += h
     except Exception as exc:           # noqa: BLE001
-        print(f"[KYO.spec] aviso: collect_all({pkg}) falló: {exc}")
+        print(f"[HE.spec] aviso: collect_all({pkg}) falló: {exc}")
 
 # Submódulos que se importan dinámicamente.
 hiddenimports += collect_submodules('uvicorn')
@@ -69,13 +69,13 @@ a = Analysis(
 pyz = PYZ(a.pure)
 
 # --- Modo CARPETA (onedir): arranca en segundos, sin descomprimir en cada uso.
-#     Produce dist\KYO\KYO.exe + dist\KYO\_internal\. Se distribuye como ZIP.
+#     Produce dist\HE\HE.exe + dist\HE\_internal\. Se distribuye como ZIP.
 exe = EXE(
     pyz,
     a.scripts,
     [],
     exclude_binaries=True,
-    name='KYO',
+    name='HE',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -86,7 +86,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='kyo.ico',
+    icon='he.ico',
 )
 coll = COLLECT(
     exe,
@@ -94,5 +94,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name='KYO',
+    name='HE',
 )

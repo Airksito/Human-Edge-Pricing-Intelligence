@@ -448,7 +448,7 @@ function SimulatorFeedback({ client, simParams, result }) {
         <Icon name="gauge" size={17} strokeWidth={2} style={{ color: "var(--gold-600)" }} />¿Cómo terminó esta cotización?
       </h3>
       <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--muted)" }}>
-        KYO sugirió <b className="mono" style={{ color: "var(--blue)" }}>{result.recommended} bps</b>
+        Human Edge sugirió <b className="mono" style={{ color: "var(--blue)" }}>{result.recommended} bps</b>
         <span className="mono"> (TC {fmt.tc(fx.impliedTc(result.recommended, simParams.tipo, simParams.tc))})</span> con probabilidad {Math.round(result.probability * 100)}%.
         Registra qué cotizaste y qué hizo el cliente — esto re-entrena el modelo.
       </p>
@@ -536,7 +536,7 @@ function CotizadorNotes({ client }) {
       )}
       {notes.length > 0 ? <AINotesSummary c={c} /> : (
         <div style={{ padding: "18px 14px", borderRadius: 11, background: "var(--surface-2)", color: "var(--muted)", fontSize: 12.5, textAlign: "center" }}>
-          Sin notas registradas para {client.name}. Agrega la primera para que KYO genere el resumen.
+          Sin notas registradas para {client.name}. Agrega la primera para que Human Edge genere el resumen.
         </div>
       )}
     </div>
@@ -578,8 +578,15 @@ function SimulatorView({ navigate, initialCU }) {
 
   useEffectSim(() => {
     if (client) {
-      setProduct(PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
-      setSpread(client.stats.medianAccepted);
+      // Pre-carga desde las notas del cliente (IA/reglas): producto, dirección y
+      // spread sugerido. Si no hay sugerencia, cae al comportamiento histórico.
+      const af = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
+      const f = (af && af.fields) || {};
+      setProduct(PRODUCTS.includes(f.producto) ? f.producto
+        : PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
+      if (f.tipo === "Compra" || f.tipo === "Venta") setTipo(f.tipo);
+      const sugSpread = Number(f.spreadSugerido);
+      setSpread(Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
     }
   }, [cu]);
 

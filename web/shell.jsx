@@ -30,19 +30,14 @@ function useLiveUSDPEN() {
 }
 
 function Logo({ collapsed }) {
+  const brand = (window.KYO && window.KYO.brand) || { shortName: "HE", name: "Human Edge", tagline: "PRICING INTELLIGENCE" };
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
-      <div style={{ width: 34, height: 34, borderRadius: 10, position: "relative",
-        background: "linear-gradient(140deg, var(--green) 0%, var(--green-700) 100%)",
-        display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 12px rgba(5,190,80,.28)" }}>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-          <path d="M7 4v16M7 12l8-8M7 12l8 8" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </div>
+      <img src="he-logo.svg?v=2" alt={brand.shortName} style={{ width: 42, height: 42, display: "block", flexShrink: 0 }} />
       {!collapsed && (
         <div style={{ lineHeight: 1 }}>
-          <div style={{ fontWeight: 800, fontSize: 19, letterSpacing: "-0.01em" }}>KYO</div>
-          <div style={{ fontSize: 9.5, letterSpacing: ".1em", color: "var(--muted-2)", fontWeight: 600, marginTop: 2 }}>PRICING INTELLIGENCE</div>
+          <div style={{ fontWeight: 800, fontSize: 18, letterSpacing: 0 }}>{brand.name}</div>
+          <div style={{ fontSize: 9.5, letterSpacing: ".1em", color: "var(--muted-2)", fontWeight: 600, marginTop: 2 }}>{brand.tagline}</div>
         </div>
       )}
     </div>
@@ -71,7 +66,7 @@ function NavItem({ icon, label, active, onClick, badge }) {
 function Sidebar({ view, navigate, insightCount }) {
   const user = window.KYO.user || {};
   const displayName = user.name || "Crear perfil";
-  const roleLine = user.name ? `${user.position || user.role || "Usuario"} · ${user.team || user.desk || "KYO"}` : "Configura tu cuenta";
+  const roleLine = user.name ? `${user.position || user.role || "Usuario"} · ${user.team || user.desk || "Human Edge"}` : "Configura tu cuenta";
   const initials = window.KYO.initials(displayName);
 
   // Badge de negociaciones pendientes en el item Configuración.

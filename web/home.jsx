@@ -248,7 +248,7 @@ function TopClients({ navigate }) {
 function QuickActionsColumn({ navigate }) {
   const actions = [
     { icon: "sliders", label: "Cotizador", desc: "Rangos de spread y TC según el perfil del cliente", view: "simulator", color: "var(--green)" },
-    { icon: "chat", label: "Escenario IA", desc: "Simula estrategias en lenguaje natural con KYO", view: "chat", color: "var(--blue)" },
+    { icon: "chat", label: "Escenario IA", desc: "Simula estrategias en lenguaje natural con Human Edge", view: "chat", color: "var(--blue)" },
     { icon: "users", label: "Explorar clientes", desc: "Actividad mensual, spreads y clientes en riesgo", view: "clients", color: "var(--gold-600)" },
   ];
   return (

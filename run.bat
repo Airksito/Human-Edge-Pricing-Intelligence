@@ -4,16 +4,30 @@ cd /d "%~dp0"
 REM Liberar el puerto 8502 si quedo un proceso colgado de un arranque anterior
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8502" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 
+REM Usar el "py launcher" si esta disponible: en algunos equipos "python" es el
+REM stub de Microsoft Store (no el interprete real) y "python -m venv" falla en
+REM silencio, dejando el entorno virtual a medio crear.
+where py >nul 2>&1 && (set "PYEXE=py") || (set "PYEXE=python")
+
 if not exist ".venv\Scripts\uvicorn.exe" (
     echo Creando entorno virtual...
-    python -m venv .venv
+    %PYEXE% -m venv .venv
+
+    REM Redes corporativas (proxy con inspeccion SSL, ej. Netskope/Zscaler) rompen
+    REM la descarga de paquetes porque su certificado raiz no esta en la lista de
+    REM confianza de pip. En vez de desactivar la verificacion, generamos un bundle
+    REM con los certificados raiz que Windows ya confia (incluido el del proxy) y
+    REM se lo pasamos a pip.
+    set "PIP_CERT=.venv\win_ca_bundle.pem"
+    .venv\Scripts\python.exe -c "import ssl, pathlib; pathlib.Path(r'.venv\win_ca_bundle.pem').write_text(''.join(ssl.DER_cert_to_PEM_cert(c[0]) for c in ssl.enum_certificates('ROOT')))"
+
     echo Instalando dependencias...
-    .venv\Scripts\pip install -r requirements.txt
+    .venv\Scripts\pip install --cert "%PIP_CERT%" -r requirements.txt
 )
 
-echo Iniciando KYO... (espera a ver "Uvicorn running"; el navegador se abre solo en unos segundos)
+echo Iniciando Human Edge... (espera a ver "Uvicorn running"; el navegador se abre solo en unos segundos)
 
 REM Abrir el navegador en segundo plano tras dar tiempo a que el server levante
-start "" cmd /c "ping -n 9 127.0.0.1 >nul & start http://localhost:8502/KYO.html"
+start "" cmd /c "ping -n 9 127.0.0.1 >nul & start http://localhost:8502/HE.html"
 
 .venv\Scripts\uvicorn.exe main:app --port 8502 --log-level info

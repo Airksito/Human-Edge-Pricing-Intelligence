@@ -124,14 +124,30 @@ async def get_client_calendar(request: Request):
         raise HTTPException(500, str(exc)) from exc
 
 
+def _prob_fill(pct: int):
+    """Semáforo de probabilidad, igual que la UI (70/40)."""
+    from openpyxl.styles import PatternFill
+    if pct >= 70:
+        return PatternFill("solid", fgColor="D8F3E3"), "0B7A3B"  # verde
+    if pct >= 40:
+        return PatternFill("solid", fgColor="FBF0D0"), "9A6B00"  # ámbar
+    return PatternFill("solid", fgColor="EEF1F4"), "6B7683"      # gris
+
+
+def _pct_from_text(value) -> int | None:
+    m = re.search(r"(\d+(?:\.\d+)?)\s*%", str(value))
+    return int(round(float(m.group(1)))) if m else None
+
+
 @router.post("/api/featured/export")
 async def export_calendar(request: Request):
     """Exporta a .xlsx la vista actual del Calendario. El frontend envía las
     cabeceras y filas YA filtradas/ordenadas/formateadas (incluida la expansión
-    semanal Opera/Probabilidad por día y los indicadores convertidos a texto),
-    de modo que el Excel sea idéntico a lo visible en pantalla.
+    semanal de Probabilidad por día y los indicadores convertidos a texto), más
+    el título de la vista, los filtros activos y los KPIs, de modo que el Excel
+    sea lo más parecido posible a lo visible en pantalla — por vista y filtros.
 
-    Body: {headers: [str], rows: [[val,...]], view, savedViewName?}"""
+    Body: {headers, rows, cellTypes?, view, savedViewName?, title?, filters?, kpis?}"""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -139,27 +155,102 @@ async def export_calendar(request: Request):
     data = await request.json()
     headers = data.get("headers") or []
     rows = data.get("rows") or []
+    cell_types = data.get("cellTypes") or []
     view = (data.get("view") or "day").lower()
+    title = str(data.get("title") or "Calendario de operaciones")
+    filters = [str(f) for f in (data.get("filters") or [])]
+    kpis = data.get("kpis") or []
     if not headers:
         raise HTTPException(400, "headers required")
 
     wb = Workbook()
     ws = wb.active
     ws.title = {"day": "Calendario_Dia", "week": "Calendario_Semana", "month": "Calendario_Mes"}.get(view, "Calendario")
-    ws.append([str(h) for h in headers])
-    for row in rows:
-        ws.append([("" if v is None else v) for v in row])
+    ws.sheet_view.showGridLines = False
+    n_cols = max(len(headers), 1)
+    last_col = get_column_letter(n_cols)
 
-    fill = PatternFill("solid", fgColor="173D34")
-    for cell in ws[1]:
-        cell.fill = fill
+    ink = "173D34"
+
+    # --- Bloque de encabezado: título, generado, KPIs y filtros aplicados ---
+    r = 1
+    ws.merge_cells(f"A{r}:{last_col}{r}")
+    tcell = ws.cell(row=r, column=1, value=title)
+    tcell.font = Font(color="FFFFFF", bold=True, size=13)
+    tcell.fill = PatternFill("solid", fgColor=ink)
+    tcell.alignment = Alignment(vertical="center", horizontal="left", indent=1)
+    ws.row_dimensions[r].height = 26
+    r += 1
+
+    ws.merge_cells(f"A{r}:{last_col}{r}")
+    gcell = ws.cell(row=r, column=1, value="Generado " + date.today().isoformat())
+    gcell.font = Font(color="6B7683", italic=True, size=10)
+    r += 1
+
+    if kpis:
+        r += 1
+        for i, kv in enumerate(kpis):
+            label = str(kv[0]) if len(kv) > 0 else ""
+            value = str(kv[1]) if len(kv) > 1 else ""
+            col = 1 + (i * 2)
+            lc = ws.cell(row=r, column=col, value=label)
+            lc.font = Font(color="6B7683", bold=True, size=9)
+            vc = ws.cell(row=r + 1, column=col, value=value)
+            vc.font = Font(color=ink, bold=True, size=12)
+        r += 2
+
+    if filters:
+        r += 1
+        fl = ws.cell(row=r, column=1, value="Filtros aplicados")
+        fl.font = Font(color="6B7683", bold=True, size=9)
+        r += 1
+        ws.merge_cells(f"A{r}:{last_col}{r}")
+        fv = ws.cell(row=r, column=1, value=" · ".join(filters))
+        fv.font = Font(color=ink, size=10.5)
+        fv.alignment = Alignment(wrap_text=True, vertical="top")
+        r += 1
+    else:
+        r += 1
+        ws.merge_cells(f"A{r}:{last_col}{r}")
+        fv = ws.cell(row=r, column=1, value="Sin filtros aplicados (vista completa)")
+        fv.font = Font(color="6B7683", italic=True, size=10)
+        r += 1
+
+    r += 1  # fila en blanco antes de la tabla
+    header_row = r
+
+    # --- Cabecera de la tabla ---
+    for c, h in enumerate(headers, start=1):
+        cell = ws.cell(row=header_row, column=c, value=str(h))
+        cell.fill = PatternFill("solid", fgColor=ink)
         cell.font = Font(color="FFFFFF", bold=True)
-        cell.alignment = Alignment(vertical="center")
-    ws.freeze_panes = "A2"
-    n_cols = len(headers)
-    ws.auto_filter.ref = f"A1:{get_column_letter(max(n_cols, 1))}{max(len(rows) + 1, 1)}"
+        cell.alignment = Alignment(vertical="center", horizontal="center" if (cell_types[c - 1] if c - 1 < len(cell_types) else "text") != "text" else "left")
+
+    # --- Filas con semáforo de probabilidad y colores de Compra/Venta ---
+    for ri, row in enumerate(rows):
+        excel_row = header_row + 1 + ri
+        for c, value in enumerate(row, start=1):
+            cell = ws.cell(row=excel_row, column=c, value=("" if value is None else value))
+            ctype = cell_types[c - 1] if c - 1 < len(cell_types) else "text"
+            if ctype == "prob":
+                pct = _pct_from_text(value)
+                if pct is not None:
+                    fill, fg = _prob_fill(pct)
+                    cell.fill = fill
+                    cell.font = Font(color=fg, bold=True)
+                cell.alignment = Alignment(horizontal="center")
+            elif ctype == "direction":
+                v = str(value)
+                if v == "Venta":
+                    cell.font = Font(color="1F6FEB", bold=True)
+                elif v == "Compra":
+                    cell.font = Font(color="0B7A3B", bold=True)
+                cell.alignment = Alignment(horizontal="center")
+
+    ws.freeze_panes = f"A{header_row + 1}"
+    ws.auto_filter.ref = f"A{header_row}:{last_col}{header_row + max(len(rows), 0)}"
     for idx in range(1, n_cols + 1):
-        values = [ws.cell(row=r, column=idx).value for r in range(1, min(len(rows) + 1, 250) + 1)]
+        values = [ws.cell(row=rr, column=idx).value for rr in range(header_row, min(header_row + len(rows), header_row + 250) + 1)]
         width = min(max((len(str(v)) for v in values if v is not None), default=10) + 2, 48)
         ws.column_dimensions[get_column_letter(idx)].width = width
 

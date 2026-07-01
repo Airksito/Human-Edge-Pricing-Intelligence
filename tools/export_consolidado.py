@@ -1,7 +1,7 @@
 """
 tools/export_consolidado.py
 ============================
-Genera un único Excel con TODAS las cotizaciones registradas en KYO,
+Genera un único Excel con TODAS las cotizaciones registradas en Human Edge,
 consolidando registros del formulario manual, Notas IA, simulador y
 las operaciones del libro Excel cargado.
 
@@ -227,13 +227,13 @@ def build_excel(all_rows: list[dict], output_path: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Exporta todas las cotizaciones KYO a un Excel consolidado",
+        description="Exporta todas las cotizaciones de Human Edge a un Excel consolidado",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
     parser.add_argument(
         "--host", default="http://localhost:8502",
-        help="URL del servidor KYO (default: http://localhost:8502)"
+        help="URL del servidor Human Edge (default: http://localhost:8502)"
     )
     parser.add_argument(
         "--output", default=None,
@@ -251,10 +251,10 @@ def main() -> None:
 
     db_path = Path(args.db) if args.db else DB_PATH
     ts = datetime.now().strftime("%Y%m%d_%H%M")
-    output = Path(args.output) if args.output else Path(f"kyo_cotizaciones_{ts}.xlsx")
+    output = Path(args.output) if args.output else Path(f"he_cotizaciones_{ts}.xlsx")
 
     print("=" * 60)
-    print("  KYO — Exportación consolidada de cotizaciones")
+    print("  HE: Human Edge — Exportación consolidada de cotizaciones")
     print("=" * 60)
 
     # 1. Intentar servidor

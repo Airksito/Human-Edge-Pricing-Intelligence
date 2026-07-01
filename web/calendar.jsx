@@ -685,6 +685,14 @@ function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
 
 const CAL_EXPORT_DAY_NAMES = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
 
+// Tipo de cada columna, para que el Excel pinte el semáforo de probabilidad y
+// los colores de Compra/Venta igual que en pantalla.
+function calColType(id) {
+  if (id === "probability" || id === "weeklyProb" || id === "weekProb") return "prob";
+  if (id === "direction") return "direction";
+  return "text";
+}
+
 function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedViewName }) {
   if (view === "week") {
     const cols = CAL_COLUMNS.week.filter(c => visibleColumns.week.includes(c.id));
@@ -693,6 +701,7 @@ function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedV
       view,
       savedViewName,
       headers: cols.map(c => c.label),
+      cellTypes: cols.map(c => calColType(c.id)),
       rows: source.map(r => cols.map(c => calField(r, c.id, fmt))),
     };
   }
@@ -701,9 +710,10 @@ function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedV
   const cols = CAL_COLUMNS[view].filter(c => visibleColumns[view].includes(c.id) || c.id === "weekProb");
   const isos = (weekIsos || []).slice(0, 5);
   const headers = [];
+  const cellTypes = [];
   cols.forEach(c => {
-    if (c.id === "weekProb") CAL_EXPORT_DAY_NAMES.forEach(d => headers.push("Prob " + d));
-    else headers.push(c.label);
+    if (c.id === "weekProb") CAL_EXPORT_DAY_NAMES.forEach(d => { headers.push("Prob " + d); cellTypes.push("prob"); });
+    else { headers.push(c.label); cellTypes.push(calColType(c.id)); }
   });
   const rowsOut = (rows || []).map(r => {
     const out = [];
@@ -717,7 +727,7 @@ function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedV
     });
     return out;
   });
-  return { view, savedViewName, headers, rows: rowsOut };
+  return { view, savedViewName, headers, cellTypes, rows: rowsOut };
 }
 
 function CalendarView({ navigate, viewParams }) {
@@ -892,11 +902,25 @@ function CalendarView({ navigate, viewParams }) {
   };
 
   const exportPayload = async () => {
-    const payload = view === "day"
+    const base = view === "day"
       ? buildCalendarExport({ view: "day", rows: dayRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
       : view === "week"
         ? buildCalendarExport({ view: "week", rows: weekAgendaRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
         : buildCalendarExport({ view: "month", rows: monthDetailRows, weekIsos: monthWeekIsos, visibleColumns, fmt, savedViewName: activeSaved });
+    // Metadatos de la vista para que el Excel documente qué se está viendo:
+    // título (rango de fechas), filtros activos y KPIs — igual que en pantalla.
+    const viewLabel = { day: "Día", week: "Semana", month: "Mes" }[view] || view;
+    const payload = {
+      ...base,
+      title: "Calendario · " + viewLabel + " · " + title,
+      filters: chips.map(ch => ch.label),
+      kpis: [
+        ["Clientes visibles", String(kpis.count)],
+        ["Volumen esperado", fmt.usd(kpis.vol)],
+        ["ROF esperado", "S/ " + Math.round(kpis.rof).toLocaleString()],
+        ["Prob. promedio", Math.round(kpis.prob * 100) + "%"],
+      ],
+    };
     const filename = await window.KYO.exportCalendar(payload);
     setNotice("Excel exportado: " + filename);
   };

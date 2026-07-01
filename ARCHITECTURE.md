@@ -1,6 +1,6 @@
-# Arquitectura DDD de KYO
+# Arquitectura DDD de Human Edge
 
-KYO está organizado por **contextos delimitados**. Dentro de cada contexto, el
+Human Edge está organizado por **contextos delimitados**. Dentro de cada contexto, el
 código se separa en `domain`, `application`, `infrastructure` y `presentation`
 solo cuando esa capa existe. La unidad principal de diseño es el negocio, no el
 framework ni el tipo de archivo.

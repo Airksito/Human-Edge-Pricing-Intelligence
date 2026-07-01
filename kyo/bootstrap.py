@@ -1,4 +1,4 @@
-"""main.py — KYO2 FastAPI server.
+"""main.py — Human Edge FastAPI server.
 Arranque: uvicorn main:app --port 8502 --reload
        o: python main.py
        o: run.bat
@@ -34,7 +34,7 @@ logging.basicConfig(
     format="%(asctime)s [%(name)s] %(levelname)s %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(config.DATA_DIR / "kyo_server_out.log", encoding="utf-8"),
+        logging.FileHandler(config.DATA_DIR / "he_server_out.log", encoding="utf-8"),
     ],
 )
 logger = logging.getLogger("kyo")
@@ -52,8 +52,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="KYO2",
-    description="Copiloto de pricing FX — Mesa Corporativa",
+    title="HE: Human Edge",
+    description="Pricing Intelligence FX — Mesa Corporativa",
     version="2.0.0",
     lifespan=lifespan,
     docs_url="/docs",

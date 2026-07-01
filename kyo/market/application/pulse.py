@@ -1,6 +1,6 @@
-"""MarketPulse signals for KYO.
+"""MarketPulse signals for Human Edge.
 
-This module adapts the GENERAITOR Market Pulse idea to KYO's lightweight
+This module adapts the GENERAITOR Market Pulse idea to Human Edge's lightweight
 desktop server: fetch public market/news context, optionally ask a local AI
 runtime for a macro read, then attach traceable signals to each client.
 """
@@ -191,7 +191,7 @@ def _parse_serper_date(value: Any) -> str | None:
 
 
 def parse_serper_news(data: dict | None, query: dict) -> list[dict]:
-    """Map one serper.dev /news response to KYO headline dicts. Pure (no
+    """Map one serper.dev /news response to Human Edge headline dicts. Pure (no
     network) so it stays unit-testable."""
     items = (data or {}).get("news") or []
     out: list[dict] = []
@@ -394,7 +394,7 @@ EXPORT_COLUMNS = [
 
 
 def normalize_marketpulse_pair(value: Any) -> str:
-    """Return a supported KYO pair, defaulting to USD/PEN."""
+    """Return a supported Human Edge pair, defaulting to USD/PEN."""
     return normalize_pair(value) or "USD/PEN"
 
 
@@ -518,7 +518,7 @@ def filter_insights(insights: list[dict], filters: dict | None = None) -> list[d
 
 
 def marketpulse_export_csv(insights: list[dict]) -> bytes:
-    """Export MarketPulse insights in the column contract requested by KYO."""
+    """Export MarketPulse insights in the column contract requested by Human Edge."""
     rows = []
     for i in insights or []:
         rows.append({
@@ -546,7 +546,7 @@ def marketpulse_export_csv(insights: list[dict]) -> bytes:
 def local_ai_market_analysis(headlines: list[dict], contexts: dict[str, dict]) -> str | None:
     """Call a local Ollama-compatible runtime for the macro read."""
     prompt = _market_analysis_prompt(headlines, contexts)
-    provider = os.environ.get("KYO_AI_PROVIDER", "ollama").strip().lower()
+    provider = (os.environ.get("HE_AI_PROVIDER") or os.environ.get("KYO_AI_PROVIDER") or "ollama").strip().lower()
     if provider == "groq":
         return _call_groq(prompt)
     if not local_ai_status().get("ready"):
@@ -658,9 +658,9 @@ def _client_market_signals(client: dict, ctx: dict, headlines: list[dict], macro
         signals.append(_insight(
             cu, name, trader, sector, pair, product, "market_context", "low", "neutral",
             0.55,
-            f"{name}: sin alerta externa fuerte, mantener pricing segun perfil KYO.",
+            f"{name}: sin alerta externa fuerte, mantener pricing segun perfil Human Edge.",
             f"Mercado {market_status}; liquidez {liquidity}; titular: {evidence_headline}",
-            "Monitorear MarketPulse y usar el benchmark KYO como referencia principal.",
+            "Monitorear MarketPulse y usar el benchmark Human Edge como referencia principal.",
             source, source_url, published, now, macro,
         ))
 
@@ -759,7 +759,7 @@ def _build_commercial_opportunity(insights: list[dict], factors: list[dict], con
         action = "Usar cotizaciones con validez corta, explicar liquidez/spread y preparar alternativa conservadora para clientes sensibles al precio."
     summary = (
         f"{dominant.get('label', 'Mercado')} concentra la lectura externa. "
-        f"KYO detecta {opp} oportunidades, {risk} riesgos y {high} alertas altas sobre clientes visibles."
+        f"Human Edge detecta {opp} oportunidades, {risk} riesgos y {high} alertas altas sobre clientes visibles."
     )
     return {
         "title": title,
@@ -977,7 +977,7 @@ def _safe_market_context(pair: str) -> dict:
 def _market_analysis_prompt(headlines: list[dict], contexts: dict[str, dict]) -> str:
     indexed = _indexed_top_headlines(headlines, 10)
     lines = [
-        "Eres el analista macro FX senior de KYO, integrado en una mesa de banca corporativa peruana (USD/PEN).",
+        "Eres el analista macro FX senior de Human Edge, integrado en una mesa de banca corporativa peruana (USD/PEN).",
         "Tu lector es un trader que decide spreads y coberturas HOY. No agregues noticias: analízalas.",
         "Estructura tu respuesta en Markdown con estas secciones (máximo 10 líneas total):",
         "**Lectura del día** — 1-2 frases: la narrativa dominante y su dirección probable para USD/PEN hoy.",
@@ -1035,7 +1035,7 @@ def _build_rule_macro_analysis(headlines: list[dict], contexts: dict[str, dict])
     for h in intl:
         why_bits.append(f"- Global: {h['headline']} [{h['index']}] — define el tono del dólar y el apetito por riesgo EM.")
     if not why_bits:
-        why_bits = ["- Sin titulares dominantes; operar con el benchmark KYO como referencia."]
+        why_bits = ["- Sin titulares dominantes; operar con el benchmark Human Edge como referencia."]
 
     if risk_bias:
         actions = ("- Cotizar con validez corta y justificar spread con volatilidad/liquidez; "
@@ -1078,7 +1078,7 @@ def _call_groq(prompt: str) -> str | None:
     key = os.environ.get("GROQ_API_KEY", "").strip()
     if not key:
         return None
-    model = os.environ.get("GROQ_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or "llama-3.3-70b-versatile"
+    model = os.environ.get("GROQ_MODEL") or os.environ.get("HE_LOCAL_AI_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or "llama-3.3-70b-versatile"
     payload = {
         "model": model,
         "temperature": 0.25,

@@ -1,1 +1,1 @@
-"""KYO: copiloto de pricing FX organizado por contextos DDD."""
+"""Human Edge: pricing intelligence FX organizado por contextos DDD."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import logging
 import math
+import re
 from datetime import datetime
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
@@ -104,6 +105,33 @@ async def client_override(request: Request):
     except Exception:
         pass
     return {"ok": True, "override": saved}
+
+
+@router.post("/api/clients/profile-export")
+async def export_client_profile(request: Request):
+    """Exporta a .xlsx el perfil de un cliente. El frontend envía el objeto de
+    cliente que ya tiene en memoria (mismo que consume la UI) + notas de sesión,
+    para que el Excel refleje exactamente lo visible en el perfil.
+
+    Body: {client: {...}, notes: [...], generatedBy?: str}"""
+    from kyo.clients.application.profile_export import build_client_profile_workbook
+
+    data = await request.json()
+    client = data.get("client")
+    if not isinstance(client, dict) or not client.get("cu"):
+        raise HTTPException(400, "client with cu required")
+    notes = data.get("notes") if isinstance(data.get("notes"), list) else None
+    generated_by = str(data.get("generatedBy") or "")
+
+    content = build_client_profile_workbook(client, notes, generated_by)
+    cu = re.sub(r"[^A-Za-z0-9_-]+", "_", str(client.get("cu")))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    fname = f"perfil_{cu}_{stamp}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.get("/api/operations")
@@ -220,11 +248,11 @@ async def export(dataset: str = "operations"):
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="kyo_dataset_compilado_{stamp}.xlsx"'},
+            headers={"Content-Disposition": f'attachment; filename="he_dataset_compilado_{stamp}.xlsx"'},
         )
     csv_bytes = app_state.clean.to_csv(index=False).encode("utf-8-sig")
     return Response(content=csv_bytes, media_type="text/csv",
-                    headers={"Content-Disposition": "attachment; filename=kyo_export.csv"})
+                    headers={"Content-Disposition": "attachment; filename=he_export.csv"})
 
 
 # ------------------------------------------------------------------

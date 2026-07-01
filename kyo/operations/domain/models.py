@@ -19,7 +19,7 @@ class IngestResult:
 
 @dataclass(slots=True)
 class CleanResult:
-    """Lote de operaciones normalizado según el lenguaje ubicuo de KYO."""
+    """Lote de operaciones normalizado según el lenguaje ubicuo de Human Edge."""
 
     df: pd.DataFrame
     warnings: list[str] = field(default_factory=list)

@@ -1025,15 +1025,22 @@ function SpreadGauge({ c }) {
   const med = c.stats.medianAccepted;
   const thr = c.stats.spreadThreshold;
   const mx = act?.spreadMax?.bps ?? thr + 2;
+  // El umbral (rechazo estadístico) y el máximo histórico se calculan por
+  // caminos distintos, así que su orden no está garantizado: en varios perfiles
+  // el umbral supera al máximo. Ordenamos los dos límites altos para que las
+  // zonas nunca tengan ancho negativo ni el marcador quede fuera de escala.
+  const hiLo = Math.min(thr, mx);
+  const hiHi = Math.max(thr, mx);
   const floor = Math.max(0, mn - 1);
-  const ceil = mx + 1;
+  const ceil = hiHi + 1;
   const span = ceil - floor || 1;
-  const pct = v => ((v - floor) / span) * 100;
+  const pct = v => Math.max(0, Math.min(100, ((v - floor) / span) * 100));
 
+  const goldTo = Math.max(med, hiLo);
   const zones = [
     { from: mn, to: med, color: "var(--green-soft)", label: null },
-    { from: med, to: thr, color: "var(--gold-soft)", label: null },
-    { from: thr, to: mx, color: "var(--reject-soft)", label: null },
+    { from: med, to: goldTo, color: "var(--gold-soft)", label: null },
+    { from: goldTo, to: hiHi, color: "var(--reject-soft)", label: null },
   ];
   const markers = [
     { v: mn, label: "Mín", color: "var(--green-700)", pos: "top" },
@@ -1247,7 +1254,7 @@ function RejectedQuotesTab({ c }) {
       const data = await resp.json();
       if (!data.ok) throw new Error(data.error || "No se pudo guardar");
     } catch (e) {
-      console.warn("[KYO] guardar rechazo:", e.message);
+      console.warn("[HE] guardar rechazo:", e.message);
     }
     const newNote = {
       id: "RN" + Date.now(),
@@ -1278,7 +1285,7 @@ function RejectedQuotesTab({ c }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 700 }}>Cotizaciones rechazadas</h3>
-          <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)" }}>Registra los rechazos para mejorar las predicciones de KYO.</p>
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)" }}>Registra los rechazos para mejorar las predicciones de Human Edge.</p>
         </div>
         <button onClick={() => setShowForm(!showForm)} style={{
           display: "flex", alignItems: "center", gap: 7, padding: "10px 16px", borderRadius: 11, fontSize: 13, fontWeight: 700,
@@ -1413,7 +1420,7 @@ const _aiNotesCache = {};
 function AINotesSummary({ c }) {
   const ruleSummary = window.KYO.generateAINotesSummary(c);
   const cacheKey = c.cu + ":" + ((c.notes || []).length);
-  const [ai, setAi] = useStateCl(() => _aiNotesCache[cacheKey] || null);
+  const [state, setState] = useStateCl(() => _aiNotesCache[cacheKey] || null);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -1424,25 +1431,50 @@ function AINotesSummary({ c }) {
         clientName: c.name,
         notes: (c.notes || []).map(n => ({ text: n.text, tags: n.tags, type: n.type, date: n.date })),
         scores: c.scores || {},
+        stats: c.stats || {},
       }),
     }).then(r => r.json()).then(d => {
-      _aiNotesCache[cacheKey] = (d && d.summary) || null;
-      if (!cancelled) setAi(_aiNotesCache[cacheKey]);
+      const rec = { summary: (d && d.summary) || null, autofill: (d && d.autofill) || null, usedAI: !!(d && d.usedAI) };
+      _aiNotesCache[cacheKey] = rec;
+      // Dejar las sugerencias accesibles para el cotizador (pre-carga al simular).
+      try { window.KYO.setQuoteAutofill && window.KYO.setQuoteAutofill(c.cu, rec.autofill); } catch (e) { /* noop */ }
+      if (!cancelled) setState(rec);
     }).catch(() => { _aiNotesCache[cacheKey] = null; });
     return () => { cancelled = true; };
   }, [cacheKey]);
 
-  const summary = ai || ruleSummary;
+  const ai = state && state.usedAI ? state.summary : null;
+  const autofill = state && state.autofill;
+  const suggestions = (autofill && autofill.suggestions) || [];
+  const summary = (state && state.summary) || ruleSummary;
   if (!summary) return null;
   return (
     <div style={{ padding: "16px 18px", borderRadius: 12, background: "linear-gradient(135deg, var(--blue-tint) 0%, var(--surface-2) 100%)", border: "1px solid var(--blue-soft)", marginBottom: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
         <span style={{ fontSize: 13, fontWeight: 700, color: "var(--blue)" }}>Resumen IA de notas</span>
-        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "IA pendiente"}</span>
+        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "Reglas"}</span>
       </div>
       {ai ? <Markdown text={summary} size={13} accent="var(--blue)" />
           : <p style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.6 }}>{summary}</p>}
+      {suggestions.length > 0 && (
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--blue-soft)" }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
+            Sugerencias para cotizar
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+            {suggestions.map((s, i) => {
+              const col = s.confianza === "alta" ? "var(--green-700)" : s.confianza === "media" ? "var(--gold-600)" : "var(--muted)";
+              return (
+                <span key={i} title={s.motivo} className="pill" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, padding: "4px 10px", background: "var(--surface)", border: "1px solid color-mix(in srgb," + col + " 30%, var(--line))", color: "var(--ink-2)" }}>
+                  <span style={{ width: 6, height: 6, borderRadius: 99, background: col }} />
+                  <b style={{ color: col, fontWeight: 800 }}>{s.campo}:</b> {s.valor}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1842,6 +1874,17 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
 
   const togglePin = () => { window.KYO.togglePinnedClient(initialC.cu); setPinned(window.KYO.isClientPinned(initialC.cu)); };
   const openNotes = () => { setProfileTab("notes"); setNotesInitOpen(true); };
+  const [exporting, setExporting] = useStateCl(false);
+  const exportProfile = async () => {
+    setExporting(true);
+    try {
+      await window.KYO.exportClientProfile(c, notes);
+    } catch (e) {
+      alert(e.message || "No se pudo exportar el perfil.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const saveEdit = async () => {
     setEditMode(false);
@@ -1860,7 +1903,7 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cu, ...changes }),
       });
-    } catch (e) { console.warn("[KYO] guardar cliente:", e.message); }
+    } catch (e) { console.warn("[HE] guardar cliente:", e.message); }
   };
   const cancelEdit = () => { setEditData({ name: initialC.name, sector: initialC.sector, segment: initialC.segment }); setEditMode(false); };
 
@@ -1942,6 +1985,9 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
             <div style={{ display: "flex", gap: 9 }}>
               <button onClick={openNotes} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, background: "var(--surface)", border: "1px solid var(--line)", color: "var(--ink-2)", fontWeight: 700, fontSize: 13.5, padding: "11px 14px", borderRadius: 11 }}>
                 <Icon name="note" size={16} strokeWidth={2} />Nota rápida
+              </button>
+              <button onClick={exportProfile} disabled={exporting} title="Exportar perfil a Excel" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, background: "var(--surface)", border: "1px solid var(--line)", color: "var(--ink-2)", fontWeight: 700, fontSize: 13.5, padding: "11px 14px", borderRadius: 11, opacity: exporting ? 0.6 : 1 }}>
+                <Icon name="download" size={16} strokeWidth={2} />{exporting ? "Exportando…" : "Exportar"}
               </button>
             </div>
           </div>

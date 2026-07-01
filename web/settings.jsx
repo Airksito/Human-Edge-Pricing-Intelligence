@@ -176,7 +176,7 @@ function NegociacionesActivas({ navigate }) {
         window.KYO.pendingNegCount = open.length;
         window.dispatchEvent(new CustomEvent("kyo:pending-neg-updated", { detail: open.length }));
       }
-    } catch (e) { console.warn("[KYO] seguimiento:", e.message); }
+    } catch (e) { console.warn("[HE] seguimiento:", e.message); }
     setLoading(false);
   }, []);
 
@@ -190,7 +190,7 @@ function NegociacionesActivas({ navigate }) {
         body: JSON.stringify({ id: q.id, changes: { estado: newStatus } }),
       });
       await refetch();
-    } catch (e) { console.warn("[KYO] close quote:", e.message); }
+    } catch (e) { console.warn("[HE] close quote:", e.message); }
     setClosing(prev => ({ ...prev, [q.id]: false }));
   };
 

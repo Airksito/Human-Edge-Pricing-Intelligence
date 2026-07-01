@@ -13,30 +13,42 @@ async def notes_summary(request: Request):
     client_name = data.get("clientName", "")
     notes       = data.get("notes", [])
     scores      = data.get("scores", {})
+    stats       = data.get("stats", {})
 
     if not notes:
-        return {"summary": None}
+        return {"summary": None, "autofill": None}
 
-    # Intentar con IA local
+    from kyo.ai.application.notes import derive_quote_autofill, rule_based_summary
+
+    # Sugerencias estructuradas para pre-cargar el cotizador (deterministas, sin red).
+    autofill = derive_quote_autofill(notes, scores, stats)
+    summary = rule_based_summary(client_name, notes, scores, autofill)
+    used_ai = False
+
+    # La IA local, si está lista, sólo afina el texto del resumen.
     try:
         from kyo.ai.infrastructure.local_provider import chat_once, status as ai_status
         st = ai_status()
-        if st.get("available"):
+        if st.get("ready"):
             notes_text = "\n".join(f"- [{n.get('date','')}] {n.get('text','')}" for n in notes[:10])
-            system = "Eres un asistente de mesa FX. Resume en 2-3 líneas las notas de un cliente para un trader."
-            user_msg = f"Cliente: {client_name}\nNotas:\n{notes_text}\nResumen ejecutivo:"
-            reply = chat_once(system, user_msg, num_predict=200)
+            fields = autofill.get("fields", {})
+            hint = ", ".join(f"{k}={v}" for k, v in fields.items()) or "sin campos claros"
+            system = (
+                "Eres un asistente de mesa FX. Resume en 2-3 líneas, en español, las notas "
+                "de un cliente para un trader, enfatizando qué conviene pre-cargar al cotizar."
+            )
+            user_msg = (
+                f"Cliente: {client_name}\nNotas:\n{notes_text}\n"
+                f"Campos sugeridos por reglas: {hint}\nResumen ejecutivo:"
+            )
+            reply = chat_once(system, user_msg, num_predict=220)
             if reply:
-                return {"summary": reply.strip()}
+                summary = reply.strip()
+                used_ai = True
     except Exception:
         pass
 
-    # Fallback rule-based
-    if notes:
-        last = notes[-1]
-        summary = f"{len(notes)} nota(s) registradas. Última: {last.get('text', '')[:120]}"
-        return {"summary": summary}
-    return {"summary": None}
+    return {"summary": summary, "autofill": autofill, "usedAI": used_ai}
 
 
 @router.get("/api/local-ai/status")

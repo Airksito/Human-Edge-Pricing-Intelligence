@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-labelledby="title desc">
+  <title id="title">HE Human Edge</title>
+  <desc id="desc">Monograma HE en verde sobre fondo blanco.</desc>
+  <defs>
+    <linearGradient id="heGreen" x1="34" y1="142" x2="144" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#036B32"/>
+      <stop offset="0.52" stop-color="#05B84F"/>
+      <stop offset="1" stop-color="#02D05B"/>
+    </linearGradient>
+    <linearGradient id="card" x1="32" y1="28" x2="148" y2="158" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.65" stop-color="#F9FBFD"/>
+      <stop offset="1" stop-color="#EEF3F8"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-18%" y="-14%" width="136%" height="140%">
+      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#0E1726" flood-opacity="0.14"/>
+    </filter>
+    <filter id="markShadow" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#0E1726" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+  <rect x="7" y="7" width="166" height="166" rx="34" fill="url(#card)" filter="url(#cardShadow)"/>
+  <rect x="10" y="10" width="160" height="160" rx="31" fill="none" stroke="#DCE4EE" stroke-width="3"/>
+  <rect x="14" y="14" width="152" height="152" rx="28" fill="none" stroke="#FFFFFF" stroke-width="2" opacity=".9"/>
+  <g fill="url(#heGreen)" filter="url(#markShadow)">
+    <path d="M41 55h21v70l-21 11z"/>
+    <path d="M62 89l58-38v27l-58 38z"/>
+    <path d="M120 55h21v81h-21z"/>
+    <path d="M99 55h50l-18 18H81z"/>
+    <path d="M99 85h50l-18 18H81z"/>
+    <path d="M99 118h50l-18 18H81z"/>
+  </g>
+</svg>

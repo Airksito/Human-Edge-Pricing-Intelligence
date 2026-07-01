@@ -1,4 +1,4 @@
-"""Commercial leads engine for KYO.
+"""Commercial leads engine for Human Edge.
 
 Parses the SharePoint leads Excel (an operations history: one row per executed
 operation) and derives, per client, the monthly activity pattern plus a
@@ -275,7 +275,7 @@ def _profile_summary_rows(detail: dict) -> list[tuple[str, str]]:
         ("Cliente", str(detail.get("cliente") or "")),
         ("CU", str(detail.get("cu") or "")),
         ("Estado", str(detail.get("estado") or detail.get("estadoSugerido") or "")),
-        ("Estado sugerido por KYO", str(detail.get("estadoSugerido") or "")),
+        ("Estado sugerido por Human Edge", str(detail.get("estadoSugerido") or "")),
         ("Segmento", str(detail.get("segmento") or "")),
         ("Subsegmento", str(detail.get("subsegmento") or "")),
         ("Trader", str(detail.get("trader") or "")),

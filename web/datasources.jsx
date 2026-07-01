@@ -153,7 +153,7 @@ function DataSourcesView({ navigate }) {
         <div>
           <div className="eyebrow">Data Sources</div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Fuentes de datos</h1>
-          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Carga archivos Excel con transacciones ejecutadas y cotizaciones rechazadas para alimentar los modelos de KYO.</p>
+          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Carga archivos Excel con transacciones ejecutadas y cotizaciones rechazadas para alimentar los modelos de Human Edge.</p>
         </div>
         <button onClick={() => { window.location.href = "/api/data/export?dataset=compiled"; }} style={{ display: "flex", alignItems: "center", gap: 8, padding: "11px 16px", borderRadius: 10, fontSize: 13, fontWeight: 750, color: "#fff", background: "var(--green-700)", border: "1px solid var(--green-700)", boxShadow: "0 4px 12px rgba(3,133,57,.18)", flexShrink: 0 }}>
           <Icon name="download" size={16} strokeWidth={2.2} />Exportar dataset Excel
@@ -185,7 +185,7 @@ function DataSourcesView({ navigate }) {
           </div>
           <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>
             {dataMode === "demo"
-              ? "KYO está usando el detalle FX demo con el mismo formato esperado para el Excel oficial."
+              ? "Human Edge está usando el detalle FX demo con el mismo formato esperado para el Excel oficial."
               : "Los perfiles, operaciones y simulaciones provienen del detalle de operaciones real cargado hasta la ultima fecha disponible."}
           </div>
         </div>
@@ -346,7 +346,7 @@ function DataSourcesView({ navigate }) {
                 ¿Por qué importa?
               </h3>
               <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.6 }}>
-                Las cotizaciones rechazadas permiten a KYO pasar de "este spread se ve históricamente normal" a "este cliente tiene 68% de probabilidad de aceptar 12 bps bajo las condiciones de hoy". Es la mejora más impactante para el modelo.
+                Las cotizaciones rechazadas permiten a Human Edge pasar de "este spread se ve históricamente normal" a "este cliente tiene 68% de probabilidad de aceptar 12 bps bajo las condiciones de hoy". Es la mejora más impactante para el modelo.
               </p>
             </div>
           )}
@@ -366,7 +366,7 @@ function DataSourcesView({ navigate }) {
               <Icon name="download" size={16} strokeWidth={2} />Operaciones ejecutadas CSV
             </button>
             <button onClick={() => { window.location.href = "/api/data/export?dataset=compiled"; }} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "#fff", background: "var(--green-700)", border: "1px solid var(--green-700)", width: "100%", marginTop: 8 }}>
-              <Icon name="download" size={16} strokeWidth={2} />Dataset KYO compilado Excel
+              <Icon name="download" size={16} strokeWidth={2} />Dataset Human Edge compilado Excel
             </button>
           </div>
         </div>

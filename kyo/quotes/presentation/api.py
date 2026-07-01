@@ -71,10 +71,10 @@ async def export_quotes(request: Request):
     dataset = (request.query_params.get("dataset") or "manual").lower()
     if dataset in ("all", "consolidated", "consolidado"):
         csv_bytes = _export_consolidated(rejected_only=False)
-        filename = "kyo_cotizaciones_consolidado.csv"
+        filename = "he_cotizaciones_consolidado.csv"
     elif dataset in ("rejected", "rechazadas"):
         csv_bytes = _export_consolidated(rejected_only=True)
-        filename = "kyo_cotizaciones_rechazadas.csv"
+        filename = "he_cotizaciones_rechazadas.csv"
     else:
         csv_bytes = qdb.export_csv(get_conn(), include_upload=False)
         filename = "quotes.csv"
