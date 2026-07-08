@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from kyo.shared.application.state import app_state, DataStatus
 from kyo.operations.application.orchestrator import run_upload, restore_last_upload
 from kyo.shared.infrastructure.database import get_conn
+from kyo.shared.infrastructure import upload_history_repository as history_db
 from kyo.clients.infrastructure import overrides_repository as overrides_db
 from kyo import settings as config
 from kyo.operations.domain import catalog
@@ -28,13 +29,41 @@ async def upload(background_tasks: BackgroundTasks, file: UploadFile = File(...)
     try:
         run_upload(file_bytes, filename)
     except Exception as exc:
+        history_db.insert(get_conn(), "transactions", filename, 0, status="error", message=str(exc))
         raise HTTPException(500, f"Upload failed: {exc}") from exc
+    rows = int((app_state.payload or {}).get("operationsCount") or 0)
+    history_db.insert(get_conn(), "transactions", filename, rows, status="processed")
     return {"status": "processing", "filename": filename}
 
 
 @router.get("/api/data/upload-status")
 async def upload_status():
     return app_state.to_status_dict()
+
+
+@router.get("/api/data/upload-history")
+async def upload_history(dataset: str = "transactions"):
+    return {"ok": True, "items": history_db.list_for(get_conn(), dataset)}
+
+
+_TEMPLATE_COLUMNS = {
+    "operations": ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
+                   "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"],
+    "quotes": ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope",
+               "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor",
+               "Contraoferta", "Volumen USD", "Trader", "Notas"],
+}
+
+
+@router.get("/api/data/template")
+async def download_template(dataset: str = "operations"):
+    cols = _TEMPLATE_COLUMNS.get(dataset.lower())
+    if not cols:
+        raise HTTPException(400, f"Plantilla desconocida: {dataset}")
+    csv_bytes = (";".join(cols) + "\r\n").encode("utf-8-sig")
+    fname = "plantilla_operaciones.csv" if dataset.lower() == "operations" else "plantilla_rechazos.csv"
+    return Response(content=csv_bytes, media_type="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename={fname}"})
 
 
 @router.get("/api/data/state")

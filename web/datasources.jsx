@@ -1,21 +1,24 @@
 // datasources.jsx — Data Sources: Excel upload + rejected quotes management
 const { useState: useStateDS, useRef: useRefDS, useCallback: useCbDS, useEffect: useEffectDS } = React;
 
+/* Fila de /api/data/upload-history → forma que espera la lista de archivos. */
+function historyRowToFile(row) {
+  return {
+    id: row.id,
+    name: row.filename,
+    date: window.KYO.fmt.date(row.uploaded_at),
+    rows: row.rows || 0,
+    status: row.status === "processed" ? "processed" : "error",
+    message: row.message || null,
+  };
+}
+
 function DataSourcesView({ navigate }) {
   const [activeTab, setActiveTab] = useStateDS("transactions");
   const [dataMode, setDataMode] = useStateDS(window.KYO.dataStore.mode);
-  const [uploadedFiles, setUploadedFiles] = useStateDS(
-    dataMode === "demo" ? [] : [
-      {
-        name: window.KYO.dataStore.filename || "Excel cargado",
-        date: "Sesión actual",
-        rows: window.KYO.dataMeta?.rows_processed || window.KYO.operations.length,
-        type: "transactions",
-        status: "processed",
-      },
-    ]
-  );
+  const [uploadedFiles, setUploadedFiles] = useStateDS([]);
   const [rejectedFiles, setRejectedFiles] = useStateDS([]);
+  const [historyLoaded, setHistoryLoaded] = useStateDS({ transactions: false, rejected: false });
   const [dragOver, setDragOver] = useStateDS(false);
   const [uploading, setUploading] = useStateDS(false);
   const [uploadSuccess, setUploadSuccess] = useStateDS(null);
@@ -23,6 +26,24 @@ function DataSourcesView({ navigate }) {
   const [modelTraining, setModelTraining] = useStateDS(false);
   const fileRef = useRefDS(null);
   const modelPollRef = useRefDS(null);
+
+  // Bitácora persistida en el servidor: sobrevive recargas (antes solo vivía
+  // en el estado local de este componente, así que desaparecía al refrescar).
+  useEffectDS(() => {
+    if (historyLoaded[activeTab]) return;
+    let cancelled = false;
+    fetch("/api/data/upload-history?dataset=" + activeTab)
+      .then(r => r.json())
+      .then(d => {
+        if (cancelled || !d.ok) return;
+        const files = (d.items || []).map(historyRowToFile);
+        if (activeTab === "transactions") setUploadedFiles(files);
+        else setRejectedFiles(files);
+        setHistoryLoaded(prev => ({ ...prev, [activeTab]: true }));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeTab]);
 
   const startModelPolling = useCbDS(() => {
     setModelTraining(true);
@@ -91,10 +112,16 @@ function DataSourcesView({ navigate }) {
       if (!ready) throw new Error("El procesamiento tardó demasiado. Intenta de nuevo.");
       const state = await fetch("/api/data/state").then(r => r.json());
       window.KYO.dataStore.applyBackendState(state);
+      // El libro nuevo puede traer un roster de clientes distinto: los insights
+      // de MarketPulse/TradeSense cacheados en localStorage son del archivo
+      // ANTERIOR y no se invalidan solo por seguir en modo "uploaded".
+      if (window.KYO.clearEngineCaches) window.KYO.clearEngineCaches();
       window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
-      const rows = state.operationsCount || (state.operations ? state.operations.length : 0);
-      const newFile = { name: file.name, date: "Hoy", rows, type: "transactions", status: "processed" };
-      setUploadedFiles(prev => [newFile, ...prev]);
+      // El backend ya guardó esta subida en la bitácora (upload_history) al
+      // procesar el archivo — releemos para que quede igual a un reload.
+      fetch("/api/data/upload-history?dataset=transactions").then(r => r.json())
+        .then(d => { if (d.ok) setUploadedFiles((d.items || []).map(historyRowToFile)); })
+        .catch(() => {});
       setDataMode("uploaded");
       setUploadSuccess(file.name);
       setTimeout(() => setUploadSuccess(null), 3000);
@@ -106,17 +133,27 @@ function DataSourcesView({ navigate }) {
     }
   }, []);
 
-  const simulateRejectedUpload = useCbDS((fileName) => {
+  const uploadRejected = useCbDS(async (file) => {
     setUploading(true);
     setUploadSuccess(null);
     setUploadError(null);
-    setTimeout(() => {
-      const newFile = { name: fileName, date: "Hoy", rows: Math.floor(Math.random() * 200 + 50), type: "rejected", status: "processed", client: "Varios" };
-      setRejectedFiles(prev => [newFile, ...prev]);
-      setUploading(false);
-      setUploadSuccess(fileName);
+    try {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      const resp = await fetch("/api/quotes/import-rejected", { method: "POST", body: fd });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
+      // Persiste en la tabla `quotes` (independiente del libro de operaciones):
+      // sobrevive aunque el detalle de Transacciones se reemplace después.
+      const hist = await fetch("/api/data/upload-history?dataset=rejected").then(r => r.json()).catch(() => null);
+      if (hist && hist.ok) setRejectedFiles((hist.items || []).map(historyRowToFile));
+      setUploadSuccess(file.name + " · " + data.imported + " rechazos");
       setTimeout(() => setUploadSuccess(null), 3000);
-    }, 900);
+    } catch (err) {
+      setUploadError(err.message || "Error procesando el archivo.");
+    } finally {
+      setUploading(false);
+    }
   }, []);
 
   const handleDrop = useCbDS((e) => {
@@ -125,18 +162,18 @@ function DataSourcesView({ navigate }) {
     const files = e.dataTransfer?.files;
     if (files && files[0]) {
       if (activeTab === "transactions") uploadTransactions(files[0]);
-      else simulateRejectedUpload(files[0].name);
+      else uploadRejected(files[0]);
     }
-  }, [activeTab, uploadTransactions, simulateRejectedUpload]);
+  }, [activeTab, uploadTransactions, uploadRejected]);
 
   const handleFileSelect = useCbDS((e) => {
     const files = e.target?.files;
     if (files && files[0]) {
       if (activeTab === "transactions") uploadTransactions(files[0]);
-      else simulateRejectedUpload(files[0].name);
+      else uploadRejected(files[0]);
     }
     e.target.value = "";
-  }, [activeTab, uploadTransactions, simulateRejectedUpload]);
+  }, [activeTab, uploadTransactions, uploadRejected]);
 
   const currentFiles = activeTab === "transactions" ? uploadedFiles : rejectedFiles;
 
@@ -196,11 +233,12 @@ function DataSourcesView({ navigate }) {
               setUploadedFiles([]);
               try {
                 await fetch("/api/data/reset", { method: "POST" });
-                const state = await fetch("/api/data/state").then(r => r.json());
-                window.KYO.dataStore.applyBackendState(state);
-                window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+                window.KYO.dataStore.resetDemo();
+                if (window.KYO.clearEngineCaches) window.KYO.clearEngineCaches();
+                window.dispatchEvent(new CustomEvent("kyo:data-updated"));
               } catch (e) {
                 window.KYO.dataStore.resetDemo();
+                if (window.KYO.clearEngineCaches) window.KYO.clearEngineCaches();
                 window.dispatchEvent(new CustomEvent("kyo:data-updated"));
               }
             }} style={{
@@ -301,12 +339,13 @@ function DataSourcesView({ navigate }) {
                     <div style={{ fontSize: 12, color: "var(--muted)", display: "flex", gap: 12 }}>
                       <span>{f.date}</span>
                       <span>·</span>
-                      <span>{f.rows.toLocaleString()} filas</span>
+                      <span>{(f.rows || 0).toLocaleString()} filas</span>
                       {f.client && <><span>·</span><span>{f.client}</span></>}
+                      {f.status === "error" && f.message && <><span>·</span><span title={f.message} style={{ color: "var(--reject)" }}>{f.message}</span></>}
                     </div>
                   </div>
-                  <span className="pill" style={{ fontSize: 11, padding: "3px 10px", background: f.status === "processed" ? "var(--accept-soft)" : "var(--negotiate-soft)", color: f.status === "processed" ? "var(--accept)" : "var(--negotiate)" }}>
-                    {f.status === "processed" ? "Procesado" : "Pendiente"}
+                  <span className="pill" style={{ fontSize: 11, padding: "3px 10px", background: f.status === "processed" ? "var(--accept-soft)" : "var(--reject-soft)", color: f.status === "processed" ? "var(--accept)" : "var(--reject)" }}>
+                    {f.status === "processed" ? "Procesado" : "Error"}
                   </span>
                   <button style={{ width: 32, height: 32, borderRadius: 8, display: "grid", placeItems: "center", color: "var(--muted-2)" }}
                     onMouseEnter={e => { e.currentTarget.style.background = "var(--reject-soft)"; e.currentTarget.style.color = "var(--reject)"; }}

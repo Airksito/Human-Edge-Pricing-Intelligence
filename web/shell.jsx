@@ -33,7 +33,7 @@ function Logo({ collapsed }) {
   const brand = (window.KYO && window.KYO.brand) || { shortName: "HE", name: "Human Edge", tagline: "PRICING INTELLIGENCE" };
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
-      <img src="he-logo.svg?v=2" alt={brand.shortName} style={{ width: 42, height: 42, display: "block", flexShrink: 0 }} />
+      <img src="he-logo.svg?v=brand-reference" alt={brand.shortName} style={{ width: 42, height: 42, display: "block", flexShrink: 0 }} />
       {!collapsed && (
         <div style={{ lineHeight: 1 }}>
           <div style={{ fontWeight: 800, fontSize: 18, letterSpacing: 0 }}>{brand.name}</div>
@@ -239,7 +239,7 @@ function Topbar({ navigate, onOpenSearch }) {
       <button onClick={onOpenSearch} style={{ display: "flex", alignItems: "center", gap: 10, background: "var(--surface-2)", border: "1px solid var(--line)", borderRadius: 11, padding: "9px 13px", flex: "1 1 160px", minWidth: 110, maxWidth: 340, color: "var(--muted)" }}>
         <Icon name="search" size={17} style={{ flexShrink: 0 }} />
         <span style={{ fontSize: 13.5, flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Buscar cliente, ticket o CU…</span>
-        <span className="kbd" style={{ flexShrink: 0 }}>⌘K</span>
+        <span className="kbd" style={{ flexShrink: 0 }}>{/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || "") ? "⌘K" : "Ctrl+K"}</span>
       </button>
 
       {/* market chip — USD/PEN compra / venta from the exchange house.
@@ -284,4 +284,138 @@ function Topbar({ navigate, onOpenSearch }) {
   );
 }
 
-Object.assign(window, { Sidebar, Topbar, Ticker, Logo, PortfolioSelector });
+/* ---- Buscador global (Ctrl+K en Windows/Linux, ⌘K en Mac) ----
+   Busca clientes por nombre/CU (en memoria) y operaciones por ticket
+   (server-side en modo "uploaded" via /api/operations?search=, en memoria
+   en modo demo). Flechas + Enter navegan, Esc/click afuera cierran. */
+const _ACCENT_MAP = { "á": "a", "é": "e", "í": "i", "ó": "o", "ú": "u", "ü": "u", "ñ": "n" };
+function _normSearch(s) {
+  const lower = String(s || "").toLowerCase();
+  let out = "";
+  for (const ch of lower) out += _ACCENT_MAP[ch] || ch;
+  return out;
+}
+
+function SearchModal({ open, onClose, navigate }) {
+  const [query, setQuery] = useStateSh("");
+  const [opResults, setOpResults] = useStateSh([]);
+  const [opLoading, setOpLoading] = useStateSh(false);
+  const [activeIdx, setActiveIdx] = useStateSh(0);
+  const inputRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (open) {
+      setQuery(""); setOpResults([]); setActiveIdx(0);
+      setTimeout(() => inputRef.current?.focus(), 10);
+    }
+  }, [open]);
+
+  const q = _normSearch(query.trim());
+
+  const clientResults = React.useMemo(() => {
+    if (!q || q.length < 2) return [];
+    const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : (window.KYO.clients || []);
+    return clients.filter(c => _normSearch(c.name).includes(q) || _normSearch(c.cu).includes(q)).slice(0, 6);
+  }, [q]);
+
+  // Tickets/operaciones: server-side en modo uploaded (80k filas no caben en memoria),
+  // en memoria en modo demo.
+  React.useEffect(() => {
+    if (!q || q.length < 2) { setOpResults([]); return; }
+    const isUploaded = window.KYO.dataStore && window.KYO.dataStore.mode === "uploaded";
+    if (!isUploaded) {
+      const ops = window.KYO.operations || [];
+      setOpResults(ops.filter(o => _normSearch(o.ticket).includes(q) || _normSearch(o.nombre).includes(q) || _normSearch(o.cu).includes(q)).slice(0, 5));
+      return;
+    }
+    let cancelled = false;
+    setOpLoading(true);
+    const t = setTimeout(() => {
+      fetch("/api/operations?search=" + encodeURIComponent(query.trim()) + "&limit=5")
+        .then(r => r.json())
+        .then(d => { if (!cancelled) setOpResults(d.operations || []); })
+        .catch(() => { if (!cancelled) setOpResults([]); })
+        .finally(() => { if (!cancelled) setOpLoading(false); });
+    }, 280);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [q]);
+
+  const items = React.useMemo(() => ([
+    ...clientResults.map(c => ({ kind: "client", key: "c:" + c.cu, cu: c.cu, label: c.name, sub: c.cu })),
+    ...opResults.map(o => ({ kind: "op", key: "o:" + (o.ticket || o.cu) + Math.random(), ticket: o.ticket, label: o.nombre || o.cliente, sub: "Ticket " + (o.ticket || "—") + " · " + (o.producto || "Spot") })),
+  ]), [clientResults, opResults]);
+
+  const select = (item) => {
+    if (!item) return;
+    if (item.kind === "client") navigate("clients", { cu: item.cu });
+    else navigate("operations", { search: item.ticket || item.label });
+    onClose();
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") { onClose(); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); setActiveIdx(i => Math.min(items.length - 1, i + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx(i => Math.max(0, i - 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); select(items[activeIdx]); }
+  };
+
+  if (!open) return null;
+  return (
+    <div onMouseDown={onClose} style={{ position: "fixed", inset: 0, zIndex: 200, background: "rgba(15,23,36,.45)", display: "flex", alignItems: "flex-start", justifyContent: "center", paddingTop: "12vh" }}>
+      <div onMouseDown={e => e.stopPropagation()} style={{ width: "min(560px, 92vw)", background: "var(--surface)", borderRadius: 16, boxShadow: "0 20px 60px rgba(0,0,0,.35)", overflow: "hidden" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 18px", borderBottom: "1px solid var(--line)" }}>
+          <Icon name="search" size={18} style={{ color: "var(--muted)", flexShrink: 0 }} />
+          <input ref={inputRef} value={query} onChange={e => { setQuery(e.target.value); setActiveIdx(0); }} onKeyDown={onKeyDown}
+            placeholder="Buscar cliente, ticket o CU…"
+            style={{ flex: 1, border: "none", outline: "none", background: "transparent", fontSize: 15, fontFamily: "var(--font)", color: "var(--ink)" }} />
+          <span className="kbd" style={{ flexShrink: 0 }}>Esc</span>
+        </div>
+        <div style={{ maxHeight: "50vh", overflowY: "auto" }}>
+          {q.length < 2 ? (
+            <div style={{ padding: "28px 18px", textAlign: "center", fontSize: 13, color: "var(--muted)" }}>Escribe al menos 2 caracteres…</div>
+          ) : items.length === 0 && !opLoading ? (
+            <div style={{ padding: "28px 18px", textAlign: "center", fontSize: 13, color: "var(--muted)" }}>Sin coincidencias para "{query}"</div>
+          ) : (
+            <>
+              {clientResults.length > 0 && <div className="eyebrow" style={{ padding: "10px 18px 4px", fontSize: 10 }}>Clientes</div>}
+              {items.filter(it => it.kind === "client").map((it, i) => {
+                const idx = items.indexOf(it);
+                return (
+                  <div key={it.key} onMouseDown={() => select(it)} onMouseEnter={() => setActiveIdx(idx)}
+                    style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 18px", cursor: "pointer", background: activeIdx === idx ? "var(--surface-2)" : "transparent" }}>
+                    <Avatar name={it.label} size={30} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</div>
+                      <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{it.sub}</div>
+                    </div>
+                    <Icon name="arrowR" size={14} style={{ color: "var(--muted-2)", flexShrink: 0 }} />
+                  </div>
+                );
+              })}
+              {(opResults.length > 0 || opLoading) && <div className="eyebrow" style={{ padding: "10px 18px 4px", fontSize: 10 }}>Operaciones</div>}
+              {opLoading && <div style={{ padding: "10px 18px", fontSize: 12.5, color: "var(--muted)" }}>Buscando…</div>}
+              {items.filter(it => it.kind === "op").map((it) => {
+                const idx = items.indexOf(it);
+                return (
+                  <div key={it.key} onMouseDown={() => select(it)} onMouseEnter={() => setActiveIdx(idx)}
+                    style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 18px", cursor: "pointer", background: activeIdx === idx ? "var(--surface-2)" : "transparent" }}>
+                    <span style={{ width: 30, height: 30, borderRadius: 9, flexShrink: 0, display: "grid", placeItems: "center", background: "var(--blue-tint)", color: "var(--blue)" }}>
+                      <Icon name="doc" size={15} strokeWidth={1.8} />
+                    </span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</div>
+                      <div className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{it.sub}</div>
+                    </div>
+                    <Icon name="arrowR" size={14} style={{ color: "var(--muted-2)", flexShrink: 0 }} />
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+Object.assign(window, { Sidebar, Topbar, Ticker, Logo, PortfolioSelector, SearchModal });

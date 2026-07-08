@@ -1206,7 +1206,7 @@ function QuotesTable({ c }) {
       </div>
       {c.quotes.map((q, i) => (
         <div key={i} style={{ display: "grid", gridTemplateColumns: "96px 1.1fr .9fr .9fr .8fr 1fr", alignItems: "center", padding: "11px 4px", borderBottom: i < c.quotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
-          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{window.KYO.fmt.date(q.date)}</span>
+          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{window.KYO.fmt.date(q.fecha || q.date)}</span>
           <span style={{ fontSize: 13, fontWeight: 600 }}>{q.product}</span>
           <span className="mono" style={{ fontSize: 12.5 }}>{window.KYO.fmt.usd(q.volumeUSD)}</span>
           <SpreadTcCell spreadBps={q.spreadQuoted} tc={q.tc} tipo={q.tipo} />
@@ -1682,7 +1682,7 @@ function ClientSimDash({ c, navigate }) {
   const [curve, setCurve] = useStateCl([]);
   const [running, setRunning] = useStateCl(false);
   const [error, setError] = useStateCl(null);
-  const [dbQuotes, setDbQuotes] = useStateCl([]);
+  const [saveTick, setSaveTick] = useStateCl(0);
 
   const med = c.stats.medianAccepted, thr = c.stats.spreadThreshold;
   const range = {
@@ -1695,12 +1695,6 @@ function ClientSimDash({ c, navigate }) {
     const n = 13;
     return Array.from({ length: n }, (_, i) => Math.round((lo + (hi - lo) * (i / (n - 1))) * 10) / 10);
   }, [med, thr]);
-
-  // Persisted captures for this client → strip chart + context.
-  useEffectCl(() => {
-    fetch("/api/quotes?cu=" + encodeURIComponent(c.cu)).then(r => r.json())
-      .then(d => { if (d.ok) setDbQuotes(d.quotes || []); }).catch(() => {});
-  }, [c.cu]);
 
   const recalc = useCbCl(async () => {
     setRunning(true);
@@ -1733,10 +1727,11 @@ function ClientSimDash({ c, navigate }) {
   }, [recalc]);
 
   const volOptions = [500000, 1000000, 1500000, 2000000, 3000000, 5000000, 8000000, 10000000];
-  const stripQuotes = useMemoCl(() => ([
-    ...(c.quotes || []),
-    ...dbQuotes.map(q => ({ spreadQuoted: q.spread, status: q.estado })),
-  ]), [c.quotes, dbQuotes]);
+  // saveTick fuerza el recálculo tras guardar: c.quotes se muta in-place
+  // (unshift) para propagar al roster global, así que la referencia no cambia.
+  const stripQuotes = useMemoCl(() => (c.quotes || []).map(q => ({
+    spreadQuoted: q.spreadQuoted, status: q.status || (q.accepted ? "Aceptada" : "Rechazada"),
+  })), [c.quotes, saveTick]);
   const probPoints = curve.map(p => ({ x: p.spread, y: (p.probability || 0) * 100 }));
   const revPoints = curve.map(p => ({ x: p.spread, y: p.expRevenue || 0 }));
   const selStyleSim = { height: 38, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12.5, fontFamily: "var(--font)", width: "100%" };
@@ -1850,6 +1845,7 @@ function ClientSimDash({ c, navigate }) {
             client={c}
             simParams={{ spread, volumeUSD, product, tipo, trader: c.stats.mainTrader, channel: "Mesa de dinero" }}
             result={result}
+            onSaved={() => setSaveTick(t => t + 1)}
           />
         </>
       )}
@@ -1871,6 +1867,15 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
   const [notesInitOpen, setNotesInitOpen] = useStateCl(false);
   const [pinned, setPinned] = useStateCl(() => window.KYO.isClientPinned(initialC.cu));
   const [marketSignals, setMarketSignals] = useStateCl(() => window.KYO.getVisibleMarketPulseInsights ? window.KYO.getVisibleMarketPulseInsights({ cu: initialC.cu }) : []);
+  const [, setQuotesSynced] = useStateCl(0);
+
+  useEffectCl(() => {
+    // Las cotizaciones guardadas a mano (Cotizador) viven en SQLite, no en el
+    // libro Excel — sin esto, la pestaña "Cotizaciones" no las mostraría.
+    if (window.KYO.syncClientQuotes) {
+      window.KYO.syncClientQuotes(initialC.cu).then(() => setQuotesSynced(t => t + 1));
+    }
+  }, [initialC.cu]);
 
   const togglePin = () => { window.KYO.togglePinnedClient(initialC.cu); setPinned(window.KYO.isClientPinned(initialC.cu)); };
   const openNotes = () => { setProfileTab("notes"); setNotesInitOpen(true); };

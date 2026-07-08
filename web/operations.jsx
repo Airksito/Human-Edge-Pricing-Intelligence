@@ -1,7 +1,7 @@
 // operations.jsx — Detalles de operaciones (raw Excel-like data table)
 const { useState: useStateOp, useMemo: useMemoOp, useEffect: useEffectOp, useCallback: useCbOp } = React;
 
-function OperationsView({ navigate, embedded }) {
+function OperationsView({ navigate, embedded, initialSearch }) {
   const store = window.KYO.dataStore;
   const isUploaded = store && store.mode === "uploaded";
 
@@ -18,7 +18,12 @@ function OperationsView({ navigate, embedded }) {
   );
 
   // Common filter/sort state
-  const [search, setSearch] = useStateOp("");
+  const [search, setSearch] = useStateOp(initialSearch || "");
+  // El buscador global (Ctrl+K/⌘K) navega aquí con un nuevo ticket sin que la
+  // vista se remonte (mismo "view" en la ruta) — sincroniza si initialSearch cambia.
+  useEffectOp(() => {
+    if (initialSearch) { setSearch(initialSearch); setPage(0); }
+  }, [initialSearch]);
   const [filterClient, setFilterClient] = useStateOp("");
   const [filterProduct, setFilterProduct] = useStateOp("");
   const [filterTrader, setFilterTrader] = useStateOp("");
@@ -194,7 +199,7 @@ function OperationsView({ navigate, embedded }) {
 
       {/* Table */}
       {!isLoading && <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "96px 1.4fr 0.8fr 0.6fr 0.5fr 0.7fr 0.65fr 0.7fr 0.9fr 0.65fr 0.5fr", padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "96px 1.2fr 0.7fr 0.55fr 0.45fr 0.65fr 0.6fr 0.6fr 0.65fr 0.5fr 0.55fr 0.45fr", padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
           <SortHeader col="fecha" label="Fecha" />
           <SortHeader col="nombre" label="Cliente" />
           <span className="eyebrow" style={{ fontSize: 10.5 }}>CU</span>
@@ -203,7 +208,8 @@ function OperationsView({ navigate, embedded }) {
           <SortHeader col="volumen" label="Volumen" align="right" />
           <SortHeader col="spread" label="Spread" align="right" />
           <span className="eyebrow" style={{ fontSize: 10.5 }}>TC</span>
-          <span className="eyebrow" style={{ fontSize: 10.5 }}>Canal / Ticket</span>
+          <span className="eyebrow" style={{ fontSize: 10.5 }}>Canal</span>
+          <span className="eyebrow" style={{ fontSize: 10.5 }}>Ticket</span>
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Trader</span>
           <span className="eyebrow" style={{ fontSize: 10.5 }}>ROF</span>
         </div>
@@ -213,7 +219,7 @@ function OperationsView({ navigate, embedded }) {
           </div>
         ) : pageData.map((op, i) => (
           <div key={(op.ticket || op.fecha || i) + ":" + i} style={{
-            display: "grid", gridTemplateColumns: "96px 1.4fr 0.8fr 0.6fr 0.5fr 0.7fr 0.65fr 0.7fr 0.9fr 0.65fr 0.5fr",
+            display: "grid", gridTemplateColumns: "96px 1.2fr 0.7fr 0.55fr 0.45fr 0.65fr 0.6fr 0.6fr 0.65fr 0.5fr 0.55fr 0.45fr",
             alignItems: "center", padding: "10px 16px", gap: 8,
             borderBottom: i < pageData.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s",
           }}
@@ -227,7 +233,8 @@ function OperationsView({ navigate, embedded }) {
             <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, textAlign: "right" }}>{fmt.usd(op.volumenUSD || 0)}</span>
             <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, textAlign: "right", color: "var(--ink)" }}>{op.spread != null ? op.spread + " bps" : "—"}</span>
             <span className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>{op.usd_pen ? Number(op.usd_pen).toFixed(4) : "—"}</span>
-            <span style={{ fontSize: 11, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.canal}{op.ticket ? " · " + op.ticket : ""}</span>
+            <span style={{ fontSize: 11, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.canal || "—"}</span>
+            <span className="mono" style={{ fontSize: 11, color: op.ticket && op.ticket !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.ticket && op.ticket !== "0" ? op.ticket : "—"}</span>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>{op.trader}</span>
             <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{op.rof ? fmt.usd(op.rof) : "—"}</span>
           </div>

@@ -4,9 +4,9 @@
    ============================================================ */
 (function () {
   const BRAND = {
-    shortName: "HE",
+    shortName: "H",
     name: "Human Edge",
-    productName: "HE: Human Edge",
+    productName: "H: Human Edge",
     tagline: "PRICING INTELLIGENCE",
   };
 
@@ -405,20 +405,20 @@
       return "S/ " + Math.round(v);
     },
     tc(n) { const v = Number(n); return Number.isFinite(v) && v > 0 ? v.toFixed(4) : "—"; },
-    /* Formato de fecha estándar de Human Edge: "25-Jun-2026".
+    /* Formato de fecha estándar de Human Edge: "25 Junio 2026".
        Acepta ISO (YYYY-MM-DD[THH:MM…]) y mes (YYYY-MM); cualquier otra cosa la
        devuelve tal cual (ya legible). Usar en TODA la app para fechas. */
     date(value) {
       const s = String(value == null ? "" : value).trim();
       if (!s) return "—";
-      const M = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+      const M = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
       let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
       if (m) {
         const mo = parseInt(m[2], 10);
-        return String(parseInt(m[3], 10)).padStart(2, "0") + "-" + (M[mo - 1] || m[2]) + "-" + m[1];
+        return String(parseInt(m[3], 10)).padStart(2, "0") + " " + (M[mo - 1] || m[2]) + " " + m[1];
       }
       m = s.match(/^(\d{4})-(\d{2})$/);
-      if (m) { const mo = parseInt(m[2], 10); return (M[mo - 1] || m[2]) + "-" + m[1]; }
+      if (m) { const mo = parseInt(m[2], 10); return (M[mo - 1] || m[2]) + " " + m[1]; }
       return s;
     },
     /* Variante mes+año para selectores: "Jun 2026". */
@@ -699,6 +699,54 @@
     return (window.KYO.allQuotes || allQuotes).filter(q => allowed.has(q.cu));
   }
 
+  /* SQLite quote row (/api/quotes) → shape used everywhere c.quotes is read
+     (QuotesTable, "Últimas cotizaciones", strip chart). Keeps `fecha` as the
+     raw ISO timestamp so fmt.date() can parse it. */
+  function dbQuoteToClientQuote(row) {
+    const status = row.estado || "Pendiente";
+    const accepted = String(status).toLowerCase().startsWith("acept");
+    const spread = row.spread != null && row.spread !== "" ? Number(row.spread) : null;
+    const tipoRaw = String(row.tipo || "").trim().toLowerCase();
+    return {
+      id: row.id, date: row.fecha, fecha: row.fecha,
+      product: row.producto || "Spot", pair: row.moneda || "USD/PEN",
+      tipo: tipoRaw.startsWith("v") ? "Venta" : "Compra",
+      volumeUSD: Number(row.volumen_usd) || 0,
+      spreadQuoted: spread,
+      tc: row.tc != null && row.tc !== "" ? Number(row.tc) : null,
+      accepted,
+      counteroffer: row.contraoferta != null && row.contraoferta !== "",
+      counterSpread: row.contraoferta != null && row.contraoferta !== "" ? Number(row.contraoferta) : null,
+      finalSpread: accepted ? spread : null,
+      trader: row.trader || "", channel: row.canal || "Mesa de dinero",
+      reason: row.motivo_rechazo || null,
+      cu: row.cu || "", clientName: row.cliente || "—", status,
+      source: row.source || "manual",
+    };
+  }
+
+  /* Cotizaciones guardadas a mano (Cotizador, perfil) viven solo en SQLite —
+     el libro Excel no las incluye (ver orchestrator._background_phase). Trae
+     las del cliente y las fusiona en c.quotes (deduplicando por id) para que
+     el perfil y el Cotizador las muestren sin esperar a un reload completo. */
+  async function syncClientQuotes(cu) {
+    if (!cu) return null;
+    try {
+      const resp = await fetch("/api/quotes?cu=" + encodeURIComponent(cu));
+      const d = await resp.json();
+      if (!d || !d.ok || !Array.isArray(d.quotes)) return null;
+      const client = (window.KYO.clients || []).find(c => c.cu === cu);
+      if (!client) return null;
+      if (!Array.isArray(client.quotes)) client.quotes = [];
+      const seen = new Set(client.quotes.map(q => q.id));
+      const fresh = d.quotes.filter(q => !seen.has(q.id)).map(dbQuoteToClientQuote);
+      if (fresh.length) client.quotes = [...fresh, ...client.quotes];
+      return client.quotes;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function togglePinnedClient(cu) {
     const current = new Set(window.KYO.user.pinnedClients || []);
     if (current.has(cu)) current.delete(cu); else current.add(cu);
@@ -963,6 +1011,27 @@
       if (raw.mode && raw.mode !== mode) return null;
       return raw;
     } catch (e) { return null; }
+  }
+  /* El guard de arriba solo distingue demo vs. uploaded — si el trader sube un
+     NUEVO libro de transacciones mientras ya estaba en modo "uploaded", el
+     modo no cambia y MarketPulse/TradeSense seguirían mostrando insights del
+     archivo ANTERIOR hasta que alguien presione "Actualizar". Se llama al
+     reemplazar el dataset activo (nuevo upload o "Volver a demo"). */
+  function clearEngineCaches() {
+    try {
+      localStorage.removeItem(ENGINE_CACHE_PREFIX + "marketpulse");
+      localStorage.removeItem(ENGINE_CACHE_PREFIX + "tradesense");
+    } catch (e) { /* noop */ }
+    marketPulseInsights = [];
+    marketPulseMeta = { generatedAt: null, aiMode: "pending", macroAnalysis: "", headlineCount: 0, factors: [], commercialOpportunity: null, suggestedClients: [], marketContexts: {}, warnings: [] };
+    tradeSenseLeads = [];
+    tradeSenseMeta = { generatedAt: null, aiMode: "pending", summary: "", counts: { total: 0, p1: 0, p2: 0, p3: 0 }, warnings: [] };
+    if (window.KYO) {
+      window.KYO.marketPulseInsights = marketPulseInsights;
+      window.KYO.marketPulseMeta = marketPulseMeta;
+      window.KYO.tradeSenseLeads = tradeSenseLeads;
+      window.KYO.tradeSenseMeta = tradeSenseMeta;
+    }
   }
 
   function marketPulsePayloadClients() {
@@ -1459,7 +1528,8 @@
     generateClientReminders,
     saveUserProfile, hasUserProfile, logoutUser, initials,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
-    refreshMarketPulse, getVisibleMarketPulseInsights,
+    dbQuoteToClientQuote, syncClientQuotes,
+    refreshMarketPulse, getVisibleMarketPulseInsights, clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
     loadLocalAiStatus, bootstrapLocalAi,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,

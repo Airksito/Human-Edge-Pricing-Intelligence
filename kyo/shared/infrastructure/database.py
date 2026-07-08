@@ -47,6 +47,13 @@ MIGRATIONS = [
     # recargas y se aplican sobre el libro Excel/demo para TODOS los usuarios.
     """CREATE TABLE IF NOT EXISTS client_overrides (
       cu TEXT PRIMARY KEY, name TEXT, sector TEXT, segment TEXT, updated_at TEXT)""",
+    # Bitácora de archivos cargados en Fuentes de Datos (Transacciones y
+    # Cotizaciones rechazadas). Solo historial — no permite restaurar una
+    # versión anterior como dataset activo.
+    """CREATE TABLE IF NOT EXISTS upload_history (
+      id TEXT PRIMARY KEY, dataset TEXT, filename TEXT, rows INTEGER,
+      status TEXT, message TEXT, uploaded_at TEXT)""",
+    "CREATE INDEX IF NOT EXISTS idx_upload_history_dataset ON upload_history(dataset)",
 ]
 
 

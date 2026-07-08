@@ -1,4 +1,4 @@
-"""Generate Human Edge .ico assets from the HE monogram geometry.
+"""Generate Human Edge .ico assets from the H monogram geometry.
 
 The script uses only Python's standard library so build machines do not need
 Pillow just to refresh the Windows icon.
@@ -16,12 +16,9 @@ SIZES = (16, 24, 32, 48, 64, 128, 256)
 SUPERSAMPLE = 4
 
 POLYGONS = (
-    ((14, 19), (22, 19), (22, 45), (14, 49)),
-    ((22, 32), (43, 18), (43, 28), (22, 42)),
-    ((43, 19), (51, 19), (51, 49), (43, 49)),
-    ((35, 19), (53, 19), (46, 26), (28, 26)),
-    ((35, 30), (53, 30), (46, 37), (28, 37)),
-    ((35, 42), (53, 42), (46, 49), (28, 49)),
+    ((13, 19), (22, 19), (22, 51), (13, 51)),
+    ((43, 19), (52, 19), (52, 51), (43, 51)),
+    ((22, 31), (43, 31), (43, 39), (22, 39)),
 )
 
 
@@ -132,8 +129,9 @@ def _ico() -> bytes:
 def main() -> None:
     data = _ico()
     (ROOT / "he.ico").write_bytes(data)
+    (ROOT / "web" / "he-favicon.ico").write_bytes(data)
     (ROOT / "web" / "favicon.ico").write_bytes(data)
-    print("Generated he.ico and web/favicon.ico")
+    print("Generated he.ico, web/he-favicon.ico and web/favicon.ico")
 
 
 if __name__ == "__main__":

@@ -295,7 +295,7 @@ function GlobalQuoteCapture({ clients, onSaved }) {
 }
 
 /* =========== QuotesView =========== */
-function QuotesView({ navigate, initialSection }) {
+function QuotesView({ navigate, initialSection, initialSearch }) {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const { PRODUCTS, TIPO, TRADERS, CHANNELS, fmt, fx } = window.KYO;
   const productOptions = useMemoQ(() => uniqueOptions(PRODUCTS), [PRODUCTS]);
@@ -542,7 +542,7 @@ function QuotesView({ navigate, initialSection }) {
         ))}
       </div>
 
-      {section === "operations" ? <OperationsView navigate={navigate} embedded /> : section === "reports" ? (
+      {section === "operations" ? <OperationsView navigate={navigate} embedded initialSearch={initialSearch} /> : section === "reports" ? (
         <div className="fade-up">
           <div className="card" style={{ padding: 22, marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, marginBottom: 18 }}>
@@ -729,9 +729,9 @@ function QuotesView({ navigate, initialSection }) {
 
       {/* Table */}
       <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "96px 1.4fr 0.8fr 0.55fr 0.7fr 0.8fr 0.65fr 0.5fr 0.9fr 76px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
-          {["Fecha", "Cliente", "Producto", "Tipo", "Volumen", "Spread · TC", "Trader", "Origen", "Estado", ""].map((h, i) => (
-            <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i === 4 || i === 5 ? "right" : i === 9 ? "center" : "left" }}>{h}</span>
+        <div style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.25fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
+          {["Fecha", "Ticket", "Cliente", "Producto", "Tipo", "Volumen", "Spread · TC", "Trader", "Origen", "Estado", ""].map((h, i) => (
+            <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i === 5 || i === 6 ? "right" : i === 10 ? "center" : "left" }}>{h}</span>
           ))}
         </div>
         {filtered.length === 0 ? (
@@ -741,10 +741,11 @@ function QuotesView({ navigate, initialSection }) {
         ) : filtered.slice(qPage * Q_PAGE_SIZE, (qPage + 1) * Q_PAGE_SIZE).map((q, i) => {
           const src = Q_SOURCE_STYLE[q.source] || (q.persisted ? Q_SOURCE_STYLE.manual : Q_SOURCE_STYLE.excel);
           return (
-            <div key={q.id + ":" + i} style={{ display: "grid", gridTemplateColumns: "96px 1.4fr 0.8fr 0.55fr 0.7fr 0.8fr 0.65fr 0.5fr 0.9fr 76px", alignItems: "center", padding: "12px 20px", gap: 8, borderBottom: i < Math.min(filtered.length, Q_PAGE_SIZE) - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s" }}
+            <div key={q.id + ":" + i} style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.25fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", alignItems: "center", padding: "12px 20px", gap: 8, borderBottom: i < Math.min(filtered.length, Q_PAGE_SIZE) - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s" }}
               onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
               onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
               <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{qShortDate(q.fecha || q.date)}</span>
+              <span className="mono" style={{ fontSize: 11, color: !q.persisted && q.id && q.id !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{!q.persisted && q.id && q.id !== "0" ? q.id : "—"}</span>
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <button onClick={() => q.cu && navigate("clients", { cu: q.cu })} style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)", textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.clientName}</button>
                 {q.cu && <span className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)", flexShrink: 0 }}>{q.cu}</span>}

@@ -4,12 +4,13 @@ from __future__ import annotations
 import csv
 import io
 import json
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
 
 from kyo.shared.infrastructure.database import get_conn
 from kyo.quotes.infrastructure import repository as qdb
 from kyo.shared.application.state import app_state
+from kyo.shared.infrastructure import upload_history_repository as history_db
 
 router = APIRouter()
 
@@ -64,6 +65,28 @@ async def import_quotes(request: Request):
     rows = qdb.from_csv(body)
     n    = qdb.upsert_many(get_conn(), rows)
     return {"ok": True, "total": n, "imported": len(rows)}
+
+
+@router.post("/api/quotes/import-rejected")
+async def import_rejected_quotes(file: UploadFile = File(...)):
+    """Sube un Excel/CSV de cotizaciones rechazadas (Fuentes de Datos) y lo
+    persiste en la misma tabla `quotes` que usa el formulario del perfil de
+    cliente — no depende del libro de operaciones y sobrevive a que ese
+    archivo se reemplace."""
+    filename = file.filename or "rechazos.xlsx"
+    file_bytes = await file.read()
+    conn = get_conn()
+    try:
+        from kyo.quotes.application.rejected_import import parse_rejected_quotes
+        rows = parse_rejected_quotes(file_bytes, filename)
+        if not rows:
+            raise ValueError("No se encontraron filas con CU válido en el archivo.")
+        qdb.upsert_many(conn, rows)
+    except Exception as exc:
+        history_db.insert(conn, "rejected", filename, 0, status="error", message=str(exc))
+        raise HTTPException(400, str(exc)) from exc
+    history_db.insert(conn, "rejected", filename, len(rows), status="processed")
+    return {"ok": True, "imported": len(rows)}
 
 
 @router.get("/api/quotes/export")

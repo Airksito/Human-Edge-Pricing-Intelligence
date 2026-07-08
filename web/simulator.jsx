@@ -372,7 +372,7 @@ function RevenueCompare({ result, fmt }) {
 }
 
 /* ---- Post-quote feedback → quotes DB (re-trains the model) ---- */
-function SimulatorFeedback({ client, simParams, result }) {
+function SimulatorFeedback({ client, simParams, result, onSaved }) {
   const { fmt, fx } = window.KYO;
   const [estado, setEstado] = useStateSim("Aceptada");
   const [spreadReal, setSpreadReal] = useStateSim(String(simParams.spread ?? ""));
@@ -416,6 +416,14 @@ function SimulatorFeedback({ client, simParams, result }) {
       });
       const d = await fetch("/api/quotes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => r.json());
       if (!d.ok) throw new Error(d.error || "No se pudo guardar.");
+      // Refleja la cotización de inmediato en el historial del cliente (perfil,
+      // Últimas cotizaciones): el libro Excel no incluye lo capturado a mano,
+      // así que sin esto no aparecería hasta releer /api/quotes en otra vista.
+      if (d.quote && window.KYO.dbQuoteToClientQuote) {
+        if (!Array.isArray(client.quotes)) client.quotes = [];
+        client.quotes.unshift(window.KYO.dbQuoteToClientQuote(d.quote));
+      }
+      onSaved && onSaved();
       setSaved(true);
     } catch (e) {
       setError(e.message || "No se pudo guardar.");
@@ -565,6 +573,7 @@ function SimulatorView({ navigate, initialCU }) {
   const [result, setResult] = useStateSim(null);
   const [animating, setAnimating] = useStateSim(false);
   const [simError, setSimError] = useStateSim(null);
+  const [quotesTick, setQuotesTick] = useStateSim(0);
 
   const client = useMemoSim(() => clients.find(c => c.cu === cu), [cu, clients.length]);
   const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
@@ -587,6 +596,14 @@ function SimulatorView({ navigate, initialCU }) {
       if (f.tipo === "Compra" || f.tipo === "Venta") setTipo(f.tipo);
       const sugSpread = Number(f.spreadSugerido);
       setSpread(Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
+    }
+  }, [cu]);
+
+  // Trae cotizaciones guardadas en SQLite (Cotizador/perfil) que el libro Excel
+  // no incluye — sin esto, "Últimas cotizaciones" no mostraría lo recién guardado.
+  useEffectSim(() => {
+    if (client && window.KYO.syncClientQuotes) {
+      window.KYO.syncClientQuotes(client.cu).then(() => setQuotesTick(t => t + 1));
     }
   }, [cu]);
 
@@ -648,8 +665,12 @@ function SimulatorView({ navigate, initialCU }) {
               <SimField label="Tipo"><SimSelect value={tipo} onChange={setTipo} options={["Compra", "Venta"]} /></SimField>
             </div>
 
-            {/* TC: arriba del volumen para línea visual lógica */}
-            <SimField label="Tipo de cambio (TC)" hint="Ref. Kambista · edita si está desactualizado">
+            {/* TC: arriba del volumen para línea visual lógica. Una vez el trader
+                escribe su propio TC, todo el Cotizador (implícitos, rangos, TC
+                cotizado real) pasa a usar ESE valor — Kambista deja de ser la
+                referencia y el hint lo deja explícito para que no parezca que
+                se sigue usando el precio de Kambista. */}
+            <SimField label="Tipo de cambio (TC)" hint={spotUsed ? "Usando tu TC manual · borra el campo para volver a Kambista" : "Ref. Kambista · edita si está desactualizado"}>
               <input type="number" step="0.0001" value={tcManual} onChange={e => setTcManual(e.target.value)}
                 placeholder={"Spot: " + fmt.tc(window.KYO.liveSpot || window.KYO.market.spot)}
                 className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
@@ -778,7 +799,7 @@ function SimulatorView({ navigate, initialCU }) {
                 )}
                 {/* Últimas 3 cotizaciones del cliente */}
                 {(() => {
-                  const lastQuotes = [...(client.quotes || [])].sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 3);
+                  const lastQuotes = [...(client.quotes || [])].sort((a, b) => String(b.fecha || b.date || "").localeCompare(String(a.fecha || a.date || ""))).slice(0, 3);
                   if (!lastQuotes.length) return null;
                   const Q_STATUS_COLORS = { "Aceptada": "var(--accept)", "Rechazada": "var(--reject)", "Pendiente": "var(--muted)" };
                   return (
@@ -797,7 +818,7 @@ function SimulatorView({ navigate, initialCU }) {
                                 {q.tipo && <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{q.tipo}</span>}
                                 {q.volumeUSD > 0 && <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-2)" }}>{fmt.usd(q.volumeUSD)}</span>}
                               </div>
-                              <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)", marginTop: 2 }}>{fmt.date(q.date)}{q.spreadQuoted ? " · " + q.spreadQuoted.toFixed(1) + " bps" : ""}</div>
+                              <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)", marginTop: 2 }}>{fmt.date(q.fecha || q.date)}{q.spreadQuoted ? " · " + q.spreadQuoted.toFixed(1) + " bps" : ""}</div>
                             </div>
                             <span className="pill" style={{ fontSize: 10.5, padding: "2px 9px", fontWeight: 700, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, flexShrink: 0 }}>{status}</span>
                           </div>
@@ -890,6 +911,7 @@ function SimulatorView({ navigate, initialCU }) {
                 client={client}
                 simParams={{ spread, volumeUSD, product, tipo, trader: client.stats.mainTrader, tc: spotUsed }}
                 result={result}
+                onSaved={() => setQuotesTick(t => t + 1)}
               />
             </>
           )}

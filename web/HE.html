@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Human Edge — Pricing Intelligence</title>
-  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=2" />
-  <link rel="alternate icon" type="image/x-icon" href="favicon.ico?v=2" />
-  <link rel="shortcut icon" href="favicon.ico?v=2" />
+  <link rel="icon" type="image/svg+xml" href="he-favicon.svg" />
+  <link rel="alternate icon" type="image/x-icon" href="he-favicon.ico" />
+  <link rel="shortcut icon" href="he-favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -449,6 +449,7 @@
       const [dataVersion, setDataVersion] = React.useState(0);
       const [profileReady, setProfileReady] = React.useState(window.KYO.hasUserProfile());
       const [userVersion, setUserVersion] = React.useState(0);
+      const [searchOpen, setSearchOpen] = React.useState(false);
       // "ready" | "loading": pantalla de carga mientras el server procesa un Excel.
       const [dataPhase, setDataPhase] = React.useState(() => (!isPopup && localStorage.getItem("kyo_data_mode") === "uploaded" ? "loading" : "ready"));
       const [loadError, setLoadError] = React.useState("");
@@ -484,7 +485,9 @@
 
       React.useEffect(() => {
         const handler = (e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "k") e.preventDefault();
+          // Ctrl+K en Windows/Linux, ⌘K en Mac.
+          if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); setSearchOpen(true); }
+          else if (e.key === "Escape") setSearchOpen(false);
         };
         window.addEventListener("keydown", handler);
         return () => window.removeEventListener("keydown", handler);
@@ -673,7 +676,7 @@
           case "quotes":
             return <QuotesView navigate={navigate} />;
           case "operations":
-            return <QuotesView navigate={navigate} initialSection="operations" />;
+            return <QuotesView navigate={navigate} initialSection="operations" initialSearch={viewParams.search || ""} />;
           case "simulator":
             return <SimulatorView navigate={navigate} initialCU={viewParams.cu || ""} />;
           case "account":
@@ -713,9 +716,10 @@
 
       return (
         <div className="app">
+          <SearchModal open={searchOpen} onClose={() => setSearchOpen(false)} navigate={navigate} />
           <Sidebar key={"side-" + userVersion} view={view} navigate={navigate} insightCount={insightCount} />
           <div className="app-content">
-            <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => {}} />
+            <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => setSearchOpen(true)} />
             <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
               <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")} onHome={() => navigate("home")}>
                 <ViewHost render={renderView} />

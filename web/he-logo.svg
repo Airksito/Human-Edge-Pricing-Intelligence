@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-labelledby="title desc">
-  <title id="title">HE Human Edge</title>
-  <desc id="desc">Monograma HE en verde sobre fondo blanco.</desc>
+  <title id="title">H Human Edge</title>
+  <desc id="desc">Monograma H verde sobre tarjeta blanca redondeada.</desc>
   <defs>
-    <linearGradient id="heGreen" x1="34" y1="142" x2="144" y2="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#036B32"/>
-      <stop offset="0.52" stop-color="#05B84F"/>
-      <stop offset="1" stop-color="#02D05B"/>
+    <linearGradient id="heGreen" x1="30" y1="138" x2="150" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#006B33"/>
+      <stop offset="0.48" stop-color="#06B94F"/>
+      <stop offset="1" stop-color="#00D65A"/>
     </linearGradient>
     <linearGradient id="card" x1="32" y1="28" x2="148" y2="158" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#FFFFFF"/>
@@ -19,15 +19,12 @@
       <feDropShadow dx="0" dy="2" stdDeviation="1.6" flood-color="#0E1726" flood-opacity="0.14"/>
     </filter>
   </defs>
-  <rect x="7" y="7" width="166" height="166" rx="34" fill="url(#card)" filter="url(#cardShadow)"/>
-  <rect x="10" y="10" width="160" height="160" rx="31" fill="none" stroke="#DCE4EE" stroke-width="3"/>
-  <rect x="14" y="14" width="152" height="152" rx="28" fill="none" stroke="#FFFFFF" stroke-width="2" opacity=".9"/>
+  <rect x="5" y="5" width="170" height="170" rx="34" fill="url(#card)" filter="url(#cardShadow)"/>
+  <rect x="8" y="8" width="164" height="164" rx="31" fill="none" stroke="#D8E1EC" stroke-width="3"/>
+  <rect x="13" y="13" width="154" height="154" rx="27" fill="none" stroke="#FFFFFF" stroke-width="2" opacity=".95"/>
   <g fill="url(#heGreen)" filter="url(#markShadow)">
-    <path d="M41 55h21v70l-21 11z"/>
-    <path d="M62 89l58-38v27l-58 38z"/>
-    <path d="M120 55h21v81h-21z"/>
-    <path d="M99 55h50l-18 18H81z"/>
-    <path d="M99 85h50l-18 18H81z"/>
-    <path d="M99 118h50l-18 18H81z"/>
+    <path d="M34 54h23v85h-23z"/>
+    <path d="M117 54h23v85h-23z"/>
+    <path d="M57 85h60v23h-60z"/>
   </g>
 </svg>
