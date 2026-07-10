@@ -13,6 +13,28 @@ function historyRowToFile(row) {
   };
 }
 
+const TX_SCHEMA_OPTIONS = [
+  { value: "auto", label: "Auto" },
+  { value: "empresa_corporativa", label: "Empresa / Corporativa" },
+  { value: "banca_negocio", label: "Banca Negocio" },
+];
+
+function txSchemaLabel(schema) {
+  if (schema === "banca_negocio") return "Banca Negocio";
+  if (schema === "empresa_corporativa") return "Empresa / Corporativa";
+  return "Auto";
+}
+
+function uploadSummary(filename, meta) {
+  const detected = txSchemaLabel(meta && (meta.effective_schema || meta.detected_schema));
+  const rows = Number(meta && meta.clean_rows || 0);
+  const dropped = Number(meta && meta.dropped_non_md_channel || 0);
+  const parts = [filename, detected];
+  if (rows) parts.push(rows.toLocaleString() + " filas MD");
+  if (dropped) parts.push(dropped.toLocaleString() + " fuera de MD");
+  return parts.join(" · ");
+}
+
 function DataSourcesView({ navigate }) {
   const [activeTab, setActiveTab] = useStateDS("transactions");
   const [dataMode, setDataMode] = useStateDS(window.KYO.dataStore.mode);
@@ -24,6 +46,7 @@ function DataSourcesView({ navigate }) {
   const [uploadSuccess, setUploadSuccess] = useStateDS(null);
   const [uploadError, setUploadError] = useStateDS(null);
   const [modelTraining, setModelTraining] = useStateDS(false);
+  const [uploadSchema, setUploadSchema] = useStateDS("auto");
   const fileRef = useRefDS(null);
   const modelPollRef = useRefDS(null);
 
@@ -98,6 +121,7 @@ function DataSourcesView({ navigate }) {
       // El backend recibe el archivo (multipart) y lo procesa en segundo plano.
       const fd = new FormData();
       fd.append("file", file, file.name);
+      fd.append("schema", uploadSchema);
       const resp = await fetch("/api/data/upload", { method: "POST", body: fd });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
@@ -112,6 +136,7 @@ function DataSourcesView({ navigate }) {
       if (!ready) throw new Error("El procesamiento tardó demasiado. Intenta de nuevo.");
       const state = await fetch("/api/data/state").then(r => r.json());
       window.KYO.dataStore.applyBackendState(state);
+      const meta = state.meta || data.meta || {};
       // El libro nuevo puede traer un roster de clientes distinto: los insights
       // de MarketPulse/TradeSense cacheados en localStorage son del archivo
       // ANTERIOR y no se invalidan solo por seguir en modo "uploaded".
@@ -123,7 +148,7 @@ function DataSourcesView({ navigate }) {
         .then(d => { if (d.ok) setUploadedFiles((d.items || []).map(historyRowToFile)); })
         .catch(() => {});
       setDataMode("uploaded");
-      setUploadSuccess(file.name);
+      setUploadSuccess(uploadSummary(file.name, meta));
       setTimeout(() => setUploadSuccess(null), 3000);
       if (ready.model_status === "training") startModelPolling();
     } catch (err) {
@@ -131,7 +156,7 @@ function DataSourcesView({ navigate }) {
     } finally {
       setUploading(false);
     }
-  }, []);
+  }, [uploadSchema, startModelPolling]);
 
   const uploadRejected = useCbDS(async (file) => {
     setUploading(true);
@@ -175,10 +200,60 @@ function DataSourcesView({ navigate }) {
     e.target.value = "";
   }, [activeTab, uploadTransactions, uploadRejected]);
 
+  const refreshHistory = useCbDS(async (dataset) => {
+    const d = await fetch("/api/data/upload-history?dataset=" + dataset).then(r => r.json()).catch(() => null);
+    if (!d || !d.ok) return;
+    const files = (d.items || []).map(historyRowToFile);
+    if (dataset === "transactions") setUploadedFiles(files);
+    else setRejectedFiles(files);
+  }, []);
+
+  const deleteHistoryFile = useCbDS(async (file) => {
+    if (!file || !file.id) return;
+    setUploadError(null);
+    try {
+      const d = await fetch("/api/data/upload-history/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: file.id }),
+      }).then(r => r.json());
+      if (!d.ok) throw new Error(d.error || "No se pudo eliminar el registro.");
+      await refreshHistory(activeTab);
+      setUploadSuccess("Registro eliminado");
+      setTimeout(() => setUploadSuccess(null), 2200);
+    } catch (e) {
+      setUploadError(e.message || "No se pudo eliminar el registro.");
+    }
+  }, [activeTab, refreshHistory]);
+
+  const useHistoryFile = useCbDS(async (file) => {
+    if (activeTab === "rejected") {
+      setUploadSuccess("Cotizaciones rechazadas disponibles en el registro.");
+      setTimeout(() => navigate && navigate("quotes"), 450);
+      return;
+    }
+    const activeName = window.KYO.dataStore.filename || localStorage.getItem("kyo_data_filename") || "";
+    if (dataMode === "uploaded" && file && file.name === activeName) {
+      try {
+        const state = await fetch("/api/data/state").then(r => r.json());
+        window.KYO.dataStore.applyBackendState(state);
+        window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+        setUploadSuccess(file.name + " en uso");
+        setTimeout(() => setUploadSuccess(null), 2200);
+      } catch (e) {
+        setUploadError("No se pudo aplicar el dataset activo.");
+      }
+      return;
+    }
+    setUploadError("Ese registro es histórico: para usarlo como dataset activo, vuelve a subir el archivo.");
+  }, [activeTab, dataMode, navigate]);
+
   const currentFiles = activeTab === "transactions" ? uploadedFiles : rejectedFiles;
 
   // Expected columns
-  const txColumns = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
+  const txColumnsEmpresa = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
+  const txColumnsNegocio = ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda", "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread", "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD", "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM", "Hora", "Tipo Transacción"];
+  const txColumns = uploadSchema === "banca_negocio" ? txColumnsNegocio : txColumnsEmpresa;
   const rejColumns = ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor", "Contraoferta", "Volumen USD", "Trader", "Notas"];
   const downloadTemplate = (kind) => {
     window.location.href = "/api/data/template?dataset=" + encodeURIComponent(kind);
@@ -261,6 +336,18 @@ function DataSourcesView({ navigate }) {
       <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: 20, alignItems: "start" }}>
         {/* Left: Upload + file list */}
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {activeTab === "transactions" && (
+            <div className="card" style={{ padding: 16, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 800, marginBottom: 3 }}>Formato de operaciones</div>
+                <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>Auto detecta Empresa/Corporativa o Banca Negocio. En ambos casos solo se procesa Canal = MD.</div>
+              </div>
+              <select value={uploadSchema} onChange={e => setUploadSchema(e.target.value)} style={{ height: 38, minWidth: 210, padding: "0 12px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>
+                {TX_SCHEMA_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </select>
+            </div>
+          )}
+
           {/* Upload zone */}
           <div className="card" style={{ padding: 0, overflow: "hidden" }}
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
@@ -299,7 +386,7 @@ function DataSourcesView({ navigate }) {
           {uploadSuccess && (
             <div className="fade-up" style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderRadius: 12, background: "var(--accept-soft)", border: "1px solid var(--green-soft)" }}>
               <Icon name="check" size={18} strokeWidth={2.5} style={{ color: "var(--green-700)" }} />
-              <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--green-700)" }}>"{uploadSuccess}" procesado correctamente</span>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--green-700)" }}>{uploadSuccess}</span>
             </div>
           )}
 
@@ -341,13 +428,18 @@ function DataSourcesView({ navigate }) {
                       <span>·</span>
                       <span>{(f.rows || 0).toLocaleString()} filas</span>
                       {f.client && <><span>·</span><span>{f.client}</span></>}
-                      {f.status === "error" && f.message && <><span>·</span><span title={f.message} style={{ color: "var(--reject)" }}>{f.message}</span></>}
+                      {f.message && <><span>·</span><span title={f.message} style={{ color: f.status === "error" ? "var(--reject)" : "var(--muted)" }}>{f.message}</span></>}
                     </div>
                   </div>
                   <span className="pill" style={{ fontSize: 11, padding: "3px 10px", background: f.status === "processed" ? "var(--accept-soft)" : "var(--reject-soft)", color: f.status === "processed" ? "var(--accept)" : "var(--reject)" }}>
                     {f.status === "processed" ? "Procesado" : "Error"}
                   </span>
-                  <button style={{ width: 32, height: 32, borderRadius: 8, display: "grid", placeItems: "center", color: "var(--muted-2)" }}
+                  {f.status === "processed" && (
+                    <button onClick={() => useHistoryFile(f)} style={{ height: 32, padding: "0 10px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6, color: "var(--green-700)", background: "var(--green-tint)", border: "1px solid var(--green-soft)", fontSize: 12, fontWeight: 800 }}>
+                      <Icon name="check" size={13} strokeWidth={2.2} />Usar este
+                    </button>
+                  )}
+                  <button onClick={() => deleteHistoryFile(f)} title="Eliminar registro" style={{ width: 32, height: 32, borderRadius: 8, display: "grid", placeItems: "center", color: "var(--muted-2)" }}
                     onMouseEnter={e => { e.currentTarget.style.background = "var(--reject-soft)"; e.currentTarget.style.color = "var(--reject)"; }}
                     onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "var(--muted-2)"; }}>
                     <Icon name="trash" size={15} strokeWidth={1.8} />
@@ -366,7 +458,7 @@ function DataSourcesView({ navigate }) {
               Columnas esperadas
             </h3>
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
-              {activeTab === "transactions" ? "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:" : "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"}
+              {activeTab === "transactions" ? (uploadSchema === "auto" ? "Auto detecta el formato. Estas son las columnas base; Banca Negocio también acepta su layout oficial." : "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:") : "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"}
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {(activeTab === "transactions" ? txColumns : rejColumns).map((col, i) => (
@@ -396,7 +488,10 @@ function DataSourcesView({ navigate }) {
               Descarga plantillas de carga o exporta los datasets procesados.
             </p>
             <button onClick={() => downloadTemplate("operations")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
-              <Icon name="download" size={16} strokeWidth={2} />Plantilla operaciones CSV
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Empresa / Corporativa
+            </button>
+            <button onClick={() => downloadTemplate("operations_negocio")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Negocio
             </button>
             <button onClick={() => downloadTemplate("quotes")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 12 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla rechazos CSV

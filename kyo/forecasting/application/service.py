@@ -36,7 +36,9 @@ from kyo import settings
 FEATURES = [
     "days_since_last", "ops_7d", "ops_30d", "ops_90d", "dow_rate",
     "month_end", "avg_gap_days", "ops_so_far", "log_avg_volume",
+    "cadence_due", "dom_rate", "wom_dow_rate",
 ]
+FEATURE_SCHEMA = tuple(FEATURES)
 
 MIN_ROWS = 120          # minimum training rows for a real model
 NEG_RATIO = 2           # negatives sampled per positive
@@ -63,6 +65,40 @@ def _client_frames(clean: pd.DataFrame) -> dict[str, pd.DataFrame]:
     return {str(cu): g.sort_values("fecha_laboral") for cu, g in df.groupby("cu")}
 
 
+def _week_of_month(day: date) -> int:
+    return min(5, ((day.day - 1) // 7) + 1)
+
+
+def _cadence_due(days_since: int, avg_gap: float) -> float:
+    """How close today is to the client's usual cadence multiple.
+
+    Peaks near 1.0 when days_since_last aligns with avg_gap_days, 2x avg_gap,
+    3x avg_gap, etc. That catches weekly/biweekly/monthly patterns without
+    hard-coding a weekday.
+    """
+    avg_gap = max(float(avg_gap or 1.0), 1.0)
+    if days_since <= 0:
+        return 0.0
+    multiple = max(1, int(round(days_since / avg_gap)))
+    target = multiple * avg_gap
+    tolerance = max(2.0, avg_gap * 0.18)
+    aligned = float(np.exp(-((days_since - target) / tolerance) ** 2))
+    maturity = min(1.0, days_since / avg_gap)
+    return max(0.0, min(1.0, aligned * maturity))
+
+
+def _calendar_pattern_rates(op_days: np.ndarray, day: date) -> tuple[float, float]:
+    if len(op_days) == 0:
+        return 0.0, 0.0
+    dom = day.day
+    wom = _week_of_month(day)
+    dow = day.weekday()
+    dom_hits = sum(1 for d in op_days if abs(d.day - dom) <= 2)
+    wom_dow_hits = sum(1 for d in op_days if _week_of_month(d) == wom and d.weekday() == dow)
+    n = float(len(op_days))
+    return float(dom_hits / n), float(wom_dow_hits / n)
+
+
 def _features_asof(op_days: np.ndarray, day: date, dow_rates: np.ndarray,
                    avg_volume: float) -> dict | None:
     """Causal features for one client on one morning. op_days: sorted array of
@@ -78,6 +114,8 @@ def _features_asof(op_days: np.ndarray, day: date, dow_rates: np.ndarray,
     ops_30 = int(np.sum(op_days >= d30))
     ops_90 = int(np.sum(op_days >= d90))
     gaps = np.diff([d.toordinal() for d in op_days]) if len(op_days) >= 2 else np.array([30.0])
+    avg_gap = float(min(np.mean(gaps), 90.0))
+    dom_rate, wom_dow_rate = _calendar_pattern_rates(op_days, day)
     return {
         "days_since_last": min(days_since, 180),
         "ops_7d": ops_7,
@@ -85,9 +123,12 @@ def _features_asof(op_days: np.ndarray, day: date, dow_rates: np.ndarray,
         "ops_90d": ops_90,
         "dow_rate": float(dow_rates[day.weekday()]) if day.weekday() < 5 else 0.0,
         "month_end": 1.0 if day.day >= 25 else 0.0,
-        "avg_gap_days": float(min(np.mean(gaps), 90.0)),
+        "avg_gap_days": avg_gap,
         "ops_so_far": float(min(len(op_days), 500)),
         "log_avg_volume": float(np.log1p(max(avg_volume, 0.0))),
+        "cadence_due": _cadence_due(days_since, avg_gap),
+        "dom_rate": dom_rate,
+        "wom_dow_rate": wom_dow_rate,
     }
 
 
@@ -145,6 +186,10 @@ def _persist_model(state: dict) -> None:
         sys.stderr.write(f"[featured] could not persist model: {exc!r}\n")
 
 
+def _feature_schema_matches(state: dict | None) -> bool:
+    return bool(state and tuple(state.get("features") or ()) == FEATURE_SCHEMA)
+
+
 def train_featured_models(clean: pd.DataFrame, incremental: bool = True, persist: bool = True) -> dict:
     """Train (or incrementally retrain) the LogReg + GradientBoosting ensemble."""
     from sklearn.ensemble import GradientBoostingClassifier
@@ -174,6 +219,8 @@ def train_featured_models(clean: pd.DataFrame, incremental: bool = True, persist
     logreg.fit(X, y)
 
     prev = _load_persisted_model() if incremental else None
+    if prev and not _feature_schema_matches(prev):
+        prev = None
     n_estimators = GB_BASE_ESTIMATORS
     gb = GradientBoostingClassifier(
         n_estimators=n_estimators, max_depth=3, learning_rate=0.08,
@@ -197,6 +244,7 @@ def train_featured_models(clean: pd.DataFrame, incremental: bool = True, persist
         "trainedAt": datetime.now().isoformat(timespec="seconds"),
         "rows": int(len(ds)),
         "estimators": int(n_estimators),
+        "features": list(FEATURE_SCHEMA),
         "message": f"Ensemble LogReg + GradientBoosting ({n_estimators} árboles) entrenado con {len(ds)} días-cliente.",
     }
     if persist:
@@ -205,6 +253,8 @@ def train_featured_models(clean: pd.DataFrame, incremental: bool = True, persist
 
 
 def _ensemble_prob(state: dict, feats: dict) -> float:
+    if not _feature_schema_matches(state):
+        return _heuristic_prob(feats)
     x = np.array([[feats[f] for f in FEATURES]], dtype=float)
     p_lr = float(state["logreg"].predict_proba(x)[0][1])
     p_gb = float(state["gb"].predict_proba(x)[0][1])
@@ -215,10 +265,28 @@ def _heuristic_prob(feats: dict) -> float:
     """Traceable fallback when the book is too thin to train: frequency-based."""
     monthly_rate = min(feats["ops_30d"] / 22.0, 1.0)
     recency = np.exp(-feats["days_since_last"] / max(feats["avg_gap_days"], 1.0) * 0.7)
-    return float(max(0.02, min(0.96, 0.55 * monthly_rate + 0.45 * recency * feats["dow_rate"] * 5)))
+    cadence = float(feats.get("cadence_due", 0.0))
+    dom = float(feats.get("dom_rate", 0.0))
+    base = 0.42 * monthly_rate + 0.30 * recency * feats["dow_rate"] * 5
+    concentrated = 0.20 * cadence + 0.08 * min(dom * 3.0, 1.0)
+    return float(max(0.02, min(0.96, base + concentrated)))
 
 
 WEEKDAY_NAMES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def _cadence_label(avg_gap: float | None, ops_so_far: float | int | None = None) -> str:
+    if not avg_gap or avg_gap <= 0 or (ops_so_far is not None and ops_so_far < 3):
+        return "esporádico"
+    if avg_gap <= 9:
+        return "semanal"
+    if avg_gap <= 20:
+        return "quincenal"
+    if avg_gap <= 45:
+        return "mensual"
+    if avg_gap <= 75:
+        return "bimensual"
+    return "esporádico"
 
 
 def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
@@ -228,7 +296,7 @@ def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
     recurrencia mensual, la cadencia habitual (avg_gap_days) y la recencia ya
     calculadas. Devuelve {insight, signal: fuerte|media|debil, dowDominant}."""
     if not feats or feats.get("ops_so_far", 0) < 3:
-        return {"insight": "Insuficiente historial", "signal": "debil", "dowDominant": None}
+        return {"insight": "Insuficiente historial", "signal": "debil", "dowDominant": None, "cadenceLabel": "esporádico"}
 
     weekday_rates = np.asarray(dow_rates)[:5] if dow_rates is not None else np.array([])
     dom_idx = int(np.argmax(weekday_rates)) if weekday_rates.size else None
@@ -239,6 +307,7 @@ def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
     avg_gap = max(feats.get("avg_gap_days", 30.0), 1.0)
     ops_30 = feats.get("ops_30d", 0)
     today_dow_rate = feats.get("dow_rate", 0.0)
+    cadence_label = _cadence_label(avg_gap, feats.get("ops_so_far", 0))
 
     reasons: list[str] = []
     signal = "media"
@@ -257,6 +326,12 @@ def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
     elif ops_30 >= 2:
         reasons.append("recurrencia semanal estable")
 
+    if feats.get("cadence_due", 0.0) >= 0.72 and cadence_label != "esporádico":
+        reasons.append(f"cadencia {cadence_label} en punto")
+        signal = "fuerte"
+    elif feats.get("dom_rate", 0.0) >= 0.25:
+        reasons.append("patrón por día del mes")
+
     # Recencia respecto a la cadencia habitual.
     if days_since <= avg_gap * 0.8:
         reasons.append("actividad reciente alta")
@@ -267,11 +342,11 @@ def build_insight(feats: dict | None, dow_rates: np.ndarray, day: date) -> dict:
         reasons.append("suele operar a fin de mes")
 
     if not reasons:
-        return {"insight": "Sin patrón claro", "signal": "debil", "dowDominant": dow_dom}
+        return {"insight": "Sin patrón claro", "signal": "debil", "dowDominant": dow_dom, "cadenceLabel": cadence_label}
 
     head = reasons[0][0].upper() + reasons[0][1:]
     text = head + (" · " + ", ".join(reasons[1:]) if len(reasons) > 1 else "")
-    return {"insight": text + ".", "signal": signal, "dowDominant": dow_dom}
+    return {"insight": text + ".", "signal": signal, "dowDominant": dow_dom, "cadenceLabel": cadence_label}
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +412,7 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
     horizon_days = {"day": 1, "week": 5, "month": 22}.get(horizon, 1)
     cutoff_recent = _shift_months(today, -recent_months) if recent_months else None
     clients = []
-    trained = bool(model_state and model_state.get("trained"))
+    trained = bool(model_state and model_state.get("trained") and _feature_schema_matches(model_state))
 
     for cu, g in _client_frames(clean).items():
         days = sorted({d.date() for d in g["fecha_laboral"]})
@@ -391,6 +466,7 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
             "insight": insight["insight"],
             "signal": insight["signal"],
             "dowDominant": insight["dowDominant"],
+            "cadenceLabel": insight.get("cadenceLabel"),
             "daysSinceLast": int(ref_feats["days_since_last"]) if ref_feats else None,
             "avgGapDays": round(ref_feats["avg_gap_days"], 1) if ref_feats else None,
             "ops30d": int(ref_feats["ops_30d"]) if ref_feats else None,
@@ -404,6 +480,7 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
         "modelTrained": trained,
         "modelInfo": (model_state or {}).get("message") or "Modo heurístico (historial corto).",
         "trainedAt": (model_state or {}).get("trainedAt"),
+        "featureSchema": list(FEATURE_SCHEMA),
         "clients": clients,
     }
 
@@ -434,7 +511,7 @@ def predict_featured_calendar(
     sklearn una vez, en vez de miles de predicciones individuales.
     """
     today = today or date.today()
-    trained = bool(model_state and model_state.get("trained"))
+    trained = bool(model_state and model_state.get("trained") and _feature_schema_matches(model_state))
     cutoff_recent = _shift_months(today, -recent_months) if recent_months else None
 
     bdays = [d.date() if hasattr(d, "date") else d for d in pd.bdate_range(start, end)]
@@ -493,6 +570,7 @@ def predict_featured_calendar(
                     "insight": ins.get("insight"),
                     "signal": ins.get("signal"),
                     "dowDominant": ins.get("dowDominant"),
+                    "cadenceLabel": ins.get("cadenceLabel"),
                 })
 
     for k in days_out:
@@ -505,6 +583,7 @@ def predict_featured_calendar(
         "start": bdays[0].isoformat() if bdays else start.isoformat(),
         "end": bdays[-1].isoformat() if bdays else end.isoformat(),
         "threshold": threshold,
+        "featureSchema": list(FEATURE_SCHEMA),
         "days": days_out,
     }
 
@@ -521,7 +600,7 @@ def predict_client_calendar(
     [start, end]. Sin umbral ni filtro de recencia (es un cliente ya elegido en
     su perfil). Devuelve {"days": {"YYYY-MM-DD": prob}, "peakDay": "YYYY-MM-DD"}."""
     today = today or date.today()
-    trained = bool(model_state and model_state.get("trained"))
+    trained = bool(model_state and model_state.get("trained") and _feature_schema_matches(model_state))
     out: dict = {"ok": True, "cu": str(cu), "modelTrained": trained, "days": {}}
 
     g = _client_frames(clean).get(str(cu))
@@ -570,6 +649,8 @@ def predict_client_calendar(
     if len(past_today):
         ins = build_insight(_features_asof(past_today, today, dow_rates, avg_volume), dow_rates, today)
         out["insight"], out["signal"], out["dowDominant"] = ins["insight"], ins["signal"], ins["dowDominant"]
+        out["cadenceLabel"] = ins.get("cadenceLabel")
+    out["featureSchema"] = list(FEATURE_SCHEMA)
     return out
 
 
@@ -582,7 +663,7 @@ def load_cached_featured(today: date | None = None) -> dict | None:
     try:
         with open(CACHE_PATH, encoding="utf-8") as fh:
             raw = json.load(fh)
-        if raw.get("date") == today.isoformat():
+        if raw.get("date") == today.isoformat() and tuple(raw.get("featureSchema") or ()) == FEATURE_SCHEMA:
             return raw
     except Exception:
         pass
@@ -592,6 +673,7 @@ def load_cached_featured(today: date | None = None) -> dict | None:
 def save_cached_featured(payload: dict) -> None:
     try:
         os.makedirs(MODEL_DIR, exist_ok=True)
+        payload = {**payload, "featureSchema": list(FEATURE_SCHEMA)}
         with open(CACHE_PATH, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False)
     except Exception as exc:

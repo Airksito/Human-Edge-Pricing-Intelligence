@@ -32,3 +32,9 @@ def list_for(conn: sqlite3.Connection, dataset: str, limit: int = 50) -> list[di
         (dataset, limit),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def delete(conn: sqlite3.Connection, row_id: str) -> int:
+    cur = conn.execute("DELETE FROM upload_history WHERE id = ?", (row_id,))
+    conn.commit()
+    return int(cur.rowcount or 0)

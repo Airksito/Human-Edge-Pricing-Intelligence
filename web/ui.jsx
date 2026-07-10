@@ -137,6 +137,8 @@ function ProbGauge({ value, size = 168, label = "Prob. de aceptación" }) {
     return `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1}`;
   };
   const col = value >= 0.66 ? "var(--accept)" : value >= 0.40 ? "var(--negotiate)" : "var(--reject)";
+  const pctSize = Math.max(21, Math.round(size * 0.23));
+  const labelSize = Math.max(9.5, Math.round(size * 0.068));
   return (
     <div style={{ position: "relative", width: size, height: size / 2 + 24 }}>
       <svg width={size} height={size / 2 + 24} style={{ overflow: "visible" }}>
@@ -145,8 +147,8 @@ function ProbGauge({ value, size = 168, label = "Prob. de aceptación" }) {
               style={{ transition: "all .7s cubic-bezier(.2,.7,.2,1)" }} />
       </svg>
       <div style={{ position: "absolute", inset: 0, top: 14, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
-        <span className="mono" style={{ fontSize: 38, fontWeight: 700, color: col, lineHeight: 1, letterSpacing: "-0.02em" }}>{Math.round(value * 100)}%</span>
-        <span style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 3 }}>{label}</span>
+        <span className="mono" style={{ fontSize: pctSize, fontWeight: 800, color: col, lineHeight: 1 }}>{Math.round(value * 100)}%</span>
+        <span style={{ fontSize: labelSize, color: "var(--muted)", marginTop: 3, whiteSpace: "nowrap" }}>{label}</span>
       </div>
     </div>
   );

@@ -10,11 +10,13 @@ Salida:          dist\\HE-Setup.exe
 Requisito:       la app debe estar construida antes en dist\\HE\\ (build.bat / HE.spec).
 """
 import os
+from pathlib import Path
 
-APP_SRC = "dist/HE"
+ROOT = Path(SPECPATH).resolve().parent
+APP_SRC = ROOT / "dist" / "HE"
 
 # Empaquetar TODO el árbol de la app bajo "HEApp" (excluyendo datos de usuario).
-app_datas = [("he.ico", ".")]
+app_datas = [(str(ROOT / "docs" / "he.ico"), ".")]
 for root, _dirs, files in os.walk(APP_SRC):
     parts = os.path.normpath(root).split(os.sep)
     if "KYO_data" in parts or "HE_data" in parts:
@@ -26,8 +28,8 @@ for root, _dirs, files in os.walk(APP_SRC):
         app_datas.append((src, dest))
 
 a = Analysis(
-    ["installer/kyo_setup.py"],
-    pathex=[],
+    [str(ROOT / "installer" / "kyo_setup.py")],
+    pathex=[str(ROOT)],
     binaries=[],
     datas=app_datas,
     hiddenimports=[],
@@ -62,5 +64,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="he.ico",
+    icon=str(ROOT / "docs" / "he.ico"),
 )

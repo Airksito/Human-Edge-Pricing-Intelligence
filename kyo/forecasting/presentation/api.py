@@ -30,6 +30,13 @@ def _last_day_of_month(d: date) -> date:
 async def get_featured(request: Request):
     cache = app_state.featured_cache
     if cache:
+        try:
+            from kyo.forecasting.application.service import FEATURE_SCHEMA
+            if tuple(cache.get("featureSchema") or ()) != FEATURE_SCHEMA:
+                cache = None
+        except Exception:
+            cache = None
+    if cache:
         return cache
     if app_state.is_ready and app_state.clean is not None:
         try:

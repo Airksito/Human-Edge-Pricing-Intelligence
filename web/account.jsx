@@ -260,6 +260,7 @@ function ProfileEditor({ user, onSave, onCancel }) {
           <select value={form.team} onChange={e => update("team", e.target.value)} style={inputStyle}>
             <option>Banca Empresa</option>
             <option>Banca Corporativa</option>
+            <option>Banca Negocio</option>
           </select>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>

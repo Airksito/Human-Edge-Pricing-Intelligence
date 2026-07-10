@@ -5,7 +5,7 @@ import logging
 import math
 import re
 from datetime import datetime
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response
 
 from kyo.shared.application.state import app_state, DataStatus
@@ -21,19 +21,25 @@ logger = logging.getLogger("kyo.api.data")
 
 
 @router.post("/api/data/upload")
-async def upload(background_tasks: BackgroundTasks, file: UploadFile = File(...)):
+async def upload(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    file_schema: str = Form("auto", alias="schema"),
+):
     if app_state.data_status == DataStatus.PROCESSING:
         raise HTTPException(409, "Upload in progress")
     file_bytes = await file.read()
     filename   = file.filename or "upload.xlsx"
     try:
-        run_upload(file_bytes, filename)
+        run_upload(file_bytes, filename, schema=file_schema)
     except Exception as exc:
         history_db.insert(get_conn(), "transactions", filename, 0, status="error", message=str(exc))
         raise HTTPException(500, f"Upload failed: {exc}") from exc
     rows = int((app_state.payload or {}).get("operationsCount") or 0)
-    history_db.insert(get_conn(), "transactions", filename, rows, status="processed")
-    return {"status": "processing", "filename": filename}
+    meta = (app_state.payload or {}).get("meta") or {}
+    message = _upload_history_message(meta)
+    history_db.insert(get_conn(), "transactions", filename, rows, status="processed", message=message)
+    return {"status": "processing", "filename": filename, "meta": meta}
 
 
 @router.get("/api/data/upload-status")
@@ -46,9 +52,25 @@ async def upload_history(dataset: str = "transactions"):
     return {"ok": True, "items": history_db.list_for(get_conn(), dataset)}
 
 
+@router.post("/api/data/upload-history/delete")
+async def delete_upload_history(request: Request):
+    data = await request.json()
+    row_id = str(data.get("id") or "").strip()
+    if not row_id:
+        raise HTTPException(400, "id required")
+    deleted = history_db.delete(get_conn(), row_id)
+    return {"ok": True, "deleted": deleted}
+
+
 _TEMPLATE_COLUMNS = {
     "operations": ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
                    "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"],
+    "operations_negocio": ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda",
+                           "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread",
+                           "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD",
+                           "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2",
+                           "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM",
+                           "Hora", "Tipo Transacción"],
     "quotes": ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope",
                "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor",
                "Contraoferta", "Volumen USD", "Trader", "Notas"],
@@ -57,11 +79,19 @@ _TEMPLATE_COLUMNS = {
 
 @router.get("/api/data/template")
 async def download_template(dataset: str = "operations"):
-    cols = _TEMPLATE_COLUMNS.get(dataset.lower())
+    key = dataset.lower()
+    if key in {"banca_negocio", "operations_banca_negocio"}:
+        key = "operations_negocio"
+    cols = _TEMPLATE_COLUMNS.get(key)
     if not cols:
         raise HTTPException(400, f"Plantilla desconocida: {dataset}")
     csv_bytes = (";".join(cols) + "\r\n").encode("utf-8-sig")
-    fname = "plantilla_operaciones.csv" if dataset.lower() == "operations" else "plantilla_rechazos.csv"
+    fname_map = {
+        "operations": "plantilla_operaciones.csv",
+        "operations_negocio": "plantilla_banca_negocio.csv",
+        "quotes": "plantilla_rechazos.csv",
+    }
+    fname = fname_map.get(key, "plantilla.csv")
     return Response(content=csv_bytes, media_type="text/csv",
                     headers={"Content-Disposition": f"attachment; filename={fname}"})
 
@@ -295,6 +325,16 @@ def _sanitize(obj):
     if isinstance(obj, list):
         return [_sanitize(v) for v in obj]
     return obj
+
+
+def _upload_history_message(meta: dict) -> str:
+    schema = str(meta.get("effective_schema") or meta.get("detected_schema") or "auto")
+    schema_label = "Banca Negocio" if schema == "banca_negocio" else "Empresa / Corporativa"
+    dropped = int(meta.get("dropped_non_md_channel") or 0)
+    clean_rows = int(meta.get("clean_rows") or 0)
+    if dropped:
+        return f"{schema_label} · {clean_rows} filas MD · {dropped} descartadas por canal"
+    return f"{schema_label} · {clean_rows} filas MD"
 
 
 def _ops_from_df(df) -> list:

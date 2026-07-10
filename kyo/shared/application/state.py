@@ -66,11 +66,15 @@ class AppState:
             self.mp_suggestions = None
 
     def to_status_dict(self) -> dict:
+        meta = {}
+        if isinstance(self.payload, dict):
+            meta = self.payload.get("meta") or {}
         return {
             "status":       self.data_status.value,
             "model_status": self.model_status.value,
             "filename":     self.filename,
             "error":        self.error,
+            "meta":         meta,
         }
 
 

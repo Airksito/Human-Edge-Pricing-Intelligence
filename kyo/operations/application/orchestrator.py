@@ -13,11 +13,11 @@ from kyo.shared.application.state import app_state, DataStatus, ModelStatus
 logger = logging.getLogger("kyo.pipeline")
 
 
-def run_upload(file_bytes: bytes, filename: str) -> None:
+def run_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
     """Entry point desde api/data.py. Lanza ambas fases."""
     try:
-        result = _fast_phase(file_bytes, filename)
-        _persist_upload(file_bytes, filename)
+        result = _fast_phase(file_bytes, filename, schema)
+        _persist_upload(file_bytes, filename, schema)
         t = threading.Thread(target=_background_phase, args=(result,), daemon=True)
         t.start()
     except Exception as exc:
@@ -36,9 +36,12 @@ def restore_last_upload() -> None:
         try:
             meta_file = config.LAST_UPLOAD_META
             filename = "last_upload.xlsx"
+            schema = "auto"
             if meta_file.exists():
-                filename = json.loads(meta_file.read_text(encoding="utf-8-sig")).get("filename", filename)
-            run_upload(config.LAST_UPLOAD_BIN.read_bytes(), filename)
+                meta = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+                filename = meta.get("filename", filename)
+                schema = meta.get("schema", schema)
+            run_upload(config.LAST_UPLOAD_BIN.read_bytes(), filename, schema)
             logger.info(f"[pipeline] restored: {filename}")
         except Exception:
             logger.exception("[pipeline] restore failed")
@@ -48,9 +51,10 @@ def restore_last_upload() -> None:
 
 # ------------------------------------------------------------------
 
-def _fast_phase(file_bytes: bytes, filename: str) -> dict:
+def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
     app_state.data_status = DataStatus.PROCESSING
     app_state.filename    = filename
+    app_state.error       = None
     t0 = time.perf_counter()
 
     t1 = time.perf_counter()
@@ -58,7 +62,7 @@ def _fast_phase(file_bytes: bytes, filename: str) -> dict:
     logger.info(f"[pipeline] ingest {time.perf_counter()-t1:.2f}s rows={ig.row_count}")
 
     t1 = time.perf_counter()
-    cl = clean.normalize(ig)
+    cl = clean.normalize(ig, schema_hint=schema)
     logger.info(f"[pipeline] clean  {time.perf_counter()-t1:.2f}s rows={cl.row_count}")
 
     t1 = time.perf_counter()
@@ -139,11 +143,11 @@ def _background_phase(result: dict) -> None:
 
 
 
-def _persist_upload(file_bytes: bytes, filename: str) -> None:
+def _persist_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
     try:
         config.LAST_UPLOAD_BIN.parent.mkdir(parents=True, exist_ok=True)
         config.LAST_UPLOAD_BIN.write_bytes(file_bytes)
-        config.LAST_UPLOAD_META.write_text(json.dumps({"filename": filename}), encoding="utf-8")
+        config.LAST_UPLOAD_META.write_text(json.dumps({"filename": filename, "schema": schema}), encoding="utf-8")
     except Exception:
         logger.warning("Could not persist upload to disk", exc_info=True)
 

@@ -480,17 +480,23 @@ function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, naviga
 function WeekProbSquares({ weekIsos, dayMap }) {
   const labels = ["L", "M", "M", "J", "V"];
   const full = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
+  const vals = (weekIsos || []).slice(0, 5).map(iso => {
+    const dr = dayMap && dayMap[iso];
+    return dr ? (dr.probability || 0) : null;
+  }).filter(v => v != null);
+  const peak = vals.length ? Math.max.apply(null, vals) : null;
   return (
     <div style={{ display: "inline-flex", gap: 4 }}>
       {(weekIsos || []).slice(0, 5).map((iso, i) => {
         const dr = dayMap && dayMap[iso];
         const pct = dr ? Math.round((dr.probability || 0) * 100) : null;
         const has = pct != null;
+        const isPeak = has && peak != null && Math.abs((dr.probability || 0) - peak) < 0.00001;
         const bg = !has ? "var(--surface-3)" : pct >= 70 ? "var(--green-soft)" : pct >= 40 ? "var(--gold-soft)" : "var(--surface-3)";
         const fg = !has ? "var(--muted-2)" : pct >= 70 ? "var(--green-700)" : pct >= 40 ? "var(--gold-600)" : "var(--muted)";
         return (
-          <div key={iso || i} title={full[i] + ": " + (has ? pct + "%" : "sin senal")}
-            style={{ width: 36, height: 34, borderRadius: 7, background: bg, color: fg, border: "1px solid var(--line-2)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.05 }}>
+          <div key={iso || i} title={full[i] + ": " + (has ? pct + "%" + (isPeak ? " · pico" : "") : "sin senal")}
+            style={{ width: 36, height: 34, borderRadius: 7, background: bg, color: fg, border: isPeak ? "1.6px solid var(--ink)" : "1px solid var(--line-2)", boxShadow: isPeak ? "0 0 0 2px color-mix(in srgb, var(--gold-600) 16%, transparent)" : "none", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.05 }}>
             <span style={{ fontSize: 8, fontWeight: 800, opacity: 0.75 }}>{labels[i]}</span>
             <span className="mono" style={{ fontSize: 10.5, fontWeight: 900 }}>{has ? pct : "–"}</span>
           </div>
@@ -511,6 +517,52 @@ function DirectionPill({ direction }) {
   const dir = direction || "Sin datos";
   const col = dir === "Venta" ? "var(--blue)" : dir === "Compra" ? "var(--green-700)" : "var(--muted)";
   return <span className="pill" style={{ background: "color-mix(in srgb," + col + " 11%, #fff)", color: col, fontSize: 10.5, padding: "3px 8px", fontWeight: 900 }}>{dir}</span>;
+}
+
+function CadenceChip({ cadence }) {
+  const label = cadence || "esporádico";
+  const color = {
+    semanal: "var(--green-700)",
+    quincenal: "var(--blue)",
+    mensual: "var(--gold-600)",
+    bimensual: "#6B5BD2",
+    esporádico: "var(--muted)",
+  }[label] || "var(--muted)";
+  return (
+    <span className="pill" style={{ background: "color-mix(in srgb," + color + " 10%, #fff)", color, fontSize: 10, padding: "2px 7px", border: "1px solid color-mix(in srgb," + color + " 18%, #fff)", fontWeight: 900 }}>
+      {label}
+    </span>
+  );
+}
+
+function calBusinessDayDistance(aIso, bIso) {
+  let a = calDate(aIso), b = calDate(bIso);
+  if (a > b) { const t = a; a = b; b = t; }
+  let n = 0;
+  const cur = new Date(a);
+  while (cur < b) {
+    cur.setDate(cur.getDate() + 1);
+    if (cur.getDay() >= 1 && cur.getDay() <= 5) n += 1;
+  }
+  return n;
+}
+
+function calDedupeClientDates(rows) {
+  const grouped = {};
+  (rows || []).forEach(r => { (grouped[r.cu] = grouped[r.cu] || []).push(r); });
+  const picked = [];
+  Object.values(grouped).forEach(list => {
+    const sorted = [...list].sort((a, b) => (b.probability || 0) - (a.probability || 0) || String(a.date).localeCompare(String(b.date)));
+    const peak = sorted[0];
+    if (!peak) return;
+    picked.push({ ...peak, isPeakDate: true });
+    const secondary = sorted.slice(1).find(r =>
+      (r.probability || 0) >= (peak.probability || 0) * 0.70 &&
+      calBusinessDayDistance(r.date, peak.date) >= 3
+    );
+    if (secondary) picked.push({ ...secondary, isSecondaryDate: true, peakDate: peak.date });
+  });
+  return picked;
 }
 
 /* Agrupa las filas por-dia en una fila por cliente con dayMap[iso] -> fila del
@@ -595,6 +647,8 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                     <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", marginBottom: 6 }}>
                       <DirectionPill direction={r.direction} />
                       <span className="pill" style={{ fontSize: 10.5, padding: "3px 7px", background: "var(--surface-2)", color: "var(--ink-2)", border: "1px solid var(--line-2)", fontWeight: 800 }}>{r.product || "Sin datos"}</span>
+                      <CadenceChip cadence={r.cadenceLabel} />
+                      {r.isSecondaryDate && <span className="pill" style={{ fontSize: 10, padding: "2px 7px", background: "var(--blue-tint)", color: "var(--blue)", fontWeight: 900 }}>2da fecha</span>}
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5, fontSize: 10.5 }}>
                       <span className="mono" style={{ color: "var(--ink-2)", fontWeight: 800 }}>{calField(r, "amountUsd", fmt)}</span>
@@ -750,6 +804,7 @@ function CalendarView({ navigate, viewParams }) {
   const [expandedDays, setExpandedDays] = useStateCal({});
   const [notice, setNotice] = useStateCal("");
   const [version, setVersion] = useStateCal(0);
+  const [showAllDates, setShowAllDates] = useStateCal(false);
 
   useEffectCal(() => {
     let cancelled = false;
@@ -813,13 +868,15 @@ function CalendarView({ navigate, viewParams }) {
   // Vista Semana (agenda) y Mes (rejilla): filas por-dia del rango.
   const weekBase = useMemoCal(() => {
     const set = new Set(weekIsos);
-    return calendarRows.filter(r => set.has(r.date));
-  }, [calendarRows, weekIsos]);
+    const rows = calendarRows.filter(r => set.has(r.date));
+    return showAllDates ? rows : calDedupeClientDates(rows);
+  }, [calendarRows, weekIsos, showAllDates]);
 
   const monthBase = useMemoCal(() => {
     const set = new Set(calMonthIsos(anchor));
-    return calendarRows.filter(r => set.has(r.date));
-  }, [calendarRows, anchor]);
+    const rows = calendarRows.filter(r => set.has(r.date));
+    return showAllDates ? rows : calDedupeClientDates(rows);
+  }, [calendarRows, anchor, showAllDates]);
 
   // Detalle de Mes (bajo la rejilla): igual que Dia, para la semana del dia elegido,
   // limitado a los clientes con senal ese dia.
@@ -827,9 +884,9 @@ function CalendarView({ navigate, viewParams }) {
     if (!selectedDay) return [];
     const set = new Set(monthWeekIsos);
     const built = buildSquareRows(calendarRows.filter(r => set.has(r.date)), monthWeekIsos);
-    const onDay = new Set(calendarRows.filter(r => r.date === selectedDay).map(r => r.cu));
+    const onDay = new Set(monthBase.filter(r => r.date === selectedDay).map(r => r.cu));
     return built.filter(r => onDay.has(r.cu));
-  }, [calendarRows, selectedDay, monthWeekIsos]);
+  }, [calendarRows, monthBase, selectedDay, monthWeekIsos]);
 
   const dayRows = useMemoCal(() => calSortRows(applyCalendarFilters(dayBase, filters), sort), [dayBase, filters, sort]);
   const weekAgendaRows = useMemoCal(() => calSortRows(applyCalendarFilters(weekBase, filters), sort), [weekBase, filters, sort]);
@@ -870,6 +927,7 @@ function CalendarView({ navigate, viewParams }) {
       filters,
       sort,
       visibleColumns,
+      showAllDates,
     });
     setSavedViews(rows);
     setActiveSaved(name);
@@ -884,6 +942,7 @@ function CalendarView({ navigate, viewParams }) {
     setAnchor(v.anchor || calToday());
     setFilters({ ...CAL_DEFAULT_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "prob");
+    setShowAllDates(!!v.showAllDates);
     const def = calDefaultVisibleColumns();
     const vc = v.visibleColumns || {};
     setVisibleColumns({
@@ -967,6 +1026,10 @@ function CalendarView({ navigate, viewParams }) {
           {[["day", "Dia"], ["week", "Semana"], ["month", "Mes"]].map(([k, label]) => <button key={k} onClick={() => setView(k)} style={segBtn(view === k)}>{label}</button>)}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <label style={{ height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid " + (showAllDates ? "var(--blue)" : "var(--line)"), background: showAllDates ? "var(--blue-tint)" : "var(--surface)", color: showAllDates ? "var(--blue)" : "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, cursor: "pointer", userSelect: "none" }}>
+            <input type="checkbox" checked={showAllDates} onChange={e => setShowAllDates(e.target.checked)} style={{ accentColor: "var(--green)" }} />
+            Mostrar todas las fechas
+          </label>
           <select value={sort} onChange={e => setSort(e.target.value)} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }}>
             <option value="prob">Orden: probabilidad</option>
             <option value="rof">Orden: ROF</option>

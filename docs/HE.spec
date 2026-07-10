@@ -1,16 +1,20 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Especificación de PyInstaller para empaquetar Human Edge en HE.exe.
 
-Construir con:   .venv\\Scripts\\pyinstaller HE.spec --noconfirm
+Construir con:   .venv\\Scripts\\pyinstaller docs\\HE.spec --noconfirm
 Salida:          dist\\HE\\HE.exe
 """
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+ROOT = Path(SPECPATH).resolve().parent
 
 # Recursos de solo lectura que deben viajar dentro del .exe.
 datas = [
-    ('web', 'web'),                                  # frontend completo
-    ('data/demo_operations.xlsx', 'data'),           # dataset demo (semilla)
-    ('he.ico', '.'),                                 # ícono (para acceso directo)
+    (str(ROOT / 'web'), 'web'),
+    (str(ROOT / 'data' / 'demo_operations.xlsx'), 'data'),
+    (str(ROOT / 'docs' / 'he.ico'), '.'),
 ]
 binaries = []
 hiddenimports = []
@@ -53,8 +57,8 @@ hiddenimports += collect_submodules('kyo')
 hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(
-    ['launcher.py'],
-    pathex=[],
+    [str(ROOT / 'launcher.py')],
+    pathex=[str(ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -86,7 +90,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='he.ico',
+    icon=str(ROOT / 'docs' / 'he.ico'),
 )
 coll = COLLECT(
     exe,

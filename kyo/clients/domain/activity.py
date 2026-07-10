@@ -46,7 +46,6 @@ def build_client_activity(
     today: date | None = None,
     spot_fallback: float | None = None,
 ) -> dict[str, dict]:
-    today = today or date.today()
     out: dict[str, dict] = {}
     if clean is None or len(clean) == 0:
         return out
@@ -55,12 +54,17 @@ def build_client_activity(
     if "fecha_laboral" not in df.columns:
         df["fecha_laboral"] = pd.NaT
     df["fecha_laboral"] = pd.to_datetime(df["fecha_laboral"], errors="coerce")
+    if today is None:
+        latest = df["fecha_laboral"].dropna().max()
+        today = latest.date() if pd.notna(latest) else date.today()
     for col in ("volumen_usd", "spread", "usd_pen", "usd_pen_tr"):
         if col not in df.columns:
             df[col] = np.nan
         df[col] = pd.to_numeric(df[col], errors="coerce")
     if "producto" not in df.columns:
         df["producto"] = "Spot"
+    if "moneda" not in df.columns:
+        df["moneda"] = "USD/PEN"
     if "tipo_ope" not in df.columns:
         df["tipo_ope"] = None
 
@@ -72,6 +76,13 @@ def build_client_activity(
     spot_mask = df["producto"].astype(str).str.strip().str.lower().isin(("spot", "trading"))
     df["_spot_spread"] = df["spread"].where(spot_mask)
     df["_margin"] = df["volumen_usd"].fillna(0.0) * df["_spot_spread"].fillna(0.0) / 10000.0
+
+    # Los rangos de spread deben cubrir exactamente las cotizaciones que la UI
+    # lista (payload._build_all_quotes): USD/PEN con spread real. Agregar sobre
+    # _spot_spread mezclaba universos — metía EUR/PEN y spreads 0 (mínimos de
+    # "0 bps") y dejaba fuera forwards USD/PEN que sí se muestran.
+    quote_mask = (df["moneda"].astype(str) == "USD/PEN") & df["spread"].notna() & (df["spread"] != 0)
+    df["_quote_spread"] = df["spread"].where(quote_mask)
     df["_compra"] = df["tipo_ope"].astype(str).str.lower().str.startswith("c").astype(int)
 
     per_month: dict = {}
@@ -82,14 +93,14 @@ def build_client_activity(
 
     g   = df.groupby("cu", sort=False)
     agg = g.agg(
-        spread_min=("_spot_spread", "min"), spread_avg=("_spot_spread", "mean"), spread_max=("_spot_spread", "max"),
+        spread_min=("_quote_spread", "min"), spread_avg=("_quote_spread", "mean"), spread_max=("_quote_spread", "max"),
         vol_sum=("volumen_usd", "sum"), tc_med=("usd_pen", "median"), total=("cu", "size"),
         first=("fecha_laboral", "min"), last=("fecha_laboral", "max"),
         margin=("_margin", "sum"), compra=("_compra", "sum"), spot_ops=("_spot_spread", "count"),
     )
 
     latest_spot: dict[str, dict] = {}
-    spot_quotes = df[spot_mask & df["_spot_spread"].notna()].copy()
+    spot_quotes = df[df["_quote_spread"].notna()].copy()
     if len(spot_quotes):
         spot_quotes = spot_quotes.sort_values("fecha_laboral", ascending=False, na_position="last")
         for cu, r in spot_quotes.groupby("cu", sort=False).head(1).set_index("cu").iterrows():
@@ -98,7 +109,7 @@ def build_client_activity(
                 tc = r.get("usd_pen")
             latest_spot[str(cu)] = {
                 "date": r["fecha_laboral"].strftime("%Y-%m-%d") if pd.notna(r["fecha_laboral"]) else None,
-                "spread": round(float(r["_spot_spread"]), 1) if pd.notna(r["_spot_spread"]) else None,
+                "spread": round(float(r["_quote_spread"]), 1) if pd.notna(r["_quote_spread"]) else None,
                 "tc": round(float(tc), 4) if pd.notna(tc) and float(tc or 0) else None,
                 "product": str(r.get("producto") or "Spot"),
                 "tipo": str(r.get("tipo_ope") or ""),
@@ -109,7 +120,7 @@ def build_client_activity(
     df3 = df[df["fecha_laboral"] >= cutoff_3m]
     g3  = df3.groupby("cu", sort=False)
     agg3 = g3.agg(
-        spread_min=("_spot_spread", "min"), spread_avg=("_spot_spread", "mean"), spread_max=("_spot_spread", "max"),
+        spread_min=("_quote_spread", "min"), spread_avg=("_quote_spread", "mean"), spread_max=("_quote_spread", "max"),
         vol_sum=("volumen_usd", "sum"), margin=("_margin", "sum"), spot_ops=("_spot_spread", "count"),
     ) if len(df3) else pd.DataFrame()
 

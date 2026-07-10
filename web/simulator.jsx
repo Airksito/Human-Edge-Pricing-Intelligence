@@ -83,6 +83,68 @@ function getSpreadZone(spread, client) {
   return { label: "Muy alto", color: "var(--reject)", bg: "var(--reject-soft)" };
 }
 
+function simQuoteSpread(q) {
+  const v = q && (q.spreadQuoted ?? q.spread ?? q.finalSpread);
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function simQuoteTime(q) {
+  const raw = q && (q.fecha || q.date);
+  const t = raw ? new Date(String(raw).slice(0, 10) + "T00:00:00").getTime() : 0;
+  return Number.isFinite(t) ? t : 0;
+}
+
+function simShiftMonths(d, months) {
+  const x = new Date(d);
+  x.setMonth(x.getMonth() + months);
+  return x;
+}
+
+function simLastQuotes(client, limit = 3) {
+  return [...((client && client.quotes) || [])]
+    .sort((a, b) => simQuoteTime(b) - simQuoteTime(a))
+    .slice(0, limit);
+}
+
+function simQuoteSpreadsInLastMonths(client, months = 3) {
+  const quotes = ((client && client.quotes) || []).filter(q => simQuoteSpread(q) != null && simQuoteTime(q) > 0);
+  if (!quotes.length) return [];
+  const anchor = Math.max(...quotes.map(simQuoteTime));
+  const cutoff = simShiftMonths(new Date(anchor), -months).getTime();
+  return quotes.filter(q => simQuoteTime(q) >= cutoff).map(simQuoteSpread).filter(v => v != null);
+}
+
+function simObservedSpreadRange(client) {
+  if (!client) return { min: 1, max: 60, source: "fallback" };
+  const act = client.activity || {};
+  const observed = simQuoteSpreadsInLastMonths(client, 3);
+  if (!observed.length) simLastQuotes(client, 3).forEach(q => {
+    const s = simQuoteSpread(q);
+    if (s != null) observed.push(s);
+  });
+  if (!observed.length) {
+    if (act.spreadMin3m?.bps != null) observed.push(Number(act.spreadMin3m.bps));
+    if (act.spreadMax3m?.bps != null) observed.push(Number(act.spreadMax3m.bps));
+  }
+  if (!observed.length) {
+    if (act.spreadMin?.bps != null) observed.push(Number(act.spreadMin.bps));
+    if (act.spreadMax?.bps != null) observed.push(Number(act.spreadMax.bps));
+  }
+  const clean = observed.filter(Number.isFinite);
+  if (!clean.length) {
+    const med = Number(client.stats?.medianAccepted) || 12;
+    return { min: Math.max(1, Math.floor(med * 0.6)), max: Math.ceil(med * 1.6), source: "fallback" };
+  }
+  let min = Math.max(1, Math.floor(Math.min(...clean)));
+  let max = Math.ceil(Math.max(...clean));
+  if (min === max) {
+    min = Math.max(1, min - 2);
+    max = max + 2;
+  }
+  return { min, max, source: simQuoteSpreadsInLastMonths(client, 3).length ? "3m" : "observado" };
+}
+
 /* ---- Gradient spread slider with zone indicators (used by the profile dash) ---- */
 function SpreadSlider({ value, onChange, min, max, step, client, tipo, spot }) {
   const pct = ((value - min) / (max - min)) * 100;
@@ -579,10 +641,7 @@ function SimulatorView({ navigate, initialCU }) {
   const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
 
   const spreadRange = useMemoSim(() => {
-    if (!client) return { min: 1, max: 60 };
-    const med = client.stats.medianAccepted;
-    const thr = client.stats.spreadThreshold;
-    return { min: Math.max(1, Math.floor(med * 0.3)), max: Math.min(1000, Math.ceil(thr * 3)) };
+    return simObservedSpreadRange(client);
   }, [client]);
 
   useEffectSim(() => {
@@ -690,7 +749,7 @@ function SimulatorView({ navigate, initialCU }) {
             </SimField>
 
             {/* Spread propuesto: stepper entero sin coma */}
-            <SimField label="Spread propuesto" hint={client ? `Rango ${spreadRange.min}–${spreadRange.max} bps · Mediana ${client.stats.medianAccepted}` : "Selecciona un cliente"}>
+            <SimField label="Spread propuesto" hint={client ? `Rango observado ${spreadRange.min}–${spreadRange.max} bps · ${spreadRange.source === "3m" ? "últimos 3 meses" : "histórico/reciente"}` : "Selecciona un cliente"}>
               <PrecisionSpreadInput value={spread} onChange={setSpread} min={spreadRange.min} max={spreadRange.max} client={client} />
             </SimField>
 
@@ -799,7 +858,7 @@ function SimulatorView({ navigate, initialCU }) {
                 )}
                 {/* Últimas 3 cotizaciones del cliente */}
                 {(() => {
-                  const lastQuotes = [...(client.quotes || [])].sort((a, b) => String(b.fecha || b.date || "").localeCompare(String(a.fecha || a.date || ""))).slice(0, 3);
+                  const lastQuotes = simLastQuotes(client, 3);
                   if (!lastQuotes.length) return null;
                   const Q_STATUS_COLORS = { "Aceptada": "var(--accept)", "Rechazada": "var(--reject)", "Pendiente": "var(--muted)" };
                   return (
@@ -807,23 +866,24 @@ function SimulatorView({ navigate, initialCU }) {
                       <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
                         <Icon name="clock" size={11} style={{ color: "var(--muted)" }} />Últimas cotizaciones
                       </div>
-                      {lastQuotes.map((q, i) => {
-                        const status = q.status || (q.accepted ? "Aceptada" : "Rechazada");
-                        const col = Q_STATUS_COLORS[status] || "var(--muted)";
-                        return (
-                          <div key={q.id || i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ display: "flex", gap: 7, alignItems: "center" }}>
-                                <span style={{ fontSize: 12, fontWeight: 700 }}>{q.product || "Spot"}</span>
-                                {q.tipo && <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{q.tipo}</span>}
-                                {q.volumeUSD > 0 && <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-2)" }}>{fmt.usd(q.volumeUSD)}</span>}
-                              </div>
-                              <div className="mono" style={{ fontSize: 10, color: "var(--muted-2)", marginTop: 2 }}>{fmt.date(q.fecha || q.date)}{q.spreadQuoted ? " · " + q.spreadQuoted.toFixed(1) + " bps" : ""}</div>
+                      <div style={{ overflow: "hidden", border: "1px solid var(--line)", borderRadius: 10 }}>
+                        <div style={{ display: "grid", gridTemplateColumns: "72px 1fr 58px 76px", gap: 8, padding: "8px 10px", background: "var(--surface-2)", borderBottom: "1px solid var(--line)" }}>
+                          {["Fecha", "Producto", "Spread", "Estado"].map((h, i) => <span key={h} className="eyebrow" style={{ fontSize: 9.3, textAlign: i === 2 ? "right" : "left" }}>{h}</span>)}
+                        </div>
+                        {lastQuotes.map((q, i) => {
+                          const status = q.status || (q.accepted ? "Aceptada" : "Rechazada");
+                          const col = Q_STATUS_COLORS[status] || "var(--muted)";
+                          const s = simQuoteSpread(q);
+                          return (
+                            <div key={q.id || i} style={{ display: "grid", gridTemplateColumns: "72px 1fr 58px 76px", gap: 8, alignItems: "center", padding: "8px 10px", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                              <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.date(q.fecha || q.date)}</span>
+                              <span style={{ fontSize: 11.5, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.product || "Spot"}{q.tipo ? " · " + q.tipo : ""}</span>
+                              <span className="mono" style={{ fontSize: 11.5, fontWeight: 900, textAlign: "right" }}>{s != null ? s.toFixed(1) : "—"}</span>
+                              <span className="pill" style={{ fontSize: 10, padding: "2px 7px", fontWeight: 800, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, justifySelf: "start" }}>{status}</span>
                             </div>
-                            <span className="pill" style={{ fontSize: 10.5, padding: "2px 9px", fontWeight: 700, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, flexShrink: 0 }}>{status}</span>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   );
                 })()}
@@ -866,8 +926,8 @@ function SimulatorView({ navigate, initialCU }) {
             <>
               {/* CENTRO: rangos de spread y TC (visual, prominente) */}
               <div className="card fade-up" style={{ padding: 24 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 16, marginBottom: 8 }}>
-                  <ProbGauge value={result.probability} size={104} label="Prob. hoy" />
+                <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 12, minHeight: 66 }}>
+                  <ProbGauge value={result.probability} size={86} label="Prob." />
                   <div>
                     <DecisionChip decision={result.decision} size="lg" />
                     <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
@@ -921,4 +981,4 @@ function SimulatorView({ navigate, initialCU }) {
   );
 }
 
-Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes });
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, simObservedSpreadRange, simLastQuotes, simQuoteSpread });

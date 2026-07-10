@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 import logging
+import re
+import unicodedata
 
 import pandas as pd
 
@@ -11,23 +13,57 @@ from kyo.operations.domain.models import CleanResult, IngestResult
 logger = logging.getLogger("kyo.clean")
 
 
-def normalize(ingest: IngestResult) -> CleanResult:
+SCHEMA_AUTO = "auto"
+SCHEMA_EMPRESA = "empresa_corporativa"
+SCHEMA_NEGOCIO = "banca_negocio"
+VALID_SCHEMA_HINTS = {SCHEMA_AUTO, SCHEMA_EMPRESA, SCHEMA_NEGOCIO}
+
+BANCA_NEGOCIO_SIGNATURE = {
+    "fecha laboral", "nombre cliente", "doc / ruc", "cu", "moneda",
+    "tipo ope", "canal de atencion", "ticket", "spread", "volumen usd",
+    "rof", "usd/pen", "usd/pentr", "div/usd", "volumen div",
+    "trader", "nivel 1", "nivel 2", "nivel 3", "ejecutivo",
+    "cod murex", "num ope", "fecha cam", "hora", "tipo transaccion",
+}
+
+BANCA_NEGOCIO_MARKERS = {
+    "doc / ruc", "canal de atencion", "cod murex", "num ope",
+    "fecha cam", "tipo transaccion", "nivel 1", "nivel 2", "nivel 3",
+}
+
+
+def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> CleanResult:
     df = ingest.df.copy()
     warnings: list[str] = []
+    requested_schema = _normalize_schema_hint(schema_hint)
+    detected_schema, schema_confidence = _detect_schema(df.columns)
+    effective_schema = detected_schema if requested_schema == SCHEMA_AUTO else requested_schema
+    _validate_schema_hint(requested_schema, detected_schema, schema_confidence, df.columns)
 
     df, missing = _rename_columns(df, warnings)
     df = _repair_mojibake(df)
     df = _coerce_types(df, warnings)
+    df, channel_dropped = _filter_md_channel(df, warnings)
+    rows_after_channel_filter = len(df)
     df = _normalize_products(df)
     df = _normalize_pairs(df)
+    before_invalid = len(df)
     df = _drop_invalid(df, warnings)
+    invalid_dropped = before_invalid - len(df)
 
     date_range = _date_range(df)
     meta = {
         "source_rows": ingest.row_count,
         "clean_rows": len(df),
+        "rows_after_channel_filter": rows_after_channel_filter,
+        "dropped_non_md_channel": channel_dropped,
+        "dropped_invalid_rows": invalid_dropped,
         "warnings": warnings,
         "missing_columns": missing,
+        "requested_schema": requested_schema,
+        "detected_schema": detected_schema,
+        "effective_schema": effective_schema,
+        "schema_confidence": schema_confidence,
         "date_range": date_range,
         "latest_date": date_range[1] if date_range else None,
     }
@@ -60,12 +96,67 @@ def _repair_mojibake(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def _column_key(col: object) -> str:
+    text = unicodedata.normalize("NFKD", str(col)).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"\s+", " ", text.replace("\n", " ")).strip().lower()
+    return text
+
+
+def _detect_schema(columns) -> tuple[str, float]:
+    keys = {_column_key(c) for c in columns}
+    hits = len(keys & BANCA_NEGOCIO_SIGNATURE)
+    confidence = hits / max(len(BANCA_NEGOCIO_SIGNATURE), 1)
+    has_unique_markers = bool(keys & {"doc / ruc", "fecha cam", "cod murex", "num ope", "tipo transaccion"})
+    if confidence >= 0.55 and has_unique_markers:
+        return "banca_negocio", round(confidence, 3)
+    return "empresa_corporativa", round(confidence, 3)
+
+
+def _normalize_schema_hint(schema_hint: str | None) -> str:
+    key = _column_key(schema_hint or SCHEMA_AUTO).replace(" ", "_")
+    aliases = {
+        "": SCHEMA_AUTO,
+        "auto": SCHEMA_AUTO,
+        "automatico": SCHEMA_AUTO,
+        "automático": SCHEMA_AUTO,
+        "empresa": SCHEMA_EMPRESA,
+        "corporativa": SCHEMA_EMPRESA,
+        "empresa_corporativa": SCHEMA_EMPRESA,
+        "banca_empresa": SCHEMA_EMPRESA,
+        "banca_corporativa": SCHEMA_EMPRESA,
+        "negocio": SCHEMA_NEGOCIO,
+        "banca_negocio": SCHEMA_NEGOCIO,
+    }
+    if key not in aliases:
+        raise ValueError(f"Formato de archivo no soportado: {schema_hint}")
+    return aliases[key]
+
+
+def _validate_schema_hint(requested_schema: str, detected_schema: str, confidence: float, columns) -> None:
+    if requested_schema == SCHEMA_AUTO:
+        return
+    keys = {_column_key(c) for c in columns}
+    negocio_hits = keys & BANCA_NEGOCIO_MARKERS
+    if requested_schema == SCHEMA_NEGOCIO and len(negocio_hits) < 2:
+        missing = sorted(BANCA_NEGOCIO_MARKERS - keys)[:5]
+        raise ValueError(
+            "El archivo no parece ser Banca Negocio. "
+            f"Faltan marcadores como: {', '.join(missing)}"
+        )
+    if requested_schema == SCHEMA_EMPRESA and detected_schema == SCHEMA_NEGOCIO and confidence >= 0.55:
+        raise ValueError(
+            "El archivo parece ser Banca Negocio, pero se seleccionó Empresa / Corporativa. "
+            "Cambia el formato a Auto o Banca Negocio."
+        )
+
+
 def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, list[str]]:
     rename = {}
+    column_map = {_column_key(k): v for k, v in catalog.COLUMN_MAP.items()}
     for col in df.columns:
-        key = col.strip().lower()
-        if key in catalog.COLUMN_MAP:
-            rename[col] = catalog.COLUMN_MAP[key]
+        key = _column_key(col)
+        if key in column_map:
+            rename[col] = column_map[key]
     df = df.rename(columns=rename)
 
     # Varias columnas del Excel pueden mapear al mismo nombre canónico
@@ -88,7 +179,7 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
             warnings.append(f"Columnas canónicas duplicadas resueltas: {sorted(set(dropped))}")
         df = df.iloc[:, sorted(keep_idx)]
 
-    required = {"fecha_laboral", "cu", "volumen_usd", "spread"}
+    required = {"fecha_laboral", "cu", "volumen_usd", "spread", "canal"}
     missing = [c for c in required if c not in df.columns]
     if missing:
         warnings.append(f"Columnas requeridas ausentes: {missing}")
@@ -97,7 +188,7 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
 
 def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
     if "fecha_laboral" in df.columns:
-        df["fecha_laboral"] = pd.to_datetime(df["fecha_laboral"], dayfirst=True, errors="coerce")
+        df["fecha_laboral"] = _parse_mixed_dates(df["fecha_laboral"])
         bad = df["fecha_laboral"].isna().sum()
         if bad:
             warnings.append(f"{bad} filas con fecha inválida eliminadas")
@@ -106,7 +197,10 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    str_cols = df.select_dtypes(include=["object"]).columns.tolist()
+    str_cols = [
+        col for col in df.columns
+        if pd.api.types.is_object_dtype(df[col]) or pd.api.types.is_string_dtype(df[col])
+    ]
     for col in str_cols:
         df[col] = df[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
 
@@ -127,9 +221,21 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
     return df
 
 
+def _parse_mixed_dates(values: pd.Series) -> pd.Series:
+    text = values.astype(str).str.strip()
+    iso_mask = text.str.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s|T|$)", na=False)
+    out = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    if iso_mask.any():
+        out.loc[iso_mask] = pd.to_datetime(values.loc[iso_mask], errors="coerce", dayfirst=False)
+    if (~iso_mask).any():
+        out.loc[~iso_mask] = pd.to_datetime(values.loc[~iso_mask], errors="coerce", dayfirst=True)
+    return out
+
+
 def _normalize_products(df: pd.DataFrame) -> pd.DataFrame:
     if "producto" not in df.columns:
         return df
+    product_text = df["producto"].astype("string").str.strip().str.lower()
     product_map = {
         "spot": "Spot", "fx spot": "Spot",
         "forward": "Forward", "fx forward": "Forward",
@@ -138,9 +244,42 @@ def _normalize_products(df: pd.DataFrame) -> pd.DataFrame:
         # con spread y TC transado). Se tratan como Spot en toda la app.
         "trading": "Spot",
     }
-    df["producto"] = df["producto"].str.lower().map(product_map).fillna(df["producto"])
+    original = df["producto"].where(df["producto"].notna(), "Spot")
+    df["producto"] = product_text.map(product_map).fillna(original)
     excluded = {p.lower() for p in catalog.EXCLUDED_PRODUCTS}
-    return df[~df["producto"].str.lower().isin(excluded)].reset_index(drop=True)
+    keep = ~df["producto"].astype("string").str.strip().str.lower().isin(excluded).fillna(False)
+    return df[keep].reset_index(drop=True)
+
+
+def _filter_md_channel(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, int]:
+    if "canal" not in df.columns:
+        warnings.append("No se pudo filtrar por Canal = MD porque la columna Canal no existe")
+        return df, 0
+    before = len(df)
+    channel_key = df["canal"].apply(_channel_key)
+    keep = channel_key.apply(_is_md_channel)
+    dropped = int(before - keep.sum())
+    if dropped:
+        warnings.append(f"{dropped} filas descartadas por canal distinto de MD")
+    df = df[keep].copy()
+    if len(df):
+        df["canal"] = "Mesa de dinero"
+    return df.reset_index(drop=True), dropped
+
+
+def _channel_key(value: object) -> str:
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^A-Za-z0-9]+", " ", text).strip().upper()
+    return re.sub(r"\s+", " ", text)
+
+
+def _is_md_channel(key: str) -> bool:
+    if not key:
+        return False
+    tokens = set(key.split())
+    return key == "MD" or "MD" in tokens or "MESA DE DINERO" in key
 
 
 def _normalize_pairs(df: pd.DataFrame) -> pd.DataFrame:

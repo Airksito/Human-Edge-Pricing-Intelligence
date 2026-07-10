@@ -1685,9 +1685,9 @@ function ClientSimDash({ c, navigate }) {
   const [saveTick, setSaveTick] = useStateCl(0);
 
   const med = c.stats.medianAccepted, thr = c.stats.spreadThreshold;
-  const range = {
-    min: Math.max(1, Math.floor(med * 0.3)),
-    max: Math.min(1000, Math.ceil(thr * 3)),
+  const range = window.simObservedSpreadRange ? window.simObservedSpreadRange(c) : {
+    min: Math.max(1, Math.floor(med * 0.6)),
+    max: Math.max(Math.ceil(med * 1.6), Math.ceil(thr)),
   };
   const sweepSpreads = useMemoCl(() => {
     const lo = Math.max(1, Math.floor(med * 0.4));
@@ -1775,7 +1775,7 @@ function ClientSimDash({ c, navigate }) {
         <>
           {/* Resultado + niveles */}
           <div className="card" style={{ padding: 24, display: "flex", gap: 28, alignItems: "center", flexWrap: "wrap" }}>
-            <ProbGauge value={result.probability} size={150} />
+            <ProbGauge value={result.probability} size={112} />
             <div style={{ flex: 1, minWidth: 260 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
                 <DecisionChip decision={result.decision} />

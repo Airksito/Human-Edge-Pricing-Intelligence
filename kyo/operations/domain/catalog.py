@@ -17,10 +17,15 @@ COLUMN_MAP: dict[str, str] = {
     "tipo_ope": "tipo_ope",
     "tipo op": "tipo_ope",
     "tipo_op": "tipo_ope",
+    "tipo transaccion": "producto",
+    "tipo transacción": "producto",
     "volumen usd": "volumen_usd",
     "monto usd": "volumen_usd",
+    "volumen div": "volumen_div",
     "spread": "spread",
     "canal": "canal",
+    "canal de atencion": "canal_atencion",
+    "canal de atención": "canal_atencion",
     "ticket": "ticket",
     "trader": "trader",
     "cartera actual": "cartera",
@@ -32,14 +37,27 @@ COLUMN_MAP: dict[str, str] = {
     "tc": "usd_pen",
     "tipo de cambio": "usd_pen",
     "usd/pentr": "usd_pen_tr",
+    "div/usd": "div_usd",
+    "div/usdtr": "div_usd_tr",
     "level": "level",
     "level 2": "level2",
+    "nivel 1": "cartera",
+    "nivel 2": "level2",
+    "nivel 3": "level3",
+    "doc / ruc": "doc_ruc",
+    "doc/ruc": "doc_ruc",
+    "ruc": "doc_ruc",
+    "cod murex": "cod_murex",
+    "cód murex": "cod_murex",
+    "num ope": "num_ope",
+    "fecha cam": "fecha_cam",
+    "hora": "hora",
     "rof": "rof",
 }
 
 EXCLUDED_PRODUCTS = frozenset({"OPCIONES", "IRS", "NDF"})
 PRODUCT_CATALOG = ("Spot", "Forward", "Swap", "TRADING")
 PRODUCTS = ("Spot", "Forward", "Swap")
-CHANNELS = ("Mesa de dinero", "Digital", "Telefónico")
+CHANNELS = ("Mesa de dinero",)
 TRADERS = ("Mesa FX",)
 OPERATION_TYPES = ("Compra", "Venta")
