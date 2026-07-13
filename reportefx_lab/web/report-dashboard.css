@@ -1,0 +1,368 @@
+body {
+  background: #eef3f1;
+}
+
+main {
+  width: min(1480px, calc(100vw - 36px));
+}
+
+.card {
+  border-color: #d8e1e6;
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(15, 49, 43, 0.06);
+}
+
+.source-mode {
+  border: 0;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 18px 0 0;
+  padding: 0;
+}
+
+.source-context {
+  align-items: center;
+  background: #eef8f2;
+  border: 1px solid #ccebd8;
+  border-radius: 9px;
+  color: #296543;
+  display: flex;
+  font-size: 11px;
+  font-weight: 700;
+  grid-column: 1 / -1;
+  margin: 0;
+  min-height: 34px;
+  padding: 8px 11px;
+}
+
+.source-mode.is-automatic .mode-option {
+  cursor: default;
+}
+
+.source-mode.is-automatic .mode-option:not(.selected) {
+  opacity: 0.52;
+}
+
+.source-mode legend {
+  color: #50687d;
+  font-size: 11px;
+  font-weight: 750;
+  margin-bottom: 8px;
+}
+
+.mode-option {
+  align-items: flex-start;
+  background: #f7f9fc;
+  border: 1px solid #d8e1e6;
+  border-radius: 12px;
+  cursor: pointer;
+  display: flex;
+  gap: 10px;
+  padding: 14px;
+}
+
+.mode-option.selected {
+  background: #f2f6fd;
+  border-color: #0039a6;
+  box-shadow: 0 0 0 2px #e8eefb;
+}
+
+.mode-option input {
+  accent-color: #0039a6;
+  margin-top: 3px;
+}
+
+.mode-option strong,
+.mode-option small {
+  display: block;
+}
+
+.mode-option strong {
+  color: #003b72;
+  font-size: 13px;
+}
+
+.mode-option small {
+  color: #60778a;
+  font-size: 10px;
+  line-height: 1.45;
+  margin-top: 3px;
+}
+
+.chart-grid {
+  gap: 16px;
+}
+
+.chart-card {
+  min-height: 398px;
+  padding: 24px 20px 18px;
+  position: relative;
+}
+
+.chart-card.full {
+  min-height: 348px;
+}
+
+.chart-card.top3-card {
+  min-height: 500px;
+}
+
+.chart-title h3,
+.table-card .chart-title h3 {
+  color: #003b72;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.chart-title p {
+  color: #50687d;
+  font-size: 11px;
+}
+
+.chart-title > span:not(.download-wrap),
+.delta-pill {
+  background: #fde9eb;
+  color: #e3293d;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  padding: 8px 10px;
+}
+
+.chart {
+  height: 286px;
+  margin-top: 10px;
+}
+
+.chart svg,
+.treemap-host svg,
+.horizontal-chart svg,
+.stacked-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.treemap-host {
+  height: 246px;
+  margin-top: 16px;
+}
+
+.horizontal-chart {
+  height: 340px;
+  margin-top: 12px;
+}
+
+.stacked-chart {
+  height: 385px;
+  margin-top: 10px;
+}
+
+.axis {
+  fill: #6d8293;
+  font-size: 9px;
+}
+
+.value-label {
+  fill: #102b3e;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.treemap-value {
+  fill: #fff;
+  font-size: 23px;
+  font-weight: 850;
+}
+
+.treemap-label {
+  fill: #fff;
+  font-size: 11px;
+}
+
+.horizontal-label {
+  fill: #536a7e;
+  font-size: 10px;
+}
+
+.bar-inside-label,
+.stack-label {
+  fill: #08283d;
+  font-size: 10px;
+  font-weight: 750;
+}
+
+.grid {
+  stroke: #e1e8ec;
+}
+
+.interactive-mark {
+  cursor: pointer;
+  outline: none;
+  transition: filter 140ms ease, opacity 140ms ease, stroke-width 140ms ease;
+}
+
+.interactive-mark:hover,
+.interactive-mark:focus-visible {
+  filter: brightness(1.06);
+  opacity: 0.82;
+  stroke: #002b85;
+  stroke-width: 2px;
+}
+
+.chart-tooltip {
+  background: #0e2b3f;
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(14, 43, 63, 0.24);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.35;
+  max-width: 250px;
+  opacity: 0;
+  padding: 8px 10px;
+  pointer-events: none;
+  position: fixed;
+  transform: translateY(4px);
+  transition: opacity 100ms ease, transform 100ms ease;
+  z-index: 100;
+}
+
+.chart-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.legend {
+  justify-content: center;
+  margin-top: 0;
+}
+
+.download-wrap {
+  align-items: flex-end;
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+  position: relative;
+}
+
+.download-trigger {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #d5e0e6;
+  border-radius: 9px;
+  color: #00437b;
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 11px;
+  font-weight: 750;
+  height: 34px;
+  justify-content: center;
+  padding: 0 11px;
+}
+
+.download-trigger:hover,
+.download-trigger:focus-visible {
+  border-color: #0039a6;
+  box-shadow: 0 0 0 3px #e8eefb;
+  outline: none;
+}
+
+.download-menu {
+  background: #fff;
+  border: 1px solid #d8e1e6;
+  border-radius: 11px;
+  box-shadow: 0 18px 32px rgba(20, 52, 69, 0.16);
+  display: none;
+  min-width: 170px;
+  padding: 7px;
+  position: absolute;
+  right: 0;
+  top: 42px;
+  z-index: 20;
+}
+
+.chart-title > .download-wrap {
+  background: transparent;
+  border-radius: 0;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+
+.download-wrap.open .download-menu {
+  display: grid;
+}
+
+.download-menu button {
+  background: #fff;
+  border: 0;
+  border-radius: 7px;
+  color: #003b72;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 10px 9px;
+  text-align: left;
+}
+
+.download-menu button:hover,
+.download-menu button:focus-visible {
+  background: #f2f6fd;
+  outline: none;
+}
+
+.table-card {
+  padding: 22px 20px;
+}
+
+.table-wrap {
+  max-height: 520px;
+}
+
+table {
+  color: #0e2b3f;
+  font-size: 11px;
+}
+
+th {
+  background: #06477d;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  padding: 12px 10px;
+}
+
+td {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  padding: 11px 10px;
+}
+
+tbody tr:nth-child(even) {
+  background: #f4f8f7;
+}
+
+@media (min-width: 1000px) {
+  .top3-card {
+    grid-column: span 1;
+  }
+}
+
+@media (max-width: 760px) {
+  main {
+    width: calc(100vw - 24px);
+  }
+
+  .chart-card,
+  .chart-card.full,
+  .chart-card.top3-card {
+    min-height: 360px;
+  }
+
+  .horizontal-chart,
+  .stacked-chart {
+    height: 310px;
+  }
+
+  .source-mode {
+    grid-template-columns: 1fr;
+  }
+}

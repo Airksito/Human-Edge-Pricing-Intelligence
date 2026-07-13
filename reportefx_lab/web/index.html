@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Reportes FX Lab</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/group.css">
+  <link rel="stylesheet" href="/static/report-dashboard.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-badge">HE</span><div><strong>Human Edge</strong><small>REPORTES FX LAB</small></div></div>
+    <span class="local-pill"><i></i> Proyecto aislado · procesamiento local</span>
+  </header>
+
+  <main>
+    <section class="intro">
+      <div><p class="eyebrow">CONTROL COMERCIAL</p><h1>Reporte de avances FX</h1><p>Cruza las cifras oficiales de metas con el detalle de operaciones para explicar ROF, volumen y comportamiento comercial.</p></div>
+      <div class="source-rule"><span id="official-source-name">Metas</span><b>cifra oficial</b><i></i><span>Detalle</span><b>explicación</b></div>
+    </section>
+
+    <section class="card upload-card">
+      <div class="section-head"><div><p class="step">01 · FUENTES</p><h2>Cargar información</h2></div><p id="source-instruction">Selecciona la banca antes de cargar el archivo</p></div>
+      <form id="report-form">
+        <fieldset class="source-mode" id="source-mode">
+          <legend>Banca de origen</legend>
+          <label class="mode-option selected">
+            <input type="radio" name="target_schema" value="banca_negocio_mensual" checked>
+            <span><strong>Banca Negocio</strong><small>CSV mensual por ejecutivo · AÑO, Mes, Meta, ROF, Monto USD</small></span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="target_schema" value="corporativa_grupos">
+            <span><strong>Banca Empresa</strong><small>Excel acumulado por grupo · Level1, Level2, Meta, ROF, Avance</small></span>
+          </label>
+          <p id="source-context" class="source-context">Modo independiente: selecciona la banca manualmente.</p>
+        </fieldset>
+        <div class="upload-grid">
+          <label class="file-card"><span class="file-index">A</span><strong>Detalle de operaciones</strong><small>Incluye Banca Negocio y layouts de HE</small><em id="operations-name">Seleccionar CSV o Excel</em><input id="operations-file" name="operations_file" type="file" accept=".csv,.xlsx,.xlsm" required></label>
+          <label class="file-card"><span class="file-index">B</span><strong id="targets-title">Metas mensuales</strong><small id="targets-help">CSV: AÑO, Mes, Meta, ROF, Monto USD, Avance, nombres</small><em id="targets-name">Seleccionar CSV</em><input id="targets-file" name="targets_file" type="file" accept=".csv" required></label>
+          <label class="date-card"><span class="file-index">C</span><strong>Fecha de corte</strong><small>Limita el detalle actual y la comparación anual</small><input id="cutoff" name="cutoff" type="date"></label>
+        </div>
+        <div class="action-row"><p id="status">Listo para procesar. Los archivos no se guardan.</p><button id="generate" type="submit">Generar reporte</button></div>
+      </form>
+    </section>
+
+    <section id="results" class="hidden">
+      <div class="results-head"><div><p class="step">02 · RESULTADOS</p><h2>Avance comercial</h2><p id="period"></p></div><div class="actions"><label>Ejecutivo<select id="executive"><option value="">Todos</option></select></label><a id="export" href="#">Descargar Excel</a></div></div>
+      <div id="warnings" class="warnings hidden"></div>
+      <div id="kpis" class="kpi-grid"></div>
+
+      <section id="group-section" class="hidden">
+        <div class="subsection-head"><div><p class="step">BANCA EMPRESA</p><h3>Avance acumulado por grupo</h3><p>El Excel de Level1 / Level2 es la fuente oficial al corte.</p></div></div>
+        <div id="group-kpis" class="kpi-grid group-kpis"></div>
+        <div class="chart-grid">
+          <article class="card chart-card full"><div class="chart-title"><div><h3>Avance por grupo</h3><p>ROF acumulado como porcentaje de la meta oficial</p></div></div><div id="chart-groups" class="bars"></div></article>
+        </div>
+        <article class="card table-card"><div class="chart-title"><div><h3>Detalle oficial por ejecutivo</h3><p>Las filas “Total” se separan para evitar doble conteo</p></div></div><div class="table-wrap"><table id="group-detail-table"></table></div></article>
+        <article class="card table-card"><div class="chart-title"><div><h3>Conciliación Excel Banca Empresa vs. operaciones</h3><p>Compara el ROF acumulado oficial con el detalle al mismo corte</p></div></div><div class="table-wrap"><table id="group-reconciliation-table"></table></div></article>
+      </section>
+
+      <div class="chart-grid">
+        <article class="card chart-card wide"><div class="chart-title"><div><h3>ROF mensual</h3><p id="rof-source-label">Año anterior vs. actual y meta</p></div><span id="delta-rof"></span></div><div id="chart-rof" class="chart"></div><div class="legend"><i class="grey"></i>Año anterior <i class="green"></i>Año actual <span id="target-legend"><i class="blue-line"></i>Meta</span></div></article>
+        <article class="card chart-card wide"><div class="chart-title"><div><h3>Volumen mensual</h3><p id="volume-source-label">Comparativo mensual oficial</p></div><span id="delta-volume"></span></div><div id="chart-volume" class="chart"></div><div class="legend"><i class="grey"></i>Año anterior <i class="green"></i>Año actual</div></article>
+        <article class="card chart-card wide"><div class="chart-title"><div><h3>Spread promedio</h3><p>Calculado desde el detalle</p></div><span id="delta-spread"></span></div><div id="chart-spread" class="chart"></div></article>
+        <article class="card chart-card wide"><div class="chart-title"><div><h3>Clientes únicos</h3><p>Calculado desde el detalle</p></div><span id="delta-clients"></span></div><div id="chart-clients" class="chart"></div></article>
+        <article class="card chart-card"><div class="chart-title"><div><h3>Tipo de operación</h3><p>Participación por volumen</p></div></div><div id="chart-operation-types" class="donut-host"></div></article>
+        <article class="card chart-card"><div class="chart-title"><div><h3>Producto</h3><p>Participación por volumen</p></div></div><div id="chart-products" class="donut-host"></div></article>
+        <article class="card chart-card full"><div class="chart-title"><div><h3>Canales</h3><p>Distribución porcentual por canal</p></div></div><div id="chart-channels" class="treemap-host"></div></article>
+        <article class="card chart-card full"><div class="chart-title"><div><h3>Top 10 clientes por volumen</h3><p>Aporte de Volumen USD en el periodo · miles</p></div></div><div id="chart-top-clients" class="horizontal-chart"></div></article>
+        <article class="card chart-card top3-card"><div class="chart-title"><div><h3>Top 3 por ejecutivo</h3><p>Participación del ROF actual · Top 3 vs. Otros</p></div></div><div id="chart-top3" class="stacked-chart"></div></article>
+      </div>
+
+      <article id="top3-table-card" class="card table-card"><div class="chart-title"><div><h3 id="top3-table-title">Top 3 clientes por ejecutivo</h3><p>Participación del Top 3 frente a los demás clientes</p></div></div><div class="table-wrap"><table id="top3-table"></table></div></article>
+      <article id="monthly-progress-card" class="card table-card"><div class="chart-title"><div><h3>Avance mensual y acumulado</h3><p>El avance se recalcula como ROF oficial / Meta</p></div></div><div class="table-wrap"><table id="progress-table"></table></div></article>
+      <article id="monthly-summary-card" class="card table-card"><div class="chart-title"><div><h3>Tabla mensual</h3><p>Base resumida para revisión y exportación</p></div></div><div class="table-wrap"><table id="monthly-summary-table"></table></div></article>
+      <article id="monthly-reconciliation-card" class="card table-card"><div class="chart-title"><div><h3>Conciliación CSV vs. detalle</h3><p>Las diferencias no reemplazan la cifra oficial; sirven para revisión</p></div></div><div class="table-wrap"><table id="reconciliation-table"></table></div></article>
+    </section>
+  </main>
+  <footer><span>Reportes FX Lab</span><span>Laboratorio independiente de Human Edge</span></footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>
