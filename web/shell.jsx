@@ -87,6 +87,7 @@ function Sidebar({ view, navigate, insightCount }) {
   ];
   const sec = [
     { id: "data", icon: "database", label: "Datos" },
+    { id: "reports", icon: "compare", label: "Reportes" },
     { id: "settings", icon: "settings", label: "Configuración", badge: pendingNeg > 0 ? pendingNeg : undefined },
   ];
   return (

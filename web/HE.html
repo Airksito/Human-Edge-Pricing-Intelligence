@@ -44,6 +44,7 @@
   <script type="text/babel" src="simulator.jsx"></script>
   <script type="text/babel" src="account.jsx"></script>
   <script type="text/babel" src="datasources.jsx?v=20260710-banca-negocio"></script>
+  <script type="text/babel" src="reports.jsx"></script>
   <script type="text/babel" src="settings.jsx"></script>
   <script type="text/babel" src="quotes.jsx"></script>
   <script type="text/babel" src="operations.jsx"></script>
@@ -695,6 +696,8 @@
             return <AccountView navigate={navigate} />;
           case "data":
             return <DataSourcesView navigate={navigate} />;
+          case "reports":
+            return <ReportsView navigate={navigate} />;
           case "settings":
             return <SettingsView navigate={navigate} />;
           default:
