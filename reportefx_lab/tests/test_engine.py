@@ -87,9 +87,18 @@ class ReportFxEngineTest(unittest.TestCase):
         )
         rows = result.payload["dashboard"]["charts"]["rof"]["rows"]
         self.assertEqual(12, len(rows))
-        self.assertEqual(306966, rows[7]["target"])
+        self.assertEqual(
+            [
+                ("Enero", 279613), ("Febrero", 260972), ("Marzo", 298254),
+                ("Abril", 300329), ("Mayo", 290318), ("Junio", 320351),
+                ("Julio", 306966), ("Agosto", 306966), ("Septiembre", 297064),
+                ("Octubre", 308829), ("Noviembre", 319124), ("Diciembre", 319124),
+            ],
+            [(row["label"], row["target"]) for row in rows],
+        )
+        self.assertEqual(("Septiembre", 297064), (rows[8]["label"], rows[8]["target"]))
+        self.assertEqual(("Octubre", 308829), (rows[9]["label"], rows[9]["target"]))
         self.assertIsNone(rows[7]["rof_2026"])
-        self.assertEqual(319124, rows[11]["target"])
         self.assertIsNone(rows[11]["rof_2026"])
 
     def test_explicit_schema_rejects_the_other_layout(self):

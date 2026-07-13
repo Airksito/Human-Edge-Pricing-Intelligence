@@ -22,8 +22,9 @@ def run_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
         t.start()
     except Exception as exc:
         logger.exception("[pipeline] fast phase FAILED")
-        app_state.data_status = DataStatus.ERROR
-        app_state.error = str(exc)
+        with app_state._lock:
+            app_state.data_status = DataStatus.ERROR
+            app_state.error = str(exc)
         raise
 
 
@@ -52,9 +53,10 @@ def restore_last_upload() -> None:
 # ------------------------------------------------------------------
 
 def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
-    app_state.data_status = DataStatus.PROCESSING
-    app_state.filename    = filename
-    app_state.error       = None
+    with app_state._lock:
+        app_state.data_status = DataStatus.PROCESSING
+        app_state.filename    = filename
+        app_state.error       = None
     t0 = time.perf_counter()
 
     t1 = time.perf_counter()
@@ -150,4 +152,3 @@ def _persist_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> N
         config.LAST_UPLOAD_META.write_text(json.dumps({"filename": filename, "schema": schema}), encoding="utf-8")
     except Exception:
         logger.warning("Could not persist upload to disk", exc_info=True)
-

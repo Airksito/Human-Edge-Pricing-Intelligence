@@ -28,6 +28,7 @@ from kyo.market.presentation import market_api, marketpulse_api
 from kyo.operations.presentation import api as operations_api
 from kyo.pricing.presentation import api as pricing_api
 from kyo.quotes.presentation import api as quotes_api
+from kyo.reports.presentation import api as reports_api
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,6 +80,7 @@ app.include_router(market_api.router)
 app.include_router(marketpulse_api.router)
 app.include_router(forecasting_api.router)
 app.include_router(quotes_api.router)
+app.include_router(reports_api.router)
 app.include_router(pricing_api.router)
 app.include_router(ai_api.router)
 
