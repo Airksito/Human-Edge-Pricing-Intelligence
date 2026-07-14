@@ -133,18 +133,6 @@ def _background_phase(result: dict) -> None:
     except Exception:
         logger.exception("[pipeline] featured failed")
 
-    # MarketPulse (solo si no hay cache)
-    if not app_state.marketpulse_cache:
-        try:
-            from kyo.market.application.pulse import build_marketpulse
-            mp = build_marketpulse(app_state.payload.get("clients", []))
-            app_state.marketpulse_cache = mp
-            logger.info("[pipeline] marketpulse generated")
-        except Exception:
-            logger.exception("[pipeline] marketpulse failed")
-
-
-
 def _persist_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
     try:
         config.LAST_UPLOAD_BIN.parent.mkdir(parents=True, exist_ok=True)

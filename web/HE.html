@@ -40,7 +40,6 @@
   <script type="text/babel" src="client.jsx"></script>
   <script type="text/babel" src="calendar.jsx"></script>
   <script type="text/babel" src="home.jsx"></script>
-  <script type="text/babel" src="marketpulse.jsx"></script>
   <script type="text/babel" src="simulator.jsx"></script>
   <script type="text/babel" src="account.jsx"></script>
   <script type="text/babel" src="datasources.jsx?v=20260710-banca-negocio"></script>
@@ -253,7 +252,7 @@
             <h1 style={{ margin: "6px 0 6px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.01em" }}>Selecciona tu cartera</h1>
             <p style={{ margin: "0 0 20px", fontSize: 14, color: "var(--muted)", lineHeight: 1.5 }}>
               La cartera define el universo de datos de tu sesión. Dentro de Human Edge podrás filtrar
-              la sub-cartera de cada ejecutivo; el filtro se propaga a Home, MarketPulse, Leads,
+              la sub-cartera de cada ejecutivo; el filtro se propaga a Home, Leads,
               Clientes y Cotizador.
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
@@ -313,21 +312,92 @@
        Every section of Human Edge has its own URL, so reloading the page (or using
        back/forward) returns exactly where the trader left off. The last route
        is also mirrored to localStorage as fallback when the hash is empty. */
-    const ROUTE_VIEWS = ["home", "marketpulse", "clients", "calendar", "quotes", "operations", "simulator", "account", "data", "settings"]; // "operations" redirige a quotes con pestaña Operaciones
+    const ROUTE_VIEWS = ["home", "reports", "clients", "calendar", "quotes", "simulator", "account", "data", "settings"];
+    const ROUTE_TABS = {
+      quotes: { section: ["quotes", "operations", "reports"], tab: ["all", "accepted", "rejected", "negotiating"] },
+      account: { tab: ["overview", "clients", "activity", "prefs"] },
+      data: { tab: ["transactions", "rejected"] },
+      settings: { tab: ["seguimiento", "model"] },
+      clients: { tab: ["overview", "sim", "quotes", "notes"], forecast: ["week", "month"] },
+    };
+    const routeDate = value => {
+      const text = String(value || "");
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+      if (!match) return "";
+      const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+      return date.toISOString().slice(0, 10) === text ? text : "";
+    };
+    const todayRoute = () => {
+      const now = new Date();
+      return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    };
+
+    function normalizeRoute(view, rawParams = {}) {
+      const input = Object.fromEntries(Object.entries(rawParams || {}).filter(([, v]) => v != null && v !== "").map(([k, v]) => [k, String(v)]));
+      if (view === "marketpulse") return { view: "reports", params: {} };
+      if (view === "operations") {
+        const params = { section: "operations", tab: "all" };
+        if (input.search) params.search = input.search;
+        return { view: "quotes", params };
+      }
+      if (!ROUTE_VIEWS.includes(view)) return null;
+      if (view === "calendar") return { view, params: {
+        view: ["day", "week", "month"].includes(input.view) ? input.view : "day",
+        date: routeDate(input.date) || todayRoute(),
+      } };
+      if (view === "clients") {
+        if (input.cu === "featured") return { view: "calendar", params: { view: "day", date: todayRoute() } };
+        if (!input.cu) return { view, params: {} };
+        return { view, params: {
+          cu: input.cu,
+          tab: ROUTE_TABS.clients.tab.includes(input.tab) ? input.tab : "overview",
+          forecast: ROUTE_TABS.clients.forecast.includes(input.forecast) ? input.forecast : "month",
+          forecastDate: routeDate(input.forecastDate) || todayRoute(),
+        } };
+      }
+      if (view === "quotes") {
+        const params = {
+          section: ROUTE_TABS.quotes.section.includes(input.section) ? input.section : "quotes",
+          tab: ROUTE_TABS.quotes.tab.includes(input.tab) ? input.tab : "all",
+        };
+        // Compatibility for bookmarks created by the old standalone operations route.
+        if (params.section === "operations" && input.search) params.search = input.search;
+        return { view, params };
+      }
+      if (ROUTE_TABS[view]) {
+        const allowed = ROUTE_TABS[view].tab;
+        return { view, params: { tab: allowed.includes(input.tab) ? input.tab : allowed[0] } };
+      }
+      if (view === "reports") {
+        const params = {};
+        if (input.target) params.target = input.target;
+        if (routeDate(input.cutoff)) params.cutoff = input.cutoff;
+        if (input.executive) params.executive = input.executive;
+        if (input.run === "1") params.run = "1";
+        return { view, params };
+      }
+      if (view === "simulator") {
+        const params = {};
+        if (input.cu) params.cu = input.cu;
+        const spread = Number(input.spread);
+        if (Number.isFinite(spread) && spread > 0) params.spread = String(spread);
+        if (["Spot", "Forward", "NDF"].includes(input.product)) params.product = input.product;
+        const volume = Number(input.volume);
+        if (Number.isFinite(volume) && volume >= 0 && input.volume !== undefined) params.volume = String(volume);
+        return { view, params };
+      }
+      return { view, params: {} };
+    }
 
     function parseRoute() {
       const h = String(window.location.hash || "").replace(/^#\/?/, "");
       if (!h) return null;
       const [pathPart, queryPart] = h.split("?");
       const segs = pathPart.split("/").filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (e) { return s; } });
-      if (!ROUTE_VIEWS.includes(segs[0])) return null;
-      if (segs[0] === "clients" && segs[1] === "featured") return { view: "calendar", params: {} };
       const params = {};
       if (segs[1]) params.cu = segs[1];
-      if (queryPart) new URLSearchParams(queryPart).forEach((v, k) => {
-        params[k] = /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
-      });
-      return { view: segs[0], params };
+      if (queryPart) new URLSearchParams(queryPart).forEach((v, k) => { params[k] = v; });
+      return normalizeRoute(segs[0], params);
     }
 
     function buildRouteHash(view, params = {}) {
@@ -341,8 +411,7 @@
     function savedRoute() {
       try {
         const r = JSON.parse(localStorage.getItem("kyo_last_route") || "null");
-        if (r && r.view === "clients" && r.params && r.params.cu === "featured") return { view: "calendar", params: {} };
-        return r && ROUTE_VIEWS.includes(r.view) ? r : null;
+        return r ? normalizeRoute(r.view, r.params || {}) : null;
       } catch (e) { return null; }
     }
 
@@ -455,10 +524,13 @@
       const isPopup = popupParams.get("popup") === "1";
       const initialRoute = React.useMemo(() => {
         if (isPopup) return { view: popupParams.get("view") || "clients", params: popupParams.get("cu") ? { cu: popupParams.get("cu") } : {} };
-        return parseRoute() || savedRoute() || { view: "home", params: {} };
+        const parsed = parseRoute();
+        if (window.location.hash) return parsed || { view: "home", params: {} };
+        return savedRoute() || { view: "home", params: {} };
       }, []);
       const [view, setView] = React.useState(initialRoute.view);
       const [viewParams, setViewParams] = React.useState(initialRoute.params || {});
+      const viewRef = React.useRef(initialRoute.view);
       const [dataVersion, setDataVersion] = React.useState(0);
       const [profileReady, setProfileReady] = React.useState(window.KYO.hasUserProfile());
       const [userVersion, setUserVersion] = React.useState(0);
@@ -467,20 +539,27 @@
       const [dataPhase, setDataPhase] = React.useState(() => (!isPopup && localStorage.getItem("kyo_data_mode") === "uploaded" ? "loading" : "ready"));
       const [loadError, setLoadError] = React.useState("");
 
-      const applyRoute = React.useCallback((route) => {
+      const applyRoute = React.useCallback((route, options = {}) => {
+        viewRef.current = route.view;
         setView(route.view);
         setViewParams(route.params || {});
         try { localStorage.setItem("kyo_last_route", JSON.stringify(route)); } catch (e) {}
-        const main = document.getElementById("kyo-main");
-        if (main) main.scrollTop = 0;
+        if (!options.sameView) {
+          const main = document.getElementById("kyo-main");
+          if (main) main.scrollTop = 0;
+        }
       }, []);
 
-      const navigate = React.useCallback((v, params) => {
-        const route = { view: v, params: params || {} };
+      const navigate = React.useCallback((v, params, options = {}) => {
+        const route = normalizeRoute(v, params || {});
+        if (!route) return;
         if (isPopup) { applyRoute(route); return; }
-        const target = buildRouteHash(v, params || {});
-        if (window.location.hash === target) applyRoute(route);
-        else window.location.hash = target; // hashchange handler applies the route
+        const target = buildRouteHash(route.view, route.params);
+        if (window.location.hash === target) applyRoute(route, { sameView: route.view === viewRef.current });
+        else if (options.replace) {
+          history.replaceState(null, "", target);
+          applyRoute(route, { sameView: route.view === viewRef.current });
+        } else window.location.hash = target; // hashchange handler applies the route
       }, [applyRoute, isPopup]);
 
       React.useEffect(() => {
@@ -491,10 +570,16 @@
           try { history.replaceState(null, "", target); } catch (e) { window.location.hash = target; }
         }
         try { localStorage.setItem("kyo_last_route", JSON.stringify(initialRoute)); } catch (e) {}
-        const onHash = () => { const r = parseRoute(); if (r) applyRoute(r); };
+        const onHash = () => {
+          const r = parseRoute();
+          const route = r || { view: "home", params: {} };
+          const canonical = buildRouteHash(route.view, route.params || {});
+          if (window.location.hash !== canonical) history.replaceState(null, "", canonical);
+          applyRoute(route, { sameView: route.view === viewRef.current });
+        };
         window.addEventListener("hashchange", onHash);
         return () => window.removeEventListener("hashchange", onHash);
-      }, []);
+      }, [applyRoute, isPopup, initialRoute]);
 
       React.useEffect(() => {
         const handler = (e) => {
@@ -673,8 +758,6 @@
         switch (view) {
           case "home":
             return <HomeView navigate={navigate} />;
-          case "marketpulse":
-            return <MarketPulseView navigate={navigate} />;
           case "calendar":
             return <CalendarView navigate={navigate} viewParams={viewParams} />;
           case "clients": {
@@ -682,24 +765,22 @@
             if (viewParams.cu) {
               const visible = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
               const c = visible.find(cl => cl.cu === viewParams.cu);
-              if (c) return <ClientProfile c={c} navigate={navigate} isPopup={isPopup} />;
+              if (c) return <ClientProfile key={c.cu} c={c} navigate={navigate} isPopup={isPopup} viewParams={viewParams} />;
             }
             return <ClientsRoster navigate={navigate} />;
           }
           case "quotes":
-            return <QuotesView navigate={navigate} />;
-          case "operations":
-            return <QuotesView navigate={navigate} initialSection="operations" initialSearch={viewParams.search || ""} />;
+            return <QuotesView navigate={navigate} viewParams={viewParams} />;
           case "simulator":
-            return <SimulatorView navigate={navigate} initialCU={viewParams.cu || ""} />;
+            return <SimulatorView navigate={navigate} initialCU={viewParams.cu || ""} viewParams={viewParams} />;
           case "account":
-            return <AccountView navigate={navigate} />;
+            return <AccountView navigate={navigate} viewParams={viewParams} />;
           case "data":
-            return <DataSourcesView navigate={navigate} />;
+            return <DataSourcesView navigate={navigate} viewParams={viewParams} />;
           case "reports":
-            return <ReportsView navigate={navigate} />;
+            return <ReportsView navigate={navigate} viewParams={viewParams} />;
           case "settings":
-            return <SettingsView navigate={navigate} />;
+            return <SettingsView navigate={navigate} viewParams={viewParams} />;
           default:
             return <HomeView navigate={navigate} />;
         }

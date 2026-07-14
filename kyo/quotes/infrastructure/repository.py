@@ -5,6 +5,7 @@ import csv, io, sqlite3, uuid
 from datetime import datetime, timezone
 
 import pandas as pd
+from kyo.shared.infrastructure.database import with_connection_lock
 
 COLUMNS = [
     "id", "fecha", "cu", "cliente", "producto", "moneda", "tipo",
@@ -25,7 +26,13 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def insert(conn: sqlite3.Connection, data: dict) -> str:
+def _select_quote(conn: sqlite3.Connection, quote_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM quotes WHERE id = ?", (quote_id,)).fetchone()
+    return dict(row) if row else None
+
+
+@with_connection_lock
+def insert_and_get(conn: sqlite3.Connection, data: dict) -> dict:
     now = _now()
     row = {k: data.get(k) for k in COLUMNS}
     row["id"]         = data.get("id") or uuid.uuid4().hex
@@ -34,15 +41,23 @@ def insert(conn: sqlite3.Connection, data: dict) -> str:
     row["updated_at"] = now
     ph = ", ".join("?" for _ in COLUMNS)
     conn.execute(f"INSERT OR REPLACE INTO quotes ({', '.join(COLUMNS)}) VALUES ({ph})", [row[c] for c in COLUMNS])
+    saved = _select_quote(conn, row["id"])
+    if saved is None:
+        raise sqlite3.IntegrityError("No se pudo recuperar la cotización guardada.")
     conn.commit()
-    return row["id"]
+    return saved
 
 
+def insert(conn: sqlite3.Connection, data: dict) -> str:
+    return insert_and_get(conn, data)["id"]
+
+
+@with_connection_lock
 def get(conn: sqlite3.Connection, quote_id: str) -> dict | None:
-    r = conn.execute("SELECT * FROM quotes WHERE id = ?", (quote_id,)).fetchone()
-    return dict(r) if r else None
+    return _select_quote(conn, quote_id)
 
 
+@with_connection_lock
 def query(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
     filters = filters or {}
     where, params = [], []
@@ -56,6 +71,7 @@ def query(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
+@with_connection_lock
 def query_slim(conn: sqlite3.Connection, filters: dict | None = None) -> list[dict]:
     """List endpoint subset — excludes detail-only columns (canal, notas, motivo_rechazo, etc.)."""
     filters = filters or {}
@@ -71,21 +87,35 @@ def query_slim(conn: sqlite3.Connection, filters: dict | None = None) -> list[di
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def update(conn: sqlite3.Connection, quote_id: str, changes: dict) -> bool:
+@with_connection_lock
+def update_and_get(
+    conn: sqlite3.Connection, quote_id: str, changes: dict
+) -> tuple[bool, dict | None]:
     fields = [k for k in changes if k in COLUMNS and k != "id"]
-    if not fields: return False
+    if not fields:
+        return False, None
     sql = ", ".join(f"{k} = ?" for k in fields) + ", updated_at = ?"
     cur = conn.execute(f"UPDATE quotes SET {sql} WHERE id = ?", [changes[k] for k in fields] + [_now(), quote_id])
+    saved = _select_quote(conn, quote_id) if cur.rowcount else None
+    if cur.rowcount and saved is None:
+        raise sqlite3.IntegrityError("No se pudo recuperar la cotización actualizada.")
     conn.commit()
-    return cur.rowcount > 0
+    return cur.rowcount > 0, saved
 
 
+def update(conn: sqlite3.Connection, quote_id: str, changes: dict) -> bool:
+    ok, _saved = update_and_get(conn, quote_id, changes)
+    return ok
+
+
+@with_connection_lock
 def delete(conn: sqlite3.Connection, quote_id: str) -> bool:
     cur = conn.execute("DELETE FROM quotes WHERE id = ?", (quote_id,))
     conn.commit()
     return cur.rowcount > 0
 
 
+@with_connection_lock
 def upsert_many(conn: sqlite3.Connection, rows: list[dict]) -> int:
     now = _now()
     ph  = ", ".join("?" for _ in COLUMNS)
@@ -131,6 +161,7 @@ def upsert_from_df(conn: sqlite3.Connection, df: pd.DataFrame) -> int:
     return upsert_many(conn, rows)
 
 
+@with_connection_lock
 def export_csv(conn: sqlite3.Connection, include_upload: bool = True) -> bytes:
     sql = "SELECT * FROM quotes"
     if not include_upload:
@@ -157,4 +188,3 @@ def from_csv(data: bytes) -> list[dict]:
             else: row[k] = v
         if row.get("id") or row.get("cu"): rows.append(row)
     return rows
-

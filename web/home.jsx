@@ -1,31 +1,5 @@
-// home.jsx — Dashboard: KPIs + Featured del día + MarketPulse + Accionables (Leads)
+// home.jsx — Dashboard: KPIs + Featured del día + Accionables (Leads)
 const { useMemo: useMemoH, useState: useStateH, useEffect: useEffectH } = React;
-
-/* Señal individual de MarketPulse (también usada por el perfil de cliente). */
-function MarketPulseSignalCard({ signal, navigate, compact }) {
-  const sevLabel = { high: "Alta", medium: "Media", low: "Baja" }[signal.severity] || signal.severity || "Media";
-  return (
-    <div onClick={() => signal.cu && navigate("clients", { cu: signal.cu })} style={{
-      display: "flex", gap: 12, padding: compact ? "11px 12px" : "13px 15px", borderRadius: 12,
-      background: "var(--surface-2)", border: "1px solid var(--line)", cursor: signal.cu ? "pointer" : "default",
-    }}>
-      <span style={{ width: 32, height: 32, borderRadius: 9, flexShrink: 0, display: "grid", placeItems: "center", color: signal.tone || "var(--blue)", background: "color-mix(in srgb," + (signal.tone || "var(--blue)") + " 11%, #fff)" }}>
-        <Icon name={signal.icon || "globe"} size={16} strokeWidth={2} />
-      </span>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 3 }}>
-          <div style={{ fontSize: 13, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{signal.clientName || signal.pair}</div>
-          <span className="pill" style={{ fontSize: 10.5, padding: "2px 7px", background: signal.severity === "high" ? "var(--reject-soft)" : "var(--surface-3)", color: signal.severity === "high" ? "var(--reject)" : "var(--muted)" }}>{sevLabel}</span>
-        </div>
-        <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.45 }}>{signal.summary}</div>
-        {!compact && <div style={{ marginTop: 7, fontSize: 11.5, color: "var(--muted)", lineHeight: 1.4 }}>{signal.recommendedAction}</div>}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 7, fontSize: 10.8, color: "var(--muted)" }}>
-          <span className="mono">{signal.pair}</span><span>·</span><span>{signal.source}</span><span>·</span><span>{Math.round((signal.confidence || 0) * 100)}%</span>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 /* ---- Aggregate stats bar ----
    Spread medio aceptado = "Spot promedio aceptado": solo operaciones Spot. */
@@ -120,96 +94,6 @@ function FeaturedSection({ navigate }) {
   );
 }
 
-/* ---- MarketPulse compact summary (Home) ---- */
-function MarketPulseHomePanel({ navigate }) {
-  const [meta, setMeta] = useStateH(window.KYO.marketPulseMeta || {});
-  const [loading, setLoading] = useStateH(false);
-  const [error, setError] = useStateH("");
-
-  const refresh = async () => {
-    setLoading(true);
-    setError("");
-    try {
-      await window.KYO.refreshMarketPulse({ useAI: true });
-      setMeta(window.KYO.marketPulseMeta || {});
-    } catch (e) {
-      setError(e.message || "MarketPulse no disponible.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffectH(() => {
-    const onUpdate = () => setMeta(window.KYO.marketPulseMeta || {});
-    window.addEventListener("kyo:marketpulse-updated", onUpdate);
-    return () => window.removeEventListener("kyo:marketpulse-updated", onUpdate);
-  }, []);
-
-  const aiLabel = meta.aiMode === "ollama" ? "IA local" : meta.aiMode === "groq" ? "Groq" : "IA pendiente";
-
-  // Top 3 high-severity signals for the compact view
-  const topSignals = useMemoH(() =>
-    (meta.insights || []).filter(s => s.severity === "high" || s.direction === "opportunity").slice(0, 3),
-  [meta]);
-
-  // Factor severity summary
-  const factorSummary = useMemoH(() => {
-    const factors = meta.factors || [];
-    return factors.map(f => ({ id: f.id, label: f.label, severity: f.severity, direction: f.direction }));
-  }, [meta]);
-
-  const sevColor = { high: "var(--reject)", medium: "var(--gold-600)", low: "var(--green-700)" };
-  const dirIcon = { opportunity: "trendUp", risk: "alert", neutral: "globe" };
-
-  return (
-    <div className="card" style={{ padding: 22, display: "flex", flexDirection: "column", height: "100%" }}>
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
-            <Icon name="globe" size={18} strokeWidth={1.9} style={{ color: "var(--blue)" }} />MarketPulse
-            <span className="pill" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 11, padding: "3px 9px" }}>{aiLabel}</span>
-          </h3>
-          {meta.generatedAt
-            ? <p style={{ margin: "4px 0 0", fontSize: 11.5, color: "var(--muted-2)" }}>Actualizado {timeAgo(meta.generatedAt)} · {meta.headlineCount || 0} titulares</p>
-            : <p style={{ margin: "4px 0 0", fontSize: 11.5, color: "var(--muted-2)" }}>Sin datos — pulsa Actualizar</p>}
-        </div>
-        <button onClick={refresh} style={{ fontSize: 12, fontWeight: 700, color: "var(--green-700)", display: "flex", alignItems: "center", gap: 5, padding: "7px 10px", borderRadius: 8, background: "var(--green-soft)", flexShrink: 0 }}>
-          {loading ? <span className="spin"><Icon name="refresh" size={13} /></span> : <Icon name="refresh" size={13} strokeWidth={2} />}Actualizar
-        </button>
-      </div>
-
-      {error && <div style={{ padding: 11, borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12.5, marginBottom: 12 }}>{error}</div>}
-
-      {/* Análisis macro */}
-      {meta.macroAnalysis ? (
-        <div style={{ padding: "11px 13px", borderRadius: 12, border: "1px solid var(--line)", background: "var(--surface)", marginBottom: 14, flex: 1 }}>
-          <Markdown text={meta.macroAnalysis} size={12.5} accent="var(--blue)" />
-        </div>
-      ) : (
-        <div style={{ padding: "20px 16px", borderRadius: 12, background: "var(--surface-2)", color: "var(--muted)", textAlign: "center", fontSize: 13, marginBottom: 14, flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}>
-          Pulsa <b style={{ margin: "0 4px" }}>Actualizar</b> para generar el análisis del día.
-        </div>
-      )}
-
-      {/* Factor severity pills */}
-      {factorSummary.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
-          {factorSummary.map(f => (
-            <span key={f.id} style={{ display: "flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 99, background: "var(--surface-2)", border: "1px solid var(--line)", fontSize: 11, fontWeight: 600, color: sevColor[f.severity] || "var(--muted)" }}>
-              <Icon name={dirIcon[f.direction] || "globe"} size={11} strokeWidth={2} />
-              {f.label}
-            </span>
-          ))}
-        </div>
-      )}
-
-      <button onClick={() => navigate("marketpulse")} style={{ fontSize: 12.5, fontWeight: 800, color: "var(--blue)", display: "flex", alignItems: "center", gap: 5 }}>
-        Abrir MarketPulse completo <Icon name="arrowR" size={13} strokeWidth={2.2} />
-      </button>
-    </div>
-  );
-}
-
 /* ---- Top clients mini-table ---- */
 function TopClients({ navigate }) {
   const { fmt } = window.KYO;
@@ -244,7 +128,7 @@ function TopClients({ navigate }) {
   );
 }
 
-/* ---- Quick actions column (right of MarketPulse, stacked) ---- */
+/* ---- Quick actions ---- */
 function QuickActionsColumn({ navigate }) {
   const actions = [
     { icon: "sliders", label: "Cotizador", desc: "Rangos de spread y TC según el perfil del cliente", view: "simulator", color: "var(--green)" },
@@ -252,9 +136,9 @@ function QuickActionsColumn({ navigate }) {
     { icon: "users", label: "Explorar clientes", desc: "Actividad mensual, spreads y clientes en riesgo", view: "clients", color: "var(--gold-600)" },
   ];
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, height: "100%" }}>
+    <div className="home-quick-actions">
       {actions.map((a, i) => (
-        <button key={i} onClick={() => navigate(a.view)} className="card" style={{ flex: 1, padding: "18px 16px", textAlign: "left", cursor: "pointer", transition: "box-shadow .15s, transform .15s", display: "flex", alignItems: "center", gap: 14 }}
+        <button key={i} onClick={() => navigate(a.view)} className="card" style={{ padding: "18px 16px", textAlign: "left", cursor: "pointer", transition: "box-shadow .15s, transform .15s", display: "flex", alignItems: "center", gap: 14 }}
           onMouseEnter={e => { e.currentTarget.style.boxShadow = "var(--sh-2)"; e.currentTarget.style.transform = "translateX(2px)"; }}
           onMouseLeave={e => { e.currentTarget.style.boxShadow = "var(--sh-1)"; e.currentTarget.style.transform = "none"; }}>
           <span style={{ width: 42, height: 42, borderRadius: 12, flexShrink: 0, display: "grid", placeItems: "center", background: "color-mix(in srgb," + a.color + " 12%, #fff)", color: a.color }}>
@@ -294,9 +178,8 @@ function HomeView({ navigate }) {
       {/* 2. Featured — clientes que cotizarán hoy */}
       <FeaturedSection navigate={navigate} />
 
-      {/* 3. MarketPulse + quick actions side by side */}
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 280px", gap: 18, marginTop: 20, alignItems: "stretch" }}>
-        <MarketPulseHomePanel navigate={navigate} />
+      {/* 3. Quick actions */}
+      <div style={{ marginTop: 20 }}>
         <QuickActionsColumn navigate={navigate} />
       </div>
 
@@ -309,4 +192,4 @@ function HomeView({ navigate }) {
   );
 }
 
-Object.assign(window, { HomeView, AggStats, FeaturedSection, FeaturedClientCard, MarketPulseHomePanel, MarketPulseSignalCard, QuickActionsColumn });
+Object.assign(window, { HomeView, AggStats, FeaturedSection, FeaturedClientCard, QuickActionsColumn });

@@ -12,24 +12,13 @@
   outside HE's design system, the fix is to stop maintaining a second visual language: fold
   Reportes FX Lab into Human Edge natively so it inherits HE's design tokens, layout, and nav.
 
-## Scope: this is sub-project 1 of 2
+## Scope
 
-`docs/REPORTE_FX_INTEGRATION_PLAN.md` bundles two independent initiatives: (1) making Reportes FX
-a native HE page fed by already-loaded operations, and (2) fully retiring MarketPulse (nav slot,
-home-dashboard panel, client-profile signals, simulator block, backend router, TradeSense
-recalibration, leads cleanup) to hand its screen space to Reportes FX. Both are approved, but they
-are sequenced:
+`docs/REPORTE_FX_INTEGRATION_PLAN.md` describes the broader integration. This specification focuses
+on making Reportes FX a native HE page fed by already-loaded operations, keeping the initial delivery
+additive and isolated from unrelated product changes.
 
-- **This spec covers sub-project 1 only.** It is purely additive: a new secondary-nav page, reading
-  data that already exists, touching no other feature. Nothing here modifies MarketPulse.
-- **Sub-project 2 (MarketPulse retirement) is deferred** to its own brainstorm → spec → plan cycle,
-  started only after sub-project 1 is implemented and verified working. It's a separate, riskier,
-  partially-destructive change (deleting a live feature, recalibrating TradeSense's scoring with new
-  tests, a leads-table migration) that shouldn't be coupled to getting Reportes FX working. When it
-  ships, it will move Reportes FX from the secondary nav into MarketPulse's old main-nav slot and add
-  the home-dashboard panel described in the old doc's §10 — neither of which sub-project 1 builds.
-
-**Out of scope (both sub-projects):** deleting `reportefx_lab/` from disk. The user does that
+**Out of scope:** deleting `reportefx_lab/` from disk. The user does that
 manually once they've verified the new view works.
 
 ## Data flow change from v1
@@ -209,17 +198,15 @@ months, the executive filter re-submitting, cartera filtering matching what's sh
 HE, and the Excel export. This is the same verification design-qa.md's blocked P1 finding called
 for — now performed against the real HE shell instead of an isolated port-8510 instance.
 
-## Non-goals (this sub-project)
+## Non-goals
 
 - No changes to the reconciliation math itself — only the operations entry point changes shape
   (DataFrame instead of bytes); the calculation logic in `engine.py` is untouched.
 - No deletion of `reportefx_lab/` (user-owned manual step).
-- No MarketPulse changes of any kind (nav, home panel, client profile, simulator, backend,
-  TradeSense) — all deferred to sub-project 2.
+- No unrelated navigation, client-profile, simulator, backend, or TradeSense changes.
 - No run persistence / `dataset_id` invalidation / background recompute — the report is computed
   on demand each time "Generar reporte" is clicked, against whatever `app_state.clean` holds at that
-  moment. Sub-project 2 can revisit this if the home-dashboard panel it adds needs figures to
-  survive a restart.
+  moment. Persistence can be revisited separately if dashboard figures must survive a restart.
 - No new shared/reusable dropzone component extraction — `reports.jsx` inlines its own dropzone
   matching `datasources.jsx`'s pattern, consistent with how the rest of the codebase duplicates
   small view-local UI rather than prematurely abstracting.

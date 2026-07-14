@@ -178,7 +178,7 @@ function Stat({ label, value, sub, color }) {
 }
 
 /* ---------------- Minimal markdown renderer ----------------
-   For local-AI output (MarketPulse / TradeSense / notes): headers, bullets,
+   For local-AI output (TradeSense / notes): headers, bullets,
    numbered lists and **bold** / *italic* / `code` inline. Renders React nodes
    directly — no innerHTML. */
 function mdInline(text, keyBase) {

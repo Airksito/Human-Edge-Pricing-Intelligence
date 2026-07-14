@@ -8,16 +8,10 @@ const rpFmt = (value, digits = 0) => value == null || Number.isNaN(Number(value)
 const rpUsd = value => value == null ? "—" : `$ ${rpFmt(value, 0)}`;
 const rpThousands = value => value == null ? "—" : rpFmt(Number(value) / 1000, Math.abs(Number(value)) < 10000 ? 1 : 0);
 const RP_COLORS = ["#0039A6", "#05BE50", "#E89B2E", "#6B5BD2", "#0E7C86", "#D64550", "#8A97AB"];
-
-/* ---------------- bank auto-detect from the trader's HE profile ---------------- */
-function rpNormalizeBank(value) {
-  const key = String(value || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if (key.includes("negocio")) return "banca_negocio_mensual";
-  if (key.includes("empresa") || key.includes("corporativa") || key.includes("corporativo")) return "corporativa_grupos";
-  return null;
-}
-function rpBankLabel(mode) { return mode === "corporativa_grupos" ? "Banca Empresa" : "Banca Negocio"; }
+const rpLocalDate = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+};
 
 /* ---------------- shared chart tooltip ---------------- */
 function rpTooltipPosition(event) {
@@ -301,7 +295,7 @@ function Top3StackedChart({ rows, showTip, hideTip }) {
   );
 }
 
-/* ---------------- Banca Empresa: avance por grupo (horizontal progress bars) ---------------- */
+/* ---------------- Corporativa: avance por grupo (horizontal progress bars) ---------------- */
 function GroupProgressBars({ rows, showTip, hideTip }) {
   if (!rows.length) return <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)", textAlign: "center" }}>Sin datos</div>;
   const max = Math.max(...rows.map(r => Number(r.calculated_progress || 0)), 100);
@@ -553,29 +547,48 @@ function ReportTable({ columns, rows }) {
 }
 
 /* ---------------- main view ---------------- */
-function ReportsView({ navigate }) {
+function ReportsView({ navigate, viewParams = {} }) {
   const [context, setContext] = useStateRp(null);
   const [contextLoading, setContextLoading] = useStateRp(true);
-  const [bank, setBank] = useStateRp("banca_negocio_mensual");
-  const [bankLocked, setBankLocked] = useStateRp(false);
-  const [bankSource, setBankSource] = useStateRp("");
-  const [targetsFile, setTargetsFile] = useStateRp(null);
-  const [cutoff, setCutoff] = useStateRp(() => new Date().toISOString().slice(0, 10));
+  const [targets, setTargets] = useStateRp([]);
+  const [targetsLoading, setTargetsLoading] = useStateRp(true);
+  const [uploading, setUploading] = useStateRp(false);
+  const [deletingIds, setDeletingIds] = useStateRp([]);
+  const [notice, setNotice] = useStateRp("");
+  const [cutoff, setCutoff] = useStateRp(() => viewParams.cutoff || rpLocalDate());
   const [dragOver, setDragOver] = useStateRp(false);
   const [loading, setLoading] = useStateRp(false);
   const [error, setError] = useStateRp("");
   const [payload, setPayload] = useStateRp(null);
-  const [executive, setExecutive] = useStateRp("");
+  const [executive, setExecutive] = useStateRp(viewParams.executive || "");
   const [tip, showTip, hideTip] = useChartTip();
   const fileRef = useRefRp(null);
   const analyzeControllerRef = useRefRp(null);
   const requestIdRef = useRefRp(0);
   const resultsRef = useRefRp(null);
+  const autoRunRef = useRefRp("");
+  const suppressDefaultRef = useRefRp(false);
+  const routeKeyRef = useRefRp("");
+  const reportsMountedRef = useRefRp(true);
+  const reportsRouteRef = useRefRp(null);
+  const targetsRef = useRefRp(targets);
+  const uploadControllerRef = useRefRp(null);
+  const uploadRequestIdRef = useRefRp(0);
+  const deleteRequestsRef = useRefRp(new Map());
+  reportsRouteRef.current = {
+    target: viewParams.target || "",
+    signature: [viewParams.target || "", viewParams.cutoff || "", viewParams.executive || "", viewParams.run || ""].join("|"),
+  };
+  targetsRef.current = targets;
+  const selectedTarget = targets.find(item => item.id === viewParams.target) || null;
 
-  useEffectRp(() => {
-    const detected = rpNormalizeBank(window.KYO?.user?.team || window.KYO?.user?.desk);
-    if (detected) { setBank(detected); setBankLocked(true); setBankSource("tu perfil de Human Edge"); }
-  }, []);
+  const invalidateAnalysis = () => {
+    requestIdRef.current += 1;
+    analyzeControllerRef.current?.abort();
+    analyzeControllerRef.current = null;
+    setLoading(false);
+    setPayload(null);
+  };
 
   useEffectRp(() => {
     const cartera = window.KYO.currentTraderName ? window.KYO.currentTraderName() : "";
@@ -588,52 +601,87 @@ function ReportsView({ navigate }) {
     return () => controller.abort();
   }, []);
 
-  useEffectRp(() => () => {
-    requestIdRef.current += 1;
-    analyzeControllerRef.current?.abort();
+  useEffectRp(() => {
+    let cancelled = false;
+    setTargetsLoading(true);
+    fetch("/api/reports/targets")
+      .then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.detail || "No se pudo cargar el historial"); return data; })
+      .then(data => { if (!cancelled) setTargets(Array.isArray(data.items) ? data.items : []); })
+      .catch(e => { if (!cancelled) setError(e.message); })
+      .finally(() => { if (!cancelled) setTargetsLoading(false); });
+    return () => { cancelled = true; };
   }, []);
 
-  const invalidateReport = () => {
+  useEffectRp(() => {
+    setCutoff(viewParams.cutoff || rpLocalDate());
+    setExecutive(viewParams.executive || "");
+  }, [viewParams.cutoff, viewParams.executive]);
+
+  useEffectRp(() => {
+    const routeKey = [viewParams.target || "", viewParams.cutoff || "", viewParams.executive || "", viewParams.run || ""].join("|");
+    if (routeKeyRef.current !== routeKey) {
+      invalidateAnalysis();
+      routeKeyRef.current = routeKey;
+    }
+    if (viewParams.run !== "1") autoRunRef.current = "";
+  }, [viewParams.target, viewParams.cutoff, viewParams.executive, viewParams.run]);
+
+  useEffectRp(() => {
+    if (targetsLoading) return;
+    if (viewParams.target) {
+      if (!targets.some(item => item.id === viewParams.target)) {
+        invalidateAnalysis();
+        setNotice("La meta de esta dirección ya no está disponible.");
+        suppressDefaultRef.current = true;
+        navigate("reports", { cutoff: viewParams.cutoff || cutoff }, { replace: true });
+      }
+      return;
+    }
+    if (targets.length && !suppressDefaultRef.current) {
+      navigate("reports", { target: targets[0].id, cutoff: viewParams.cutoff || cutoff }, { replace: true });
+    }
+  }, [targetsLoading, targets, viewParams.target]);
+
+  useEffectRp(() => () => {
+    reportsMountedRef.current = false;
     requestIdRef.current += 1;
     analyzeControllerRef.current?.abort();
-    analyzeControllerRef.current = null;
-    setTargetsFile(null);
-    if (fileRef.current) fileRef.current.value = "";
-    setPayload(null);
-    setExecutive("");
-    setError("");
-    setLoading(false);
-  };
+    uploadRequestIdRef.current += 1;
+    uploadControllerRef.current?.abort();
+    deleteRequestsRef.current.forEach(entry => entry.controller.abort());
+    deleteRequestsRef.current.clear();
+  }, []);
 
-  const changeBank = value => {
-    if (value === bank) return;
-    invalidateReport();
-    setBank(value);
-  };
-
-  const generate = overrideExecutive => {
-    if (!targetsFile) { setError("Selecciona el archivo de metas/resultados."); return; }
+  const runAnalysis = (targetId, runCutoff, runExecutive) => {
+    if (!targetId) { setError("Selecciona una meta guardada."); return; }
     analyzeControllerRef.current?.abort();
     const controller = new AbortController();
     analyzeControllerRef.current = controller;
     const requestId = ++requestIdRef.current;
     setLoading(true); setError("");
     const form = new FormData();
-    form.set("targets_file", targetsFile);
-    form.set("cutoff", cutoff || "");
-    form.set("target_schema", bank);
+    form.set("target_id", targetId);
+    form.set("cutoff", runCutoff || "");
     form.set("cartera", window.KYO.currentTraderName ? window.KYO.currentTraderName() : "");
-    form.set("executive", overrideExecutive !== undefined ? overrideExecutive : (window.KYO.currentEjecutivoName ? window.KYO.currentEjecutivoName() : ""));
+    form.set("executive", runExecutive || "");
     fetch("/api/reports/analyze", { method: "POST", body: form, signal: controller.signal })
-      .then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.detail || "No se pudo generar el reporte"); return data; })
+      .then(async r => { const data = await r.json(); if (!r.ok) { const failure = new Error(data.detail || "No se pudo generar el reporte"); failure.status = r.status; throw failure; } return data; })
       .then(data => {
         if (requestId !== requestIdRef.current) return;
         setPayload(data);
-        setExecutive(data.dashboard.filters.selected_executive || "");
+        if (data.target) setTargets(prev => [data.target, ...prev.filter(item => item.id !== data.target.id)]);
+        setExecutive(runExecutive || "");
         window.requestAnimationFrame(() => resultsRef.current?.focus());
       })
       .catch(e => {
-        if (requestId === requestIdRef.current && e.name !== "AbortError") setError(e.message);
+        if (requestId === requestIdRef.current && e.name !== "AbortError") {
+          if (e.status === 404) {
+            suppressDefaultRef.current = true;
+            setTargets(prev => prev.filter(item => item.id !== targetId));
+            setPayload(null); setNotice("La meta guardada fue eliminada; selecciona o sube otra.");
+            navigate("reports", { cutoff: runCutoff }, { replace: true });
+          } else setError(e.message);
+        }
       })
       .finally(() => {
         if (requestId === requestIdRef.current) {
@@ -643,8 +691,105 @@ function ReportsView({ navigate }) {
       });
   };
 
-  const onSubmit = e => { e.preventDefault(); generate(); };
-  const onExecutiveChange = value => { setExecutive(value); generate(value); };
+  useEffectRp(() => {
+    if (targetsLoading || viewParams.run !== "1" || !selectedTarget || !context?.ready) return;
+    const key = [viewParams.target, viewParams.cutoff || cutoff, viewParams.executive || ""].join("|");
+    if (autoRunRef.current === key) return;
+    autoRunRef.current = key;
+    runAnalysis(viewParams.target, viewParams.cutoff || cutoff, viewParams.executive || "");
+  }, [targetsLoading, selectedTarget?.id, context?.ready, viewParams.target, viewParams.cutoff, viewParams.executive, viewParams.run]);
+
+  const chooseTarget = item => {
+    invalidateAnalysis();
+    suppressDefaultRef.current = false;
+    autoRunRef.current = "";
+    setError(""); setNotice("");
+    navigate("reports", { target: item.id, cutoff });
+  };
+
+  const uploadTarget = file => {
+    if (!file || uploading) return;
+    invalidateAnalysis();
+    uploadControllerRef.current?.abort();
+    const controller = new AbortController();
+    uploadControllerRef.current = controller;
+    const requestId = ++uploadRequestIdRef.current;
+    const routeSignature = reportsRouteRef.current.signature;
+    setUploading(true); setError(""); setNotice("");
+    const form = new FormData(); form.set("file", file);
+    fetch("/api/reports/targets", { method: "POST", body: form, signal: controller.signal })
+      .then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.detail || "No se pudo guardar la meta"); return data; })
+      .then(data => {
+        if (!reportsMountedRef.current || requestId !== uploadRequestIdRef.current || controller.signal.aborted) return;
+        const sameRoute = reportsRouteRef.current.signature === routeSignature;
+        if (sameRoute) suppressDefaultRef.current = false;
+        else if (!reportsRouteRef.current.target) suppressDefaultRef.current = true;
+        targetsRef.current = [data.item, ...targetsRef.current.filter(item => item.id !== data.item.id)];
+        setTargets(prev => [data.item, ...prev.filter(item => item.id !== data.item.id)]);
+        setNotice(data.deduplicated ? "La meta ya existía; se actualizó su último uso." : "Meta validada y guardada localmente.");
+        if (sameRoute) navigate("reports", { target: data.item.id, cutoff });
+      })
+      .catch(e => { if (reportsMountedRef.current && requestId === uploadRequestIdRef.current && e.name !== "AbortError") setError(e.message); })
+      .finally(() => {
+        if (reportsMountedRef.current && requestId === uploadRequestIdRef.current) {
+          uploadControllerRef.current = null;
+          setUploading(false);
+          if (fileRef.current) fileRef.current.value = "";
+        }
+      });
+  };
+
+  const deleteTarget = item => {
+    if (deletingIds.includes(item.id)) return;
+    if (!window.confirm(`¿Eliminar ${item.filename} del historial local?`)) return;
+    const previous = deleteRequestsRef.current.get(item.id);
+    previous?.controller.abort();
+    const controller = new AbortController();
+    const operation = { controller, token: Symbol(item.id) };
+    deleteRequestsRef.current.set(item.id, operation);
+    setDeletingIds(prev => prev.includes(item.id) ? prev : [...prev, item.id]);
+    fetch(`/api/reports/targets/${encodeURIComponent(item.id)}`, { method: "DELETE", signal: controller.signal })
+      .then(async r => { const data = await r.json(); if (!r.ok) throw new Error(data.detail || "No se pudo eliminar la meta"); return data; })
+      .then(() => {
+        if (!reportsMountedRef.current || controller.signal.aborted || deleteRequestsRef.current.get(item.id)?.token !== operation.token) return;
+        const activeNow = reportsRouteRef.current.target === item.id;
+        const remaining = targetsRef.current.filter(row => row.id !== item.id);
+        targetsRef.current = remaining;
+        setTargets(prev => prev.filter(row => row.id !== item.id));
+        setNotice("Meta eliminada del historial local.");
+        if (activeNow) {
+          invalidateAnalysis();
+          autoRunRef.current = "";
+          const next = remaining[0];
+          navigate("reports", next ? { target: next.id, cutoff } : { cutoff }, { replace: true });
+        }
+      })
+      .catch(e => { if (reportsMountedRef.current && e.name !== "AbortError" && deleteRequestsRef.current.get(item.id)?.token === operation.token) setError(e.message); })
+      .finally(() => {
+        const current = deleteRequestsRef.current.get(item.id)?.token === operation.token;
+        if (current) deleteRequestsRef.current.delete(item.id);
+        if (reportsMountedRef.current && current) setDeletingIds(prev => prev.filter(id => id !== item.id));
+      });
+  };
+
+  const onSubmit = e => {
+    e.preventDefault();
+    if (!selectedTarget) { setError("Selecciona una meta guardada."); return; }
+    const runExecutive = executive || "";
+    const sameRun = viewParams.run === "1" && viewParams.target === selectedTarget.id
+      && (viewParams.cutoff || "") === cutoff && (viewParams.executive || "") === runExecutive;
+    invalidateAnalysis();
+    autoRunRef.current = "";
+    if (sameRun) {
+      const key = [selectedTarget.id, cutoff, runExecutive].join("|");
+      autoRunRef.current = key;
+      runAnalysis(selectedTarget.id, cutoff, runExecutive);
+      return;
+    }
+    navigate("reports", { target: selectedTarget.id, cutoff, executive: runExecutive, run: "1" });
+  };
+  const onCutoffChange = value => { invalidateAnalysis(); autoRunRef.current = ""; navigate("reports", { target: selectedTarget?.id, cutoff: value }); };
+  const onExecutiveChange = value => { invalidateAnalysis(); autoRunRef.current = ""; navigate("reports", { target: selectedTarget?.id, cutoff, executive: value, run: "1" }); };
 
   if (contextLoading) {
     return <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto", padding: "60px 0", textAlign: "center", color: "var(--muted)" }}>Cargando…</div>;
@@ -663,8 +808,7 @@ function ReportsView({ navigate }) {
     );
   }
 
-  const activeSchema = payload?.source_schema || bank;
-  const corporate = activeSchema === "corporativa_grupos";
+  const corporate = payload?.source_schema === "corporativa_grupos";
   const dashboard = payload?.dashboard;
   const years = dashboard?.period?.years || [];
 
@@ -689,63 +833,67 @@ function ReportsView({ navigate }) {
       </div>
 
       <form onSubmit={onSubmit} className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <fieldset style={{ border: "none", padding: 0, margin: "0 0 16px" }} disabled={bankLocked}>
-          <legend className="eyebrow" style={{ marginBottom: 8 }}>Banca de origen</legend>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            {[
-              ["banca_negocio_mensual", "Banca Negocio", "CSV mensual por ejecutivo · AÑO, Mes, Meta, ROF, Monto USD"],
-              ["corporativa_grupos", "Banca Empresa", "Excel acumulado por grupo · Level1, Level2, Meta, ROF, Avance"],
-            ].map(([value, label, hint]) => (
-              <label key={value} className="rp-mode-option" style={{
-                flex: "1 1 220px", display: "block", padding: "12px 14px", borderRadius: 12, cursor: bankLocked ? "default" : "pointer",
-                border: bank === value ? "2px solid var(--green)" : "1px solid var(--line)",
-                background: bank === value ? "var(--green-tint)" : "var(--surface)",
-              }}>
-                <input type="radio" name="bank" value={value} checked={bank === value} onChange={() => changeBank(value)} style={{ position: "absolute", opacity: 0, pointerEvents: "none" }} />
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>{label}</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{hint}</div>
-              </label>
-            ))}
-          </div>
-          {bankLocked && <p style={{ fontSize: 12, color: "var(--muted)", margin: "8px 0 0" }}>Selección automática desde {bankSource}: {rpBankLabel(bank)}.</p>}
-        </fieldset>
-
         <div className="rp-upload-grid">
           <div className="card" style={{ padding: 0, overflow: "hidden" }}
-            onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+            onDragOver={e => { e.preventDefault(); if (!uploading) setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
-            onDrop={e => { e.preventDefault(); setDragOver(false); const f = e.dataTransfer.files?.[0]; if (f) setTargetsFile(f); }}>
-            <div className="rp-dropzone" role="button" tabIndex="0" aria-label={corporate ? "Seleccionar archivo Excel de avance por grupos" : "Seleccionar archivo CSV de metas mensuales"} style={{
-              padding: "28px 20px", textAlign: "center", cursor: "pointer",
+            onDrop={e => { e.preventDefault(); setDragOver(false); if (!uploading) uploadTarget(e.dataTransfer.files?.[0]); }}>
+            <div className="rp-dropzone" role="button" tabIndex={uploading ? "-1" : "0"} aria-label="Seleccionar archivo de metas y resultados" aria-disabled={uploading} aria-busy={uploading} style={{
+              padding: "28px 20px", textAlign: "center", cursor: uploading ? "wait" : "pointer", opacity: uploading ? 0.72 : 1,
               background: dragOver ? "var(--green-tint)" : "var(--surface-2)",
               border: dragOver ? "2px dashed var(--green)" : "2px dashed var(--line)",
               borderRadius: 14, margin: 10,
-            }} onClick={() => fileRef.current?.click()} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileRef.current?.click(); } }}>
-              <input ref={fileRef} type="file" accept={corporate ? ".xlsx,.xlsm,.xls" : ".csv"} tabIndex="-1" aria-hidden="true" style={{ display: "none" }}
-                onChange={e => setTargetsFile(e.target.files?.[0] || null)} />
+            }} onClick={() => !uploading && fileRef.current?.click()} onKeyDown={e => { if (!uploading && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); fileRef.current?.click(); } }}>
+              <input ref={fileRef} type="file" disabled={uploading} accept=".csv,.xlsx,.xlsm,.xls" tabIndex="-1" aria-hidden="true" style={{ display: "none" }}
+                onChange={e => uploadTarget(e.target.files?.[0])} />
               <Icon name="upload" size={22} strokeWidth={1.7} style={{ color: dragOver ? "var(--green-700)" : "var(--muted)", marginBottom: 8 }} />
               <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 4 }}>
-                {targetsFile ? targetsFile.name : (dragOver ? "Suelta el archivo aquí" : "Metas y resultados: arrastra o haz clic")}
+                {uploading ? "Validando y guardando…" : selectedTarget ? selectedTarget.filename : (dragOver ? "Suelta el archivo aquí" : "Metas y resultados: arrastra o haz clic")}
               </div>
               <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                {corporate ? "Excel: Level1, Level2, Meta, ROF, Avance" : "CSV: AÑO, Mes, Meta, ROF, Monto USD, Avance, nombres"}
+                CSV mensual de metas o Excel Corporativa por grupos; detectamos el formato automáticamente
               </div>
             </div>
           </div>
-          <div>
+          <div style={{ minWidth: 180 }}>
             <label htmlFor="rp-cutoff" style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: "var(--muted)", marginBottom: 6 }}>Fecha de corte</label>
-            <input id="rp-cutoff" type="date" value={cutoff} onChange={e => setCutoff(e.target.value)} style={{ width: "100%", height: 38, padding: "0 12px", borderRadius: 10, border: "1px solid var(--line)", fontSize: 13 }} />
+            <input id="rp-cutoff" type="date" value={cutoff} onChange={e => onCutoffChange(e.target.value)} style={{ width: "100%", height: 38, padding: "0 12px", borderRadius: 10, border: "1px solid var(--line)", fontSize: 13 }} />
           </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 16 }}>
-          <span role={error ? "alert" : "status"} aria-live={error ? "assertive" : "polite"} style={{ fontSize: 12.5, color: error ? "var(--reject)" : "var(--muted)" }}>{error || (loading ? "Procesando el reporte…" : "Listo para procesar. El archivo no se guarda.")}</span>
-          <button type="submit" disabled={loading || !targetsFile} className="pill" style={{
-            background: loading || !targetsFile ? "var(--muted-2)" : "var(--green)", color: "#fff", padding: "10px 20px", fontSize: 13.5, fontWeight: 700,
-            cursor: loading || !targetsFile ? "default" : "pointer", border: "none",
+          <span role={error ? "alert" : "status"} aria-live={error ? "assertive" : "polite"} style={{ fontSize: 12.5, color: error ? "var(--reject)" : "var(--muted)" }}>{error || notice || (loading ? "Procesando el reporte…" : "Las metas validadas se guardan localmente en Human Edge.")}</span>
+          <button type="submit" disabled={loading || uploading || !selectedTarget} className="pill" style={{
+            background: loading || uploading || !selectedTarget ? "var(--muted-2)" : "var(--green)", color: "#fff", padding: "10px 20px", fontSize: 13.5, fontWeight: 700,
+            cursor: loading || uploading || !selectedTarget ? "default" : "pointer", border: "none",
           }}>{loading ? "Procesando…" : "Generar reporte"}</button>
         </div>
       </form>
+
+      <div className="card" style={{ padding: 18, marginBottom: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, marginBottom: 12 }}>
+          <div><div className="eyebrow">Historial local</div><h3 style={{ margin: "4px 0 0", fontSize: 16, fontWeight: 800 }}>Metas guardadas</h3></div>
+          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>{targets.length} archivo{targets.length === 1 ? "" : "s"}</span>
+        </div>
+        {targetsLoading ? <div style={{ color: "var(--muted)", fontSize: 12.5 }}>Cargando historial…</div> : !targets.length ? (
+          <div style={{ color: "var(--muted)", fontSize: 12.5, padding: "8px 0" }}>Todavía no hay metas guardadas.</div>
+        ) : <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {targets.map(item => {
+            const active = item.id === selectedTarget?.id;
+            const schema = item.source_schema === "corporativa_grupos" ? "Corporativa" : "Banca Negocio";
+            return <div key={item.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 12px", borderRadius: 10, border: active ? "1.5px solid var(--green)" : "1px solid var(--line)", background: active ? "var(--green-tint)" : "var(--surface-2)", flexWrap: "wrap" }}>
+              <div style={{ minWidth: "min(280px, 100%)", flex: "1 1 360px" }}>
+                <div style={{ fontSize: 13, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.filename}</div>
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{schema} · {(item.rows || 0).toLocaleString()} filas · {Math.max(1, Math.round((item.size_bytes || 0) / 1024)).toLocaleString()} KB · usado {new Date(item.last_used_at).toLocaleString("es-PE")}</div>
+              </div>
+              <div style={{ display: "flex", gap: 7, flexShrink: 0, flexWrap: "wrap" }}>
+                <button type="button" onClick={() => chooseTarget(item)} disabled={active} style={{ padding: "7px 11px", borderRadius: 8, border: "1px solid var(--line)", background: active ? "var(--green-soft)" : "var(--surface)", color: active ? "var(--green-700)" : "var(--ink-2)", fontSize: 12, fontWeight: 750 }}>{active ? "En uso" : "Usar"}</button>
+                <button type="button" disabled={deletingIds.includes(item.id)} aria-label={`Eliminar ${item.filename}`} aria-busy={deletingIds.includes(item.id)} onClick={() => deleteTarget(item)} title={`Eliminar ${item.filename}`} style={{ width: 32, height: 32, display: "grid", placeItems: "center", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--reject)", opacity: deletingIds.includes(item.id) ? 0.45 : 1 }}><Icon name={deletingIds.includes(item.id) ? "refresh" : "trash"} size={14} strokeWidth={2} /></button>
+              </div>
+            </div>;
+          })}
+        </div>}
+      </div>
 
       {dashboard && (
         <div>
@@ -777,7 +925,7 @@ function ReportsView({ navigate }) {
           )}
 
           <ReportKpis items={[
-            { label: "ROF acumulado", value: rpUsd(dashboard.summary.current_rof), sub: corporate ? "Excel Banca Empresa por grupos" : "cifra oficial CSV" },
+            { label: "ROF acumulado", value: rpUsd(dashboard.summary.current_rof), sub: corporate ? "Excel Corporativa por grupos" : "cifra oficial CSV" },
             { label: "Volumen acumulado", value: rpUsd(dashboard.summary.current_volume), sub: corporate ? "detalle de operaciones" : "cifra oficial CSV" },
             { label: "Spread promedio", value: rpFmt(dashboard.summary.current_spread, 1), sub: "detalle de operaciones" },
             { label: "Clientes únicos", value: rpFmt(dashboard.summary.current_clients, 0), sub: "detalle de operaciones" },
@@ -785,11 +933,11 @@ function ReportsView({ navigate }) {
 
           {corporate && dashboard.group_progress.available && (
             <div style={{ marginTop: 20 }}>
-              <div className="eyebrow" style={{ marginBottom: 4 }}>Banca Empresa</div>
+              <div className="eyebrow" style={{ marginBottom: 4 }}>Corporativa</div>
               <h3 style={{ margin: "0 0 12px", fontSize: 17, fontWeight: 800 }}>Avance acumulado por grupo</h3>
               <ReportKpis items={[
-                { label: "Meta acumulada", value: rpUsd(dashboard.group_progress.summary.target), sub: "fuente oficial Banca Empresa" },
-                { label: "ROF acumulado", value: rpUsd(dashboard.group_progress.summary.official_rof), sub: "fuente oficial Banca Empresa" },
+                { label: "Meta acumulada", value: rpUsd(dashboard.group_progress.summary.target), sub: "fuente oficial Corporativa" },
+                { label: "ROF acumulado", value: rpUsd(dashboard.group_progress.summary.official_rof), sub: "fuente oficial Corporativa" },
                 { label: "Avance", value: dashboard.group_progress.summary.progress == null ? "—" : `${rpFmt(dashboard.group_progress.summary.progress, 1)}%`, sub: "ROF / Meta" },
               ]} />
               <div style={{ marginTop: 16 }}>
@@ -808,7 +956,7 @@ function ReportsView({ navigate }) {
                 ]} rows={dashboard.group_progress.executives} />
               </div>
               <div className="card" style={{ padding: 18, marginTop: 16 }}>
-                <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700 }}>Conciliación Excel Banca Empresa vs. operaciones</h3>
+                <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700 }}>Conciliación Excel Corporativa vs. operaciones</h3>
                 <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Compara el ROF acumulado oficial con el detalle al mismo corte</p>
                 <ReportTable columns={[
                   { key: "group", label: "Grupo" }, { key: "executive", label: "Ejecutivo" },

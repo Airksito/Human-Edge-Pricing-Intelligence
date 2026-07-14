@@ -101,7 +101,7 @@ function LocalAIStatusCard() {
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 700 }}>IA local (Ollama)</h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)" }}>
-            Se instala y configura sola en el primer arranque (con internet). Potencia MarketPulse y las Notas IA.
+            Se instala y configura sola en el primer arranque (con internet). Potencia TradeSense y las Notas IA.
           </p>
         </div>
         <span className="pill" style={{ background: ready ? "var(--green-soft)" : inProgress ? "var(--blue-tint)" : "var(--gold-soft)", color: ready ? "var(--green-700)" : inProgress ? "var(--blue)" : "var(--gold-600)" }}>
@@ -139,10 +139,10 @@ function LocalAIStatusCard() {
 
       {!ready && (
         <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-          <button onClick={load} className="mp-link-btn">
+          <button onClick={load} className="ai-link-btn">
             <Icon name="refresh" size={14} strokeWidth={2} />Verificar
           </button>
-          <button onClick={trigger} className="mp-primary-btn" disabled={inProgress} style={{ opacity: inProgress ? .72 : 1 }}>
+          <button onClick={trigger} className="ai-primary-btn" disabled={inProgress} style={{ opacity: inProgress ? .72 : 1 }}>
             {inProgress ? <span className="spin"><Icon name="refresh" size={14} /></span> : <Icon name="download" size={14} strokeWidth={2} />}
             {inProgress ? "Preparando…" : "Activar IA local ahora"}
           </button>
@@ -303,12 +303,14 @@ function NegociacionesActivas({ navigate }) {
 }
 
 /* ==== SETTINGS VIEW ==== */
-function SettingsView({ navigate }) {
-  const [activeTab, setActiveTab] = useStateSt("seguimiento");
+function SettingsView({ navigate, viewParams = {} }) {
+  const [activeTab, setActiveTab] = useStateSt(viewParams.tab || "seguimiento");
   const tabs = [
     { id: "seguimiento", label: "Seguimiento", icon: "zap" },
     { id: "model", label: "Modelo IA", icon: "sparkles" },
   ];
+
+  React.useEffect(() => setActiveTab(["seguimiento", "model"].includes(viewParams.tab) ? viewParams.tab : "seguimiento"), [viewParams.tab]);
 
   return (
     <div className="fade-up" style={{ maxWidth: 860, margin: "0 auto" }}>
@@ -320,7 +322,7 @@ function SettingsView({ navigate }) {
 
       <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)" }}>
         {tabs.map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
+          <button key={tab.id} onClick={() => navigate("settings", { tab: tab.id })} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, background: "none",
             fontWeight: activeTab === tab.id ? 700 : 500,
             color: activeTab === tab.id ? "var(--green-700)" : "var(--muted)",

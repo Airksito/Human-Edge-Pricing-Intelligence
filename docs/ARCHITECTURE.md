@@ -11,7 +11,8 @@ kyo/
 ├── clients/       actividad, riesgo, leads y correcciones de clientes
 ├── pricing/       probabilidad, recomendación y modelo de spread
 ├── quotes/        ciclo de vida y persistencia de cotizaciones
-├── market/        datos FX, volatilidad y Market Pulse
+├── market/        datos FX y volatilidad
+├── reports/       generación y persistencia local de reportes FX
 ├── forecasting/   predicción de próximas operaciones
 ├── ai/            conversación de escenarios y proveedor de IA local
 └── shared/        estado de proceso, base de datos y primitivas comunes
@@ -44,7 +45,7 @@ presentation ──> application ──> domain
   operaciones.
 - **Oferta:** producto, monto, spread y contexto usados para simular pricing.
 - **Pronóstico destacado:** probabilidad de una próxima operación por cliente.
-- **Market Pulse:** señales comerciales derivadas del mercado y noticias.
+- **Reporte FX:** análisis de cumplimiento contra metas comerciales cargadas localmente.
 
 ## Cómo extender el sistema
 

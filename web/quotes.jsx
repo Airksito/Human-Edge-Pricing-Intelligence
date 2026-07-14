@@ -295,14 +295,14 @@ function GlobalQuoteCapture({ clients, onSaved }) {
 }
 
 /* =========== QuotesView =========== */
-function QuotesView({ navigate, initialSection, initialSearch }) {
+function QuotesView({ navigate, viewParams = {} }) {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const { PRODUCTS, TIPO, TRADERS, CHANNELS, fmt, fx } = window.KYO;
   const productOptions = useMemoQ(() => uniqueOptions(PRODUCTS), [PRODUCTS]);
   const tipoOptions = useMemoQ(() => uniqueOptions(TIPO, normalizeQuoteTipo), [TIPO]);
   const channelOptions = useMemoQ(() => uniqueOptions(CHANNELS), [CHANNELS]);
-  const [section, setSection] = usePersistentState("registro.section", initialSection || "quotes");
-  const [tab, setTab] = usePersistentState("quotes.tab", "all"); // all | accepted | rejected | negotiating
+  const [section, setSection] = useStateQ(viewParams.section || "quotes");
+  const [tab, setTab] = useStateQ(viewParams.tab || "all"); // all | accepted | rejected | negotiating
   const [memQuotes, setMemQuotes] = useStateQ(() => window.KYO.getVisibleQuotes ? window.KYO.getVisibleQuotes() : window.KYO.allQuotes);
   const [dbQuotes, setDbQuotes] = useStateQ(() => loadQuotesCache().map(mapDbQuote));
   const [search, setSearch] = useStateQ("");
@@ -317,6 +317,14 @@ function QuotesView({ navigate, initialSection, initialSearch }) {
   const [localStatus, setLocalStatus] = useStateQ({}); // demo/excel rows: status override en memoria
   const [editingQuote, setEditingQuote] = useStateQ(null); // cotización en edición (modal)
   const [confirmDelQuote, setConfirmDelQuote] = useStateQ(null); // cotización por eliminar (modal de confirmación)
+
+  useEffectQ(() => {
+    setSection(["quotes", "operations", "reports"].includes(viewParams.section) ? viewParams.section : "quotes");
+    setTab(["all", "accepted", "rejected", "negotiating"].includes(viewParams.tab) ? viewParams.tab : "all");
+  }, [viewParams.section, viewParams.tab]);
+
+  const selectSection = next => navigate("quotes", { section: next, tab });
+  const selectTab = next => navigate("quotes", { section, tab: next });
 
   const refetchDb = useCbQ(async () => {
     try {
@@ -530,7 +538,7 @@ function QuotesView({ navigate, initialSection, initialSearch }) {
           { id: "operations", label: "Operaciones", icon: "gauge" },
           { id: "reports", label: "Reportes", icon: "download" },
         ].map(s => (
-          <button key={s.id} onClick={() => setSection(s.id)} style={{
+          <button key={s.id} onClick={() => selectSection(s.id)} style={{
             display: "flex", alignItems: "center", gap: 8, padding: "11px 20px", background: "none",
             fontSize: 14, fontWeight: section === s.id ? 700 : 500,
             color: section === s.id ? "var(--green-700)" : "var(--muted)",
@@ -542,7 +550,7 @@ function QuotesView({ navigate, initialSection, initialSearch }) {
         ))}
       </div>
 
-      {section === "operations" ? <OperationsView navigate={navigate} embedded initialSearch={initialSearch} /> : section === "reports" ? (
+      {section === "operations" ? <OperationsView navigate={navigate} embedded initialSearch={viewParams.search || ""} /> : section === "reports" ? (
         <div className="fade-up">
           <div className="card" style={{ padding: 22, marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, marginBottom: 18 }}>
@@ -654,7 +662,7 @@ function QuotesView({ navigate, initialSection, initialSearch }) {
       {/* Tabs */}
       <div style={{ display: "flex", gap: 4, marginBottom: 18, borderBottom: "1px solid var(--line)" }}>
         {tabs.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)} style={{
+          <button key={t.id} onClick={() => selectTab(t.id)} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5,
             fontWeight: tab === t.id ? 700 : 500, color: tab === t.id ? "var(--green-700)" : "var(--muted)",
             borderBottom: tab === t.id ? "2px solid var(--green)" : "2px solid transparent", marginBottom: -1,

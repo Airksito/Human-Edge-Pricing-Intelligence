@@ -572,7 +572,7 @@
   /* ---- Portfolio model (2026-06 redesign) ----
      La cartera del trader define el universo de la sesión; el ejecutivo es un
      sub-filtro dentro de la cartera. Ambos se propagan a TODA la app vía
-     getVisibleClients()/getVisibleOperations() (Home, MarketPulse, Leads,
+     getVisibleClients()/getVisibleOperations() (Home, Leads,
      Clientes, Cotizador leen siempre de aquí). */
 
   function getCarteraCatalog() {
@@ -890,7 +890,7 @@
       }
     },
     // Lazy fetch of the full operations list (uploaded mode). The dashboard,
-    // clients, MarketPulse, etc. never need it; only the Operations view does,
+    // clients and dashboard views never need it; only Operations does,
     // so we keep it out of the initial state and load it on demand (once).
     // Returns a promise resolving to the operations array.
     loadOperations() {
@@ -935,18 +935,6 @@
     },
   };
 
-  let marketPulseInsights = [];
-  let marketPulseMeta = {
-    generatedAt: null,
-    aiMode: "pending",
-    macroAnalysis: "",
-    headlineCount: 0,
-    factors: [],
-    commercialOpportunity: null,
-    suggestedClients: [],
-    marketContexts: {},
-    warnings: [],
-  };
   let tradeSenseLeads = [];
   let tradeSenseMeta = {
     generatedAt: null,
@@ -989,11 +977,11 @@
   }
 
   /* ---- Engine result cache (localStorage) ----
-     MarketPulse/TradeSense results survive reloads: the app boots from this
-     cache and ONLY the explicit "Actualizar" button hits the network/AI/news
-     APIs (protects the serper.dev quota). Cache is per data mode so demo
+     TradeSense results survive reloads. Cache is per data mode so demo
      results never leak into an uploaded book. */
   const ENGINE_CACHE_PREFIX = "kyo_cache:";
+  // Compatibility cleanup for installations that cached the retired engine.
+  try { localStorage.removeItem(ENGINE_CACHE_PREFIX + "marketpulse"); } catch (e) { /* noop */ }
   function saveEngineCache(key, state) {
     try {
       localStorage.setItem(ENGINE_CACHE_PREFIX + key, JSON.stringify({
@@ -1014,27 +1002,22 @@
   }
   /* El guard de arriba solo distingue demo vs. uploaded — si el trader sube un
      NUEVO libro de transacciones mientras ya estaba en modo "uploaded", el
-     modo no cambia y MarketPulse/TradeSense seguirían mostrando insights del
+     modo no cambia y TradeSense seguiría mostrando insights del
      archivo ANTERIOR hasta que alguien presione "Actualizar". Se llama al
      reemplazar el dataset activo (nuevo upload o "Volver a demo"). */
   function clearEngineCaches() {
     try {
-      localStorage.removeItem(ENGINE_CACHE_PREFIX + "marketpulse");
       localStorage.removeItem(ENGINE_CACHE_PREFIX + "tradesense");
     } catch (e) { /* noop */ }
-    marketPulseInsights = [];
-    marketPulseMeta = { generatedAt: null, aiMode: "pending", macroAnalysis: "", headlineCount: 0, factors: [], commercialOpportunity: null, suggestedClients: [], marketContexts: {}, warnings: [] };
     tradeSenseLeads = [];
     tradeSenseMeta = { generatedAt: null, aiMode: "pending", summary: "", counts: { total: 0, p1: 0, p2: 0, p3: 0 }, warnings: [] };
     if (window.KYO) {
-      window.KYO.marketPulseInsights = marketPulseInsights;
-      window.KYO.marketPulseMeta = marketPulseMeta;
       window.KYO.tradeSenseLeads = tradeSenseLeads;
       window.KYO.tradeSenseMeta = tradeSenseMeta;
     }
   }
 
-  function marketPulsePayloadClients() {
+  function tradeSensePayloadClients() {
     return getVisibleClients().map(c => ({
       cu: c.cu,
       name: c.name,
@@ -1047,59 +1030,6 @@
       stats: c.stats,
       productMix: c.productMix,
     }));
-  }
-
-  function applyMarketPulseState(state, opts = {}) {
-    marketPulseInsights = Array.isArray(state?.insights) ? state.insights : [];
-    marketPulseMeta = {
-      generatedAt: state?.generatedAt || null,
-      aiMode: state?.aiMode || "rules",
-      newsSource: state?.newsSource || "rss",
-      macroAnalysis: state?.macroAnalysis || "",
-      headlineCount: state?.headlineCount || 0,
-      warnings: Array.isArray(state?.warnings) ? state.warnings : [],
-      headlines: Array.isArray(state?.headlines) ? state.headlines : [],
-      topHeadlines: Array.isArray(state?.topHeadlines) ? state.topHeadlines : [],
-      factors: Array.isArray(state?.factors) ? state.factors : [],
-      commercialOpportunity: state?.commercialOpportunity || null,
-      suggestedClients: Array.isArray(state?.suggestedClients) ? state.suggestedClients : [],
-      marketContexts: state?.marketContexts || {},
-    };
-    if (window.KYO) {
-      window.KYO.marketPulseInsights = marketPulseInsights;
-      window.KYO.marketPulseMeta = marketPulseMeta;
-    }
-    if (!opts.fromCache) saveEngineCache("marketpulse", state);
-    window.dispatchEvent(new CustomEvent("kyo:marketpulse-updated", { detail: marketPulseMeta }));
-    return marketPulseInsights;
-  }
-
-  async function refreshMarketPulse(options = {}) {
-    const payload = {
-      clients: options.clients || marketPulsePayloadClients(),
-      useAI: options.useAI !== false,
-      filters: options.filters || {},
-    };
-    const resp = await fetch("/api/marketpulse/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo actualizar MarketPulse.");
-    return applyMarketPulseState(data);
-  }
-
-  function getVisibleMarketPulseInsights(extraFilters = {}) {
-    const allowed = visibleClientSet();
-    let rows = (window.KYO?.marketPulseInsights || marketPulseInsights || []).filter(i => !i.cu || allowed.has(i.cu));
-    if (extraFilters.cu) rows = rows.filter(i => i.cu === extraFilters.cu);
-    if (extraFilters.pair) rows = rows.filter(i => i.pair === extraFilters.pair);
-    if (extraFilters.trader) rows = rows.filter(i => String(i.trader || "").toLowerCase() === String(extraFilters.trader).toLowerCase());
-    return rows.sort((a, b) => {
-      const sev = { high: 3, medium: 2, low: 1 };
-      return (sev[b.severity] || 0) - (sev[a.severity] || 0) || (b.confidence || 0) - (a.confidence || 0);
-    });
   }
 
   function applyTradeSenseState(state, opts = {}) {
@@ -1123,10 +1053,9 @@
   async function refreshTradeSense(options = {}) {
     const allowed = visibleClientSet();
     const payload = {
-      clients: options.clients || marketPulsePayloadClients(),
+      clients: options.clients || tradeSensePayloadClients(),
       operations: options.operations || getVisibleOperations(),
       quotes: options.quotes || getVisibleQuotes(),
-      marketpulse: options.marketpulse || getVisibleMarketPulseInsights(),
       useAI: options.useAI !== false,
     };
     payload.operations = payload.operations.filter(o => !o.cu || allowed.has(o.cu));
@@ -1380,7 +1309,7 @@
     return filename;
   }
 
-  /* ---- Unified leads (Accionables: tags Market Pulse / TradeSense) ---- */
+  /* ---- Unified leads (Accionables de TradeSense) ---- */
   async function loadUnifiedLeads(filters = {}) {
     const qs = new URLSearchParams();
     Object.entries(filters || {}).forEach(([k, v]) => { if (v) qs.set(k, v); });
@@ -1392,7 +1321,7 @@
 
   async function generateUnifiedLeads() {
     // Make sure TradeSense state exists server-side (rules only, no quota) and
-    // index both engines into the unified store.
+    // index TradeSense in the unified store.
     try {
       await refreshTradeSense({ useAI: false });
     } catch (e) { /* engine state may already exist server-side */ }
@@ -1521,7 +1450,7 @@
     brand: BRAND,
     clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user,
     REJECTION_REASONS, NOTE_TAGS, operations, allQuotes, dataStore,
-    marketPulseInsights, marketPulseMeta, tradeSenseLeads, tradeSenseMeta,
+    tradeSenseLeads, tradeSenseMeta,
     localAiState,
     generateTracker, generateAINotesSummary,
     setQuoteAutofill, getQuoteAutofill, exportClientProfile,
@@ -1529,7 +1458,7 @@
     saveUserProfile, hasUserProfile, logoutUser, initials,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
     dbQuoteToClientQuote, syncClientQuotes,
-    refreshMarketPulse, getVisibleMarketPulseInsights, clearEngineCaches,
+    clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
     loadLocalAiStatus, bootstrapLocalAi,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
@@ -1542,11 +1471,9 @@
     engine: { simulate, acceptanceProbability, decisionFromProb, solveSpreadForProb, counteroffer, relationshipRisk },
   };
 
-  // Boot from the persisted engine caches: panels render the last MarketPulse/
-  // TradeSense results instantly and no API call happens until the trader
+  // Boot from the persisted engine cache: panels render the last TradeSense
+  // results instantly and no API call happens until the trader
   // explicitly clicks "Actualizar".
-  const mpCache = loadEngineCache("marketpulse");
-  if (mpCache) applyMarketPulseState(mpCache.state, { fromCache: true });
   const tsCache = loadEngineCache("tradesense");
   if (tsCache) applyTradeSenseState(tsCache.state, { fromCache: true });
 })();

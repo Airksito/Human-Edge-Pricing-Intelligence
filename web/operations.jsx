@@ -1,5 +1,5 @@
 // operations.jsx — Detalles de operaciones (raw Excel-like data table)
-const { useState: useStateOp, useMemo: useMemoOp, useEffect: useEffectOp, useCallback: useCbOp } = React;
+const { useState: useStateOp, useMemo: useMemoOp, useEffect: useEffectOp, useRef: useRefOp } = React;
 
 function OperationsView({ navigate, embedded, initialSearch }) {
   const store = window.KYO.dataStore;
@@ -11,6 +11,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
   const [serverStats, setServerStats] = useStateOp({ volumenTotal: 0, spreadPromedio: 0, clientesUnicos: 0 });
   const [serverPages, setServerPages] = useStateOp(1);
   const [serverLoading, setServerLoading] = useStateOp(false);
+  const serverRequestIdRef = useRefOp(0);
 
   // ── Demo mode: lazy load all ops then client-side paginate ──
   const [opsReady, setOpsReady] = useStateOp(
@@ -22,7 +23,8 @@ function OperationsView({ navigate, embedded, initialSearch }) {
   // El buscador global (Ctrl+K/⌘K) navega aquí con un nuevo ticket sin que la
   // vista se remonte (mismo "view" en la ruta) — sincroniza si initialSearch cambia.
   useEffectOp(() => {
-    if (initialSearch) { setSearch(initialSearch); setPage(0); }
+    setSearch(initialSearch || "");
+    setPage(0);
   }, [initialSearch]);
   const [filterClient, setFilterClient] = useStateOp("");
   const [filterProduct, setFilterProduct] = useStateOp("");
@@ -40,42 +42,40 @@ function OperationsView({ navigate, embedded, initialSearch }) {
     return () => { alive = false; };
   }, [opsReady]);
 
-  // Uploaded: fetch from server whenever filters/page/sort change
-  const fetchServer = useCbOp(async (p = 0) => {
-    if (!isUploaded) return;
+  // Uploaded: each route/filter/page state owns one abortable request.
+  useEffectOp(() => {
+    if (!isUploaded) return undefined;
+    const controller = new AbortController();
+    const requestId = ++serverRequestIdRef.current;
     setServerLoading(true);
-    try {
+    const load = async () => { try {
       const params = new URLSearchParams({
-        page: p,
+        page,
         limit: PAGE_SIZE,
         ...(filterClient && { cu: filterClient }),
         ...(filterProduct && { producto: filterProduct }),
         ...(filterTrader && { trader: filterTrader }),
         ...(search && { search }),
       });
-      const res = await fetch("/api/operations?" + params.toString());
+      const res = await fetch("/api/operations?" + params.toString(), { signal: controller.signal });
       if (!res.ok) return;
       const d = await res.json();
+      if (controller.signal.aborted || requestId !== serverRequestIdRef.current) return;
       setServerOps(d.operations || []);
       setServerTotal(d.total || 0);
       setServerPages(d.pages || 1);
       setServerStats(d.stats || { volumenTotal: 0, spreadPromedio: 0, clientesUnicos: 0 });
-    } catch (e) { console.warn("[HE] ops:", e.message); }
-    finally { setServerLoading(false); }
-  }, [isUploaded, filterClient, filterProduct, filterTrader, search, PAGE_SIZE]);
-
-  // Re-fetch when filters change (reset to page 0)
-  useEffectOp(() => {
-    if (!isUploaded) return;
-    setPage(0);
-    fetchServer(0);
-  }, [isUploaded, filterClient, filterProduct, filterTrader, search]);
-
-  // Re-fetch when page changes (no reset)
-  useEffectOp(() => {
-    if (!isUploaded || serverLoading) return;
-    fetchServer(page);
-  }, [page]);
+    } catch (e) {
+      if (e.name !== "AbortError" && requestId === serverRequestIdRef.current) console.warn("[HE] ops:", e.message);
+    } finally {
+      if (!controller.signal.aborted && requestId === serverRequestIdRef.current) setServerLoading(false);
+    } };
+    load();
+    return () => {
+      serverRequestIdRef.current += 1;
+      controller.abort();
+    };
+  }, [isUploaded, filterClient, filterProduct, filterTrader, search, page, PAGE_SIZE]);
 
   // Demo mode: read from window.KYO.operations
   const allDemoOps = window.KYO.getVisibleOperations ? window.KYO.getVisibleOperations() : window.KYO.operations;

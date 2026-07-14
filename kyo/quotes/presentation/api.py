@@ -7,7 +7,7 @@ import json
 from fastapi import APIRouter, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
 
-from kyo.shared.infrastructure.database import get_conn
+from kyo.shared.infrastructure.database import connection_scope
 from kyo.quotes.infrastructure import repository as qdb
 from kyo.shared.application.state import app_state
 from kyo.shared.infrastructure import upload_history_repository as history_db
@@ -18,14 +18,16 @@ router = APIRouter()
 @router.get("/api/quotes")
 async def get_quotes(request: Request):
     filters = dict(request.query_params)
-    rows = qdb.query_slim(get_conn(), filters)
+    with connection_scope() as conn:
+        rows = qdb.query_slim(conn, filters)
     rows = [r for r in rows if r.get("source") != "upload"]
     return {"ok": True, "quotes": rows, "total": len(rows)}
 
 
 @router.get("/api/quotes/{quote_id}")
 async def get_quote_detail(quote_id: str):
-    row = qdb.get(get_conn(), quote_id)
+    with connection_scope() as conn:
+        row = qdb.get(conn, quote_id)
     if not row:
         raise HTTPException(404, "quote not found")
     return {"ok": True, "quote": row}
@@ -34,8 +36,9 @@ async def get_quote_detail(quote_id: str):
 @router.post("/api/quotes")
 async def create_quote(request: Request):
     data = await request.json()
-    qid  = qdb.insert(get_conn(), data)
-    return {"id": qid, "ok": True, "quote": qdb.get(get_conn(), qid)}
+    with connection_scope() as conn:
+        quote = qdb.insert_and_get(conn, data)
+    return {"id": quote["id"], "ok": True, "quote": quote}
 
 
 @router.post("/api/quotes/update")
@@ -45,8 +48,9 @@ async def update_quote(request: Request):
     if not qid:
         raise HTTPException(400, "id required")
     changes = data.get("changes") if isinstance(data.get("changes"), dict) else data
-    ok = qdb.update(get_conn(), qid, changes)
-    return {"ok": ok, "quote": qdb.get(get_conn(), qid) if ok else None}
+    with connection_scope() as conn:
+        ok, quote = qdb.update_and_get(conn, qid, changes)
+    return {"ok": ok, "quote": quote}
 
 
 @router.post("/api/quotes/delete")
@@ -55,7 +59,8 @@ async def delete_quote(request: Request):
     qid = data.get("id")
     if not qid:
         raise HTTPException(400, "id required")
-    ok = qdb.delete(get_conn(), qid)
+    with connection_scope() as conn:
+        ok = qdb.delete(conn, qid)
     return {"ok": ok, "id": qid}
 
 
@@ -63,7 +68,8 @@ async def delete_quote(request: Request):
 async def import_quotes(request: Request):
     body = await request.body()
     rows = qdb.from_csv(body)
-    n    = qdb.upsert_many(get_conn(), rows)
+    with connection_scope() as conn:
+        n = qdb.upsert_many(conn, rows)
     return {"ok": True, "total": n, "imported": len(rows)}
 
 
@@ -75,17 +81,19 @@ async def import_rejected_quotes(file: UploadFile = File(...)):
     archivo se reemplace."""
     filename = file.filename or "rechazos.xlsx"
     file_bytes = await file.read()
-    conn = get_conn()
     try:
         from kyo.quotes.application.rejected_import import parse_rejected_quotes
         rows = parse_rejected_quotes(file_bytes, filename)
         if not rows:
             raise ValueError("No se encontraron filas con CU válido en el archivo.")
-        qdb.upsert_many(conn, rows)
+        with connection_scope() as conn:
+            qdb.upsert_many(conn, rows)
     except Exception as exc:
-        history_db.insert(conn, "rejected", filename, 0, status="error", message=str(exc))
+        with connection_scope() as conn:
+            history_db.insert(conn, "rejected", filename, 0, status="error", message=str(exc))
         raise HTTPException(400, str(exc)) from exc
-    history_db.insert(conn, "rejected", filename, len(rows), status="processed")
+    with connection_scope() as conn:
+        history_db.insert(conn, "rejected", filename, len(rows), status="processed")
     return {"ok": True, "imported": len(rows)}
 
 
@@ -99,7 +107,8 @@ async def export_quotes(request: Request):
         csv_bytes = _export_consolidated(rejected_only=True)
         filename = "he_cotizaciones_rechazadas.csv"
     else:
-        csv_bytes = qdb.export_csv(get_conn(), include_upload=False)
+        with connection_scope() as conn:
+            csv_bytes = qdb.export_csv(conn, include_upload=False)
         filename = "quotes.csv"
     return Response(content=csv_bytes, media_type="text/csv",
                     headers={"Content-Disposition": f"attachment; filename={filename}"})
@@ -107,8 +116,8 @@ async def export_quotes(request: Request):
 
 @router.post("/api/quotes/retrain")
 async def retrain_quotes():
-    conn = get_conn()
-    rows = qdb.query(conn)
+    with connection_scope() as conn:
+        rows = qdb.query(conn)
     if not rows:
         raise HTTPException(400, "No quotes to retrain on")
     import pandas as pd
@@ -134,7 +143,8 @@ async def parse_quote(request: Request):
 
 
 def _export_consolidated(rejected_only: bool = False) -> bytes:
-    manual = [r for r in qdb.query(get_conn()) if r.get("source") != "upload"]
+    with connection_scope() as conn:
+        manual = [r for r in qdb.query(conn) if r.get("source") != "upload"]
     if rejected_only:
         manual = [r for r in manual if str(r.get("estado") or "").lower().startswith("rechaz")]
 
@@ -192,4 +202,3 @@ def _export_consolidated(rejected_only: bool = False) -> bytes:
     writer.writeheader()
     writer.writerows(rows)
     return buf.getvalue().encode("utf-8-sig")
-

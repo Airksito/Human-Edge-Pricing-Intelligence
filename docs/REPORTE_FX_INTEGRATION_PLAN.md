@@ -1,4 +1,4 @@
-# Plan de integración de Reporte FX y retiro de MarketPulse
+# Plan de integración de Reporte FX
 
 ## 1. Objetivo
 
@@ -7,10 +7,6 @@ dos presentaciones:
 
 - una página completa **Reporte FX** en la navegación principal;
 - un resumen ejecutivo de **Reporte FX** en el dashboard de Inicio.
-
-En el mismo cambio se retirará **MarketPulse por completo**: página, navegación, dashboard,
-perfil de cliente, cotizador, leads, backend, pipeline, cachés, empaquetado, pruebas y
-documentación.
 
 La integración no volverá a pedir el detalle de operaciones. Reporte FX consumirá directamente
 el dataset de operaciones que HE ya cargó, limpió y mantiene activo en `app_state.clean`.
@@ -26,10 +22,8 @@ el dataset de operaciones que HE ya cargó, limpió y mantiene activo en `app_st
 4. **Banca Negocio** usa el CSV mensual por ejecutivo.
 5. **Banca Empresa** usa el Excel acumulado por grupo. Los perfiles antiguos con valor
    `Banca Corporativa` se tratarán como Banca Empresa durante la migración.
-6. **MarketPulse desaparece.** No se conservarán tarjetas, señales, endpoints, cachés ni
-   referencias textuales. Los datos de mercado USD/PEN que usa el cotizador sí permanecen.
-7. **El espacio de MarketPulse cambia de dueño.** Su ruta y su bloque del dashboard serán
-   ocupados por Reporte FX.
+6. **Los datos de mercado permanecen.** El contexto USD/PEN que usa el cotizador no cambia.
+7. **Reporte FX tendrá acceso principal.** Su página estará disponible desde la navegación superior.
 8. **La integración debe conservar las descargas** PNG, SVG y CSV por gráfico, además del Excel
    consolidado.
 
@@ -298,12 +292,11 @@ Se migrarán los componentes validados del laboratorio al sistema visual de HE:
 Se reutilizarán tokens, tarjetas, tablas, filtros, tipografía e iconos existentes de HE. No se
 copiará el encabezado “Proyecto aislado” ni se abrirá otra ventana.
 
-La ruta será `#/reportefx`. La ruta antigua `#/marketpulse` redirigirá una versión a
-`#/reportefx` para no dejar marcadores rotos; no renderizará MarketPulse.
+La ruta será `#/reportefx` y tendrá un acceso directo en la navegación principal.
 
 ## 10. Resumen de Reporte FX en Inicio
 
-`MarketPulseHomePanel` será reemplazado por `ReportFxHomePanel` en el mismo espacio del layout.
+`ReportFxHomePanel` ocupará el espacio reservado para el resumen ejecutivo en Inicio.
 
 Contenido mínimo:
 
@@ -322,81 +315,7 @@ el ejecutivo seleccionado y su avance.
 Si aún no hay archivo oficial, el panel será un estado vacío con el botón **Configurar Reporte
 FX**. No se mostrará información ficticia ni demo mezclada con una carga real.
 
-## 11. Retiro completo de MarketPulse
-
-### 11.1 Frontend
-
-Eliminar o modificar:
-
-- `web/marketpulse.jsx`: eliminar el archivo.
-- `web/HE.html`: retirar el script, la ruta y el `case "marketpulse"`; registrar
-  `reportefx.jsx` y `case "reportefx"`.
-- `web/shell.jsx`: sustituir el ítem de navegación MarketPulse por Reporte FX.
-- `web/home.jsx`: eliminar `MarketPulseSignalCard` y `MarketPulseHomePanel`; añadir
-  `ReportFxHomePanel`.
-- `web/data.js`: eliminar estado, funciones, eventos y caché de MarketPulse. Añadir un cliente
-  pequeño para `context`, `state` y `summary` de Reporte FX.
-- `web/client.jsx`: retirar señales MarketPulse del perfil del cliente.
-- `web/simulator.jsx`: retirar el bloque “MarketPulse · señal para este cliente”. Se conservan
-  contexto de mercado, USD/PEN y reglas de pricing.
-- `web/account.jsx`: retirar “Alertas de MarketPulse”.
-- `web/settings.jsx`: cambiar la explicación de IA local; Ollama permanece si lo siguen usando
-  Notas IA o TradeSense.
-- `web/styles.css`: retirar estilos exclusivos de MarketPulse.
-- `web/README.md`: reemplazar la página y contratos antiguos por Reporte FX.
-
-Durante una versión se ejecutará una limpieza de `localStorage` para borrar
-`kyo_cache:marketpulse`; después se podrá retirar también esa migración.
-
-### 11.2 Backend y pipeline
-
-Eliminar o modificar:
-
-- `kyo/market/presentation/marketpulse_api.py`: eliminar.
-- `kyo/market/application/pulse.py`: eliminar.
-- `kyo/bootstrap.py`: retirar import y registro del router; registrar `reporting_api`.
-- `kyo/shared/application/state.py`: retirar `marketpulse_cache` y `mp_suggestions`; añadir el
-  estado mínimo de Reporte FX.
-- `kyo/operations/application/orchestrator.py`: retirar la generación automática de MarketPulse
-  y añadir la invalidación/reconstrucción de Reporte FX tras una nueva carga.
-- `kyo/market/application/tradesense.py`: eliminar el parámetro `marketpulse`, los contadores de
-  riesgo/oportunidad, los textos y `marketPulseIds`. Recalibrar los scores P1/P2 con variables
-  que ya existen —volumen, sensibilidad, rechazos, sofisticación y mix— y fijar los nuevos
-  resultados con pruebas unitarias.
-- `kyo/clients/infrastructure/unified_leads_repository.py`: retirar Market Pulse de la
-  documentación y evitar que sobrevivan filas con ese tag.
-
-No se eliminarán `market_api.py`, `data_provider.py`, el ticker ni el USD/PEN vivo: son datos de
-mercado operativos y no forman parte de MarketPulse.
-
-### 11.3 Datos históricos
-
-Agregar una migración idempotente:
-
-```sql
-DELETE FROM unified_leads WHERE lower(tag) IN ('market pulse', 'marketpulse');
-```
-
-No crear una tabla nueva para noticias ni conservar el caché de MarketPulse.
-
-### 11.4 Empaquetado, pruebas y documentación
-
-- `docs/HE.spec`: retirar el hidden import de `marketpulse_api` y añadir los módulos de reporting.
-- `tests/test_smoke.py`: retirar el endpoint MarketPulse y añadir `/api/reportefx/context`.
-- `docs/ARCHITECTURE.md`: reemplazar Market Pulse por el nuevo contexto `reporting`.
-- `docs/HE_QUICKSIGHT_MEGAPROMPT.md`: retirar la hoja MarketPulse y sus secciones de Lambda,
-  noticias y Bedrock; incorporar Reporte FX como hoja y resumen de Inicio, o marcar ese documento
-  como supersedido si se decide no mantener paridad con QuickSight.
-- Revisar textos, comentarios y nombres con:
-
-```powershell
-rg -n -i "marketpulse|market pulse" .
-```
-
-Al terminar, el comando solo podrá encontrar referencias en historial/migración explícitamente
-documentada; no en código ejecutable ni interfaz.
-
-## 12. Secuencia de implementación
+## 11. Secuencia de implementación
 
 ### Fase 0 — Congelar el laboratorio
 
@@ -427,11 +346,11 @@ documentada; no en código ejecutable ni interfaz.
 
 ### Fase 4 — Dashboard y navegación
 
-- Sustituir la ruta e ítem de MarketPulse.
+- Registrar la ruta y el ítem principal de Reporte FX.
 - Reemplazar el panel de Inicio.
 - Implementar estados vacío, procesando, listo, desactualizado y error.
 
-### Fase 5 — Desacoplar y eliminar MarketPulse
+### Fase 5 — Limpieza de integración
 
 - Retirar dependencias de cliente, cotizador, TradeSense y leads.
 - Eliminar frontend, API, motor, estado, cachés y generación del pipeline.
@@ -444,9 +363,9 @@ documentada; no en código ejecutable ni interfaz.
 - Compilar la versión onedir de HE y probarla sin Python instalado.
 
 Las fases pueden ser commits separados dentro de una rama, pero la versión entregable debe incluir
-todo el cambio. No se publicará un estado intermedio con Reporte FX y MarketPulse simultáneamente.
+todo el cambio para evitar estados intermedios inconsistentes.
 
-## 13. Pruebas obligatorias
+## 12. Pruebas obligatorias
 
 ### Motor
 
@@ -470,26 +389,26 @@ todo el cambio. No se publicará un estado intermedio con Reporte FX y MarketPul
 
 ### Frontend
 
-- Reporte FX aparece donde estaba MarketPulse.
+- Reporte FX aparece en la navegación principal.
 - La página no muestra un input de operaciones.
 - El archivo de operaciones activo aparece como fuente de solo lectura.
 - Inicio y página completa comparten cifras.
 - Cambio de cartera/ejecutivo actualiza ambos lugares.
 - Descargas PNG, SVG, CSV y Excel funcionan.
-- La ruta antigua de MarketPulse redirige y no ejecuta llamadas antiguas.
-- Cliente y cotizador no contienen bloques ni textos de MarketPulse.
+- Las rutas heredadas redirigen sin ejecutar llamadas antiguas.
+- Cliente y cotizador no contienen bloques retirados.
 
 ### Regresión y empaquetado
 
 - `python -m unittest discover -s tests -v`.
 - `git diff --check`.
-- Búsqueda global de referencias MarketPulse.
+- Búsqueda global de referencias obsoletas.
 - Carga de operaciones Banca Negocio y Banca Empresa.
 - Restauración de la última carga al reiniciar.
 - Cotizador, calendario, clientes, operaciones, cotizaciones, leads y Notas IA.
 - Build PyInstaller onedir y arranque desde `dist/HE/HE.exe`.
 
-## 14. Criterios de aceptación
+## 13. Criterios de aceptación
 
 1. El usuario carga operaciones una sola vez en Fuentes de datos.
 2. Reporte FX no contiene ni envía un campo `operations_file`.
@@ -497,12 +416,12 @@ todo el cambio. No se publicará un estado intermedio con Reporte FX y MarketPul
 4. La banca se determina desde el perfil sin selección manual dentro de HE.
 5. Las cifras del laboratorio y HE coinciden para los archivos de prueba.
 6. Reporte FX tiene página completa y resumen funcional en Inicio.
-7. No existe pantalla, endpoint, caché, señal, lead ni texto visible de MarketPulse.
-8. El cotizador conserva datos de mercado y pricing, pero no señales MarketPulse.
-9. El dashboard carga sin llamadas a `/api/marketpulse/*`.
+7. No existe pantalla, endpoint, caché, señal, lead ni texto visible de funcionalidades retiradas.
+8. El cotizador conserva datos de mercado y pricing sin señales obsoletas.
+9. El dashboard carga sin llamadas a endpoints retirados.
 10. El ejecutable PyInstaller incluye Reporte FX y arranca con las operaciones restauradas.
 
-## 15. Riesgos y mitigaciones
+## 14. Riesgos y mitigaciones
 
 | Riesgo | Mitigación |
 |---|---|
@@ -521,4 +440,3 @@ todo el cambio. No se publicará un estado intermedio con Reporte FX y MarketPul
 - Eliminar el ticker, USD/PEN vivo o los contextos de mercado del cotizador.
 - Publicar Reporte FX en AWS/QuickSight en esta fase.
 - Inventar valores futuros de ROF o volumen cuando la fuente oficial venga vacía.
-

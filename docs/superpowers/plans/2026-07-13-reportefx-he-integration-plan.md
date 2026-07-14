@@ -20,8 +20,7 @@ in-browser transpilation, matches every other `web/*.jsx` view), `unittest` (mat
 test suite — no pytest in this repo).
 
 **Spec:** `docs/superpowers/specs/2026-07-13-reportefx-he-integration-design.md` (v2). This plan
-covers sub-project 1 only (see that spec's "Scope" section) — it is purely additive and does not
-touch MarketPulse.
+covers the additive Reporte FX integration described in that spec's "Scope" section.
 
 ---
 
@@ -1336,7 +1335,6 @@ In `tests/test_smoke.py`, the `expected` set inside `test_public_api_contract_is
             "/api/pricing/simulate",
             "/api/quotes",
             "/api/market/context",
-            "/api/marketpulse/insights",
             "/api/featured",
             "/api/reports/context",
             "/api/reports/analyze",
@@ -2274,7 +2272,7 @@ Expected: the KPI figures change to reflect only the active cartera's operations
 
 - [ ] **Step 7: Confirm no regressions in the rest of the app**
 
-Click through Inicio, MarketPulse, Clientes, Calendario, Cotizaciones, Cotizador, Cuenta,
+Click through Inicio, Reporte FX, Clientes, Calendario, Cotizaciones, Cotizador, Cuenta,
 Configuración.
 Expected: all existing views behave exactly as before — this task only added a new view and two
 router registrations, nothing else was touched.

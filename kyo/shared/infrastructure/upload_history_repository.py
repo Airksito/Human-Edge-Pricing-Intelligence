@@ -8,12 +8,14 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+from kyo.shared.infrastructure.database import with_connection_lock
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+@with_connection_lock
 def insert(conn: sqlite3.Connection, dataset: str, filename: str, rows: int,
            status: str = "processed", message: str | None = None) -> str:
     row_id = uuid.uuid4().hex
@@ -26,6 +28,7 @@ def insert(conn: sqlite3.Connection, dataset: str, filename: str, rows: int,
     return row_id
 
 
+@with_connection_lock
 def list_for(conn: sqlite3.Connection, dataset: str, limit: int = 50) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM upload_history WHERE dataset = ? ORDER BY uploaded_at DESC LIMIT ?",
@@ -34,6 +37,7 @@ def list_for(conn: sqlite3.Connection, dataset: str, limit: int = 50) -> list[di
     return [dict(r) for r in rows]
 
 
+@with_connection_lock
 def delete(conn: sqlite3.Connection, row_id: str) -> int:
     cur = conn.execute("DELETE FROM upload_history WHERE id = ?", (row_id,))
     conn.commit()

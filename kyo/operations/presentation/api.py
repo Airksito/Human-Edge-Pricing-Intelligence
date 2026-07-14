@@ -10,7 +10,7 @@ from fastapi.responses import Response
 
 from kyo.shared.application.state import app_state, DataStatus
 from kyo.operations.application.orchestrator import run_upload, restore_last_upload
-from kyo.shared.infrastructure.database import get_conn
+from kyo.shared.infrastructure.database import connection_scope
 from kyo.shared.infrastructure import upload_history_repository as history_db
 from kyo.clients.infrastructure import overrides_repository as overrides_db
 from kyo import settings as config
@@ -33,12 +33,14 @@ async def upload(
     try:
         run_upload(file_bytes, filename, schema=file_schema)
     except Exception as exc:
-        history_db.insert(get_conn(), "transactions", filename, 0, status="error", message=str(exc))
+        with connection_scope() as conn:
+            history_db.insert(conn, "transactions", filename, 0, status="error", message=str(exc))
         raise HTTPException(500, f"Upload failed: {exc}") from exc
     rows = int((app_state.payload or {}).get("operationsCount") or 0)
     meta = (app_state.payload or {}).get("meta") or {}
     message = _upload_history_message(meta)
-    history_db.insert(get_conn(), "transactions", filename, rows, status="processed", message=message)
+    with connection_scope() as conn:
+        history_db.insert(conn, "transactions", filename, rows, status="processed", message=message)
     return {"status": "processing", "filename": filename, "meta": meta}
 
 
@@ -49,7 +51,8 @@ async def upload_status():
 
 @router.get("/api/data/upload-history")
 async def upload_history(dataset: str = "transactions"):
-    return {"ok": True, "items": history_db.list_for(get_conn(), dataset)}
+    with connection_scope() as conn:
+        return {"ok": True, "items": history_db.list_for(conn, dataset)}
 
 
 @router.post("/api/data/upload-history/delete")
@@ -58,7 +61,8 @@ async def delete_upload_history(request: Request):
     row_id = str(data.get("id") or "").strip()
     if not row_id:
         raise HTTPException(400, "id required")
-    deleted = history_db.delete(get_conn(), row_id)
+    with connection_scope() as conn:
+        deleted = history_db.delete(conn, row_id)
     return {"ok": True, "deleted": deleted}
 
 
@@ -108,7 +112,8 @@ async def data_state():
         # Aplicar correcciones manuales (nombre/sector/segmento) sobre el roster.
         if isinstance(light.get("clients"), list):
             try:
-                overrides_db.apply_to_clients(get_conn(), light["clients"])
+                with connection_scope() as conn:
+                    overrides_db.apply_to_clients(conn, light["clients"])
             except Exception as exc:  # nunca romper el estado por un override
                 logger.warning("client overrides apply failed: %s", exc)
         return {**light, "status": "ready", "data_mode": "uploaded",
@@ -149,7 +154,8 @@ async def client_override(request: Request):
     if not cu:
         raise HTTPException(400, "cu required")
     changes = {k: data.get(k) for k in ("name", "sector", "segment") if k in data}
-    saved = overrides_db.upsert(get_conn(), cu, changes)
+    with connection_scope() as conn:
+        saved = overrides_db.upsert(conn, cu, changes)
     # Reflejar en el payload en memoria para que el siguiente /state ya lo traiga
     # aunque no se vuelva a aplicar (defensa extra) y para consistencia inmediata.
     try:
@@ -441,4 +447,3 @@ def _ops_from_df(df) -> list:
         }
         for i in range(n)
     ]
-

@@ -35,8 +35,8 @@ function uploadSummary(filename, meta) {
   return parts.join(" · ");
 }
 
-function DataSourcesView({ navigate }) {
-  const [activeTab, setActiveTab] = useStateDS("transactions");
+function DataSourcesView({ navigate, viewParams = {} }) {
+  const [activeTab, setActiveTab] = useStateDS(viewParams.tab || "transactions");
   const [dataMode, setDataMode] = useStateDS(window.KYO.dataStore.mode);
   const [uploadedFiles, setUploadedFiles] = useStateDS([]);
   const [rejectedFiles, setRejectedFiles] = useStateDS([]);
@@ -49,6 +49,8 @@ function DataSourcesView({ navigate }) {
   const [uploadSchema, setUploadSchema] = useStateDS("auto");
   const fileRef = useRefDS(null);
   const modelPollRef = useRefDS(null);
+
+  useEffectDS(() => setActiveTab(["transactions", "rejected"].includes(viewParams.tab) ? viewParams.tab : "transactions"), [viewParams.tab]);
 
   // Bitácora persistida en el servidor: sobrevive recargas (antes solo vivía
   // en el estado local de este componente, así que desaparecía al refrescar).
@@ -138,7 +140,7 @@ function DataSourcesView({ navigate }) {
       window.KYO.dataStore.applyBackendState(state);
       const meta = state.meta || data.meta || {};
       // El libro nuevo puede traer un roster de clientes distinto: los insights
-      // de MarketPulse/TradeSense cacheados en localStorage son del archivo
+      // de TradeSense cacheados en localStorage son del archivo
       // ANTERIOR y no se invalidan solo por seguir en modo "uploaded".
       if (window.KYO.clearEngineCaches) window.KYO.clearEngineCaches();
       window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
@@ -275,7 +277,7 @@ function DataSourcesView({ navigate }) {
       {/* Tabs */}
       <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)" }}>
         {tabs.map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
+          <button key={tab.id} onClick={() => navigate("data", { tab: tab.id })} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, fontWeight: activeTab === tab.id ? 700 : 500,
             color: activeTab === tab.id ? "var(--green-700)" : "var(--muted)",
             borderBottom: activeTab === tab.id ? "2px solid var(--green)" : "2px solid transparent",

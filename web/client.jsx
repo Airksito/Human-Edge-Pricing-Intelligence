@@ -763,7 +763,7 @@ function ClientsRoster({ navigate }) {
                 <div style={{ position: "absolute", top: 30, right: 0, zIndex: 40, width: 188, ...panelStyle, padding: 5 }}>
                   {[
                     { ic: "external", label: "Ver detalle",       fn: () => navigate("clients", { cu: c.cu }) },
-                    { ic: "history",  label: "Ver en Calendario",  fn: () => navigate("calendar", { cu: c.cu }) },
+                    { ic: "history",  label: "Ver en Calendario",  fn: () => { try { sessionStorage.setItem("kyo_calendar_pending_query", c.cu); } catch (e) {} navigate("calendar"); } },
                     { ic: "download", label: "Exportar cliente",   fn: () => downloadRosterExcel(colObjs, [c], fmt, "cliente_" + rosterSlug(c.name || c.cu) + "_" + new Date().toISOString().slice(0, 10)) },
                     { ic: "note",     label: "Crear seguimiento",  fn: () => navigate("clients", { cu: c.cu, seguimiento: true }) },
                   ].map(it => (
@@ -889,13 +889,18 @@ function ClientFeaturedCard({ c }) {
 /* Pronóstico por día del cliente: heatmap con la probabilidad de que ESTE
    cliente opere cada día hábil (modelo LogReg+GB). Toggle semana/mes, navegable
    a fechas futuras — siempre del mismo cliente. */
-function ClientForecastCalendar({ c }) {
+function ClientForecastCalendar({ c, navigate, viewParams }) {
   const { fmt } = window.KYO;
   const [view, setView] = useStateCl("month"); // "week" | "month"
   const [anchor, setAnchor] = useStateCl(() => isoLocal(new Date()));
   const [data, setData] = useStateCl(null);
   const [loading, setLoading] = useStateCl(true);
   const [error, setError] = useStateCl("");
+
+  useEffectCl(() => {
+    setView(["week", "month"].includes(viewParams?.forecast) ? viewParams.forecast : "month");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(viewParams?.forecastDate || ""))) setAnchor(viewParams.forecastDate);
+  }, [viewParams?.forecast, viewParams?.forecastDate, c.cu]);
 
   useEffectCl(() => {
     let cancelled = false; setLoading(true);
@@ -908,9 +913,10 @@ function ClientForecastCalendar({ c }) {
 
   const days = (data && data.days) || {};
   const todayIso = isoLocal(new Date());
-  const shift = (deltaDays) => { const d = new Date(anchor + "T00:00:00"); d.setDate(d.getDate() + deltaDays); setAnchor(isoLocal(d)); };
-  const shiftMonth = (delta) => { const d = new Date(anchor + "T00:00:00"); d.setMonth(d.getMonth() + delta, 1); setAnchor(isoLocal(d)); };
-  const goToday = () => setAnchor(todayIso);
+  const routeForecast = (nextView, nextAnchor) => navigate("clients", { ...viewParams, cu: c.cu, forecast: nextView, forecastDate: nextAnchor });
+  const shift = (deltaDays) => { const d = new Date(anchor + "T00:00:00"); d.setDate(d.getDate() + deltaDays); routeForecast(view, isoLocal(d)); };
+  const shiftMonth = (delta) => { const d = new Date(anchor + "T00:00:00"); d.setMonth(d.getMonth() + delta, 1); routeForecast(view, isoLocal(d)); };
+  const goToday = () => routeForecast(view, todayIso);
 
   // Estructura de días según la vista
   const a = new Date(anchor + "T00:00:00");
@@ -944,8 +950,8 @@ function ClientForecastCalendar({ c }) {
         </h3>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <div style={{ display: "flex", gap: 4, marginRight: 4 }}>
-            <button onClick={() => setView("week")} style={segBtn(view === "week")}>Semana</button>
-            <button onClick={() => setView("month")} style={segBtn(view === "month")}>Mes</button>
+            <button onClick={() => routeForecast("week", anchor)} style={segBtn(view === "week")}>Semana</button>
+            <button onClick={() => routeForecast("month", anchor)} style={segBtn(view === "month")}>Mes</button>
           </div>
           <button onClick={() => view === "week" ? shift(-7) : shiftMonth(-1)} style={navBtn} title="Anterior"><Icon name="chevronL" size={14} strokeWidth={2.2} /></button>
           <button onClick={goToday} style={{ ...navBtn, width: "auto", padding: "0 10px", fontSize: 12, fontWeight: 700, color: "var(--green-700)", background: "var(--green-soft)", border: "1px solid color-mix(in srgb, var(--green-700) 22%, #fff)" }}>Hoy</button>
@@ -1854,7 +1860,7 @@ function ClientSimDash({ c, navigate }) {
 }
 
 /* =========================== PROFILE =========================== */
-function ClientProfile({ c: initialC, navigate, isPopup }) {
+function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   const { fmt } = window.KYO;
   const [editMode, setEditMode] = useStateCl(false);
   const [editData, setEditData] = useStateCl({ name: initialC.name, sector: initialC.sector, segment: initialC.segment });
@@ -1863,22 +1869,28 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
   const c = { ...initialC, name: editData.name, sector: editData.sector, segment: editData.segment, notes };
   const t = archTone(c.arch);
   const insights = clientInsights(c);
-  const [profileTab, setProfileTab] = usePersistentState("client.profileTab", "overview");
+  const [profileTab, setProfileTab] = useStateCl(viewParams.tab || "overview");
   const [notesInitOpen, setNotesInitOpen] = useStateCl(false);
   const [pinned, setPinned] = useStateCl(() => window.KYO.isClientPinned(initialC.cu));
-  const [marketSignals, setMarketSignals] = useStateCl(() => window.KYO.getVisibleMarketPulseInsights ? window.KYO.getVisibleMarketPulseInsights({ cu: initialC.cu }) : []);
   const [, setQuotesSynced] = useStateCl(0);
 
   useEffectCl(() => {
+    setProfileTab(["overview", "sim", "quotes", "notes"].includes(viewParams.tab) ? viewParams.tab : "overview");
+  }, [viewParams.tab, initialC.cu]);
+
+  useEffectCl(() => {
+    let cancelled = false;
     // Las cotizaciones guardadas a mano (Cotizador) viven en SQLite, no en el
     // libro Excel — sin esto, la pestaña "Cotizaciones" no las mostraría.
     if (window.KYO.syncClientQuotes) {
-      window.KYO.syncClientQuotes(initialC.cu).then(() => setQuotesSynced(t => t + 1));
+      window.KYO.syncClientQuotes(initialC.cu).then(() => { if (!cancelled) setQuotesSynced(t => t + 1); });
     }
+    return () => { cancelled = true; };
   }, [initialC.cu]);
 
   const togglePin = () => { window.KYO.togglePinnedClient(initialC.cu); setPinned(window.KYO.isClientPinned(initialC.cu)); };
-  const openNotes = () => { setProfileTab("notes"); setNotesInitOpen(true); };
+  const selectProfileTab = tab => navigate("clients", { ...viewParams, cu: initialC.cu, tab });
+  const openNotes = () => { selectProfileTab("notes"); setNotesInitOpen(true); };
   const [exporting, setExporting] = useStateCl(false);
   const exportProfile = async () => {
     setExporting(true);
@@ -1911,14 +1923,6 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
     } catch (e) { console.warn("[HE] guardar cliente:", e.message); }
   };
   const cancelEdit = () => { setEditData({ name: initialC.name, sector: initialC.sector, segment: initialC.segment }); setEditMode(false); };
-
-  useEffectCl(() => {
-    const updateSignals = () => setMarketSignals(window.KYO.getVisibleMarketPulseInsights ? window.KYO.getVisibleMarketPulseInsights({ cu: initialC.cu }) : []);
-    updateSignals();
-    window.addEventListener("kyo:marketpulse-updated", updateSignals);
-    // Reads the cached MarketPulse only — refreshing is an explicit action.
-    return () => window.removeEventListener("kyo:marketpulse-updated", updateSignals);
-  }, [initialC.cu]);
 
   const profileTabs = [
     { id: "overview", label: "Resumen", icon: "user" },
@@ -2019,7 +2023,7 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
       {/* Profile tabs */}
       <div style={{ display: "flex", gap: 4, marginBottom: 18, borderBottom: "1px solid var(--line)" }}>
         {profileTabs.map(tab => (
-          <button key={tab.id} onClick={() => setProfileTab(tab.id)} style={{
+          <button key={tab.id} onClick={() => selectProfileTab(tab.id)} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, fontWeight: profileTab === tab.id ? 700 : 500,
             color: profileTab === tab.id ? "var(--green-700)" : "var(--muted)",
             borderBottom: profileTab === tab.id ? "2px solid var(--green)" : "2px solid transparent",
@@ -2049,7 +2053,7 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
               <h3 style={{ margin: "0 0 14px", fontSize: 16, fontWeight: 700 }}>Volumen mensual (12M)</h3>
               <MonthlyVolumeChart activity={c.activity} />
             </div>
-            <ClientForecastCalendar c={c} />
+            <ClientForecastCalendar c={c} navigate={navigate} viewParams={viewParams} />
             <div className="card" style={{ padding: 22 }}>
               <h3 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 700 }}>Mix de productos</h3>
               <ProductMix c={c} />
@@ -2057,18 +2061,6 @@ function ClientProfile({ c: initialC, navigate, isPopup }) {
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
             <ClientFeaturedCard c={c} />
-            <div className="card" style={{ padding: 22 }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14, gap: 10 }}>
-                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-                  <Icon name="globe" size={17} strokeWidth={1.9} style={{ color: "var(--blue)" }} />Contexto externo
-                </h3>
-                <span className="pill" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 11, padding: "3px 8px" }}>MarketPulse</span>
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-                {marketSignals.slice(0, 3).length ? marketSignals.slice(0, 3).map(s => <MarketPulseSignalCard key={s.id} signal={s} navigate={navigate} compact />)
-                  : <div style={{ padding: 14, borderRadius: 12, background: "var(--surface-2)", color: "var(--muted)", fontSize: 12.5, textAlign: "center" }}>Sin señales externas activas para este cliente.</div>}
-              </div>
-            </div>
             <div className="card" style={{ padding: 22 }}>
               <h3 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 700 }}>Insights del cliente</h3>
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

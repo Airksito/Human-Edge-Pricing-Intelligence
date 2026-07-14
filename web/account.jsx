@@ -1,10 +1,10 @@
 // account.jsx — User Account page
-const { useState: useStateAc } = React;
+const { useState: useStateAc, useEffect: useEffectAc } = React;
 
-function AccountView({ navigate }) {
+function AccountView({ navigate, viewParams = {} }) {
   const { fmt } = window.KYO;
   const [user, setUser] = useStateAc(window.KYO.user);
-  const [activeTab, setActiveTab] = usePersistentState("account.tab", "overview");
+  const [activeTab, setActiveTab] = useStateAc(viewParams.tab || "overview");
   const [editing, setEditing] = useStateAc(false);
   const assigned = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const quotes = window.KYO.getVisibleQuotes ? window.KYO.getVisibleQuotes() : [];
@@ -36,6 +36,8 @@ function AccountView({ navigate }) {
     { id: "activity", label: "Actividad reciente", icon: "clock" },
     { id: "prefs", label: "Preferencias", icon: "settings" },
   ];
+
+  useEffectAc(() => setActiveTab(["overview", "clients", "activity", "prefs"].includes(viewParams.tab) ? viewParams.tab : "overview"), [viewParams.tab]);
 
   return (
     <div className="fade-up" style={{ maxWidth: 960, margin: "0 auto" }}>
@@ -87,7 +89,7 @@ function AccountView({ navigate }) {
       {/* Tabs */}
       <div style={{ display: "flex", gap: 4, marginBottom: 18, borderBottom: "1px solid var(--line)", padding: "0 4px" }}>
         {tabs.map(tab => (
-          <button key={tab.id} onClick={() => setActiveTab(tab.id)} style={{
+          <button key={tab.id} onClick={() => navigate("account", { tab: tab.id })} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, fontWeight: activeTab === tab.id ? 700 : 500,
             color: activeTab === tab.id ? "var(--green-700)" : "var(--muted)",
             borderBottom: activeTab === tab.id ? "2px solid var(--green)" : "2px solid transparent",
@@ -193,7 +195,7 @@ function AccountView({ navigate }) {
             </div>
             <div style={{ height: 1, background: "var(--line)" }} />
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div><div style={{ fontSize: 14, fontWeight: 600 }}>Notificaciones</div><div style={{ fontSize: 12.5, color: "var(--muted)" }}>Alertas de MarketPulse y rechazos</div></div>
+              <div><div style={{ fontSize: 14, fontWeight: 600 }}>Notificaciones</div><div style={{ fontSize: 12.5, color: "var(--muted)" }}>Alertas de cotizaciones y rechazos</div></div>
               <ToggleSwitch defaultOn={true} />
             </div>
             <div style={{ height: 1, background: "var(--line)" }} />

@@ -2,14 +2,14 @@
 
 This is the active Human Edge frontend served by the FastAPI app (`../main.py`, uvicorn)
 on port **8502**. It keeps the Interbank-green desktop style, wired to Python APIs
-for data upload, pricing, MarketPulse, TradeSense y el calendario predictivo.
+for data upload, pricing, TradeSense, Reporte FX y el calendario predictivo.
 
 > Arquitectura completa en `../CLAUDE.md`. Este README cubre solo el runtime web.
 
 ## Vistas
 
-- **Inicio** (`home.jsx`) — dashboard: KPIs, resumen MarketPulse/TradeSense, bloque de accionables (leads unificados), seguimiento, top clientes y contexto de mercado
-- **MarketPulse** (`marketpulse.jsx`) — noticias live + análisis IA + clientes sugeridos
+- **Inicio** (`home.jsx`) — dashboard: KPIs, clientes destacados, accesos rápidos, top clientes y contexto de mercado
+- **Reporte FX** (`reports.jsx`) — análisis contra metas comerciales, historial local y exportación
 - **Calendario** (`calendar.jsx`) — vista operativa Día/Semana/Mes: anticipa qué clientes operarán y cuándo (probabilidad por día, filtros con rangos, vistas guardadas, export Excel)
 - **Clientes** (`client.jsx`) — roster + perfil conductual (editable, notas IA, zona de confort de spread) + pronóstico de operación por cliente
 - **Cotizador** (`simulator.jsx`) — deal-ticket → gauge de probabilidad, chip de decisión, spread en 3 tramos, revenue, contraoferta, riesgo de relación; reusa `ActivityHeatmap`/`AINotesSummary` de `client.jsx`
@@ -22,7 +22,7 @@ Es una app React con React + Babel vendorizados bajo `vendor/` (sin paso de buil
 los `.jsx` se transpilan en el navegador). El estado, el filtrado por cartera, los
 cachés y los clientes `fetch` viven en `data.js`; la ruta de producción llama a
 rutas internas como `/api/data/upload`, `/api/pricing/simulate`,
-`/api/marketpulse/refresh`, `/api/featured/*` y `/api/leads/note`.
+`/api/reports/*`, `/api/featured/*` y `/api/leads/note`.
 
 ## Cómo correrlo
 
@@ -49,7 +49,7 @@ Google Fonts (Schibsted Grotesk + JetBrains Mono), que cargan desde el navegador
 | `ui.jsx` | primitivos compartidos (Icon, DecisionChip, ProbGauge, ScoreBar, Sparkline, Avatar, Markdown, gráficos) |
 | `shell.jsx` | Sidebar, Topbar, Ticker, selector de cartera + ejecutivo |
 | `market.jsx` | panel de mercado |
-| `home.jsx` / `marketpulse.jsx` / `calendar.jsx` / `client.jsx` / `simulator.jsx` / `quotes.jsx` / `operations.jsx` / `account.jsx` / `datasources.jsx` / `settings.jsx` | vistas |
+| `home.jsx` / `reports.jsx` / `calendar.jsx` / `client.jsx` / `simulator.jsx` / `quotes.jsx` / `operations.jsx` / `account.jsx` / `datasources.jsx` / `settings.jsx` | vistas |
 | `tweaks-panel.jsx` | toggle flotante de acento/densidad (verde/azul, compacto/balanceado) |
 | `vendor/` | React, ReactDOM, Babel (vendorizados para correr offline) |
 

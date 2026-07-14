@@ -1,9 +1,42 @@
 """api/market.py — /api/market/* (delega a src/market_data.py)"""
 
 from __future__ import annotations
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+
+from kyo.shared.application.state import app_state
 
 router = APIRouter()
+
+
+class TradeSenseRefreshRequest(BaseModel):
+    """Inputs owned by TradeSense; retired signal-engine fields are rejected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    clients: list[dict] | None = None
+    operations: list[dict] | None = None
+    quotes: list[dict] | None = None
+    useAI: bool = True
+
+
+@router.post("/api/tradesense/refresh")
+async def refresh_tradesense(data: TradeSenseRefreshRequest):
+    payload = app_state.payload or {}
+    clients = data.clients if data.clients is not None else payload.get("clients", [])
+    operations = data.operations if data.operations is not None else payload.get("allQuotes", [])
+    quotes = data.quotes if data.quotes is not None else []
+    try:
+        from kyo.market.application.tradesense import build_tradesense
+
+        return build_tradesense(
+            clients=clients,
+            operations=operations,
+            quotes=quotes,
+            use_ai=data.useAI,
+        )
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
 
 
 @router.get("/api/market/context")
@@ -31,10 +64,11 @@ async def shell_init():
     try:
         from kyo.market.infrastructure.data_provider import get_market_context, get_market_ticker
         from kyo.quotes.infrastructure.repository import query_slim
-        from kyo.shared.infrastructure.database import get_conn
+        from kyo.shared.infrastructure.database import connection_scope
         market = get_market_context("USD/PEN")
         ticker_data = get_market_ticker().get("ticker", [])
-        quotes = [q for q in query_slim(get_conn()) if q.get("source") != "upload"]
+        with connection_scope() as conn:
+            quotes = [q for q in query_slim(conn) if q.get("source") != "upload"]
         pending = sum(1 for q in quotes if q.get("estado") in ("Pendiente", "Negociada", "En negociación"))
         return {"market": market, "ticker": ticker_data, "pendingCount": pending}
     except Exception as exc:
@@ -67,4 +101,3 @@ async def pairs():
         return get_all_pairs()
     except Exception as exc:
         return {"error": str(exc), "pairs": []}
-

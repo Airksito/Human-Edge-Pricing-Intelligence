@@ -787,7 +787,9 @@ function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedV
 function CalendarView({ navigate, viewParams }) {
   const { fmt } = window.KYO;
   const initialView = ["day", "week", "month"].includes(viewParams && viewParams.view) ? viewParams.view : "day";
-  const initialFilters = { ...CAL_DEFAULT_FILTERS, query: viewParams && viewParams.cu ? String(viewParams.cu) : "" };
+  let pendingQuery = "";
+  try { pendingQuery = sessionStorage.getItem("kyo_calendar_pending_query") || ""; sessionStorage.removeItem("kyo_calendar_pending_query"); } catch (e) {}
+  const initialFilters = { ...CAL_DEFAULT_FILTERS, query: pendingQuery };
   const [view, setView] = useStateCal(initialView);
   const [anchor, setAnchor] = useStateCal(viewParams && viewParams.date ? String(viewParams.date).slice(0, 10) : calToday());
   const [filters, setFilters] = useStateCal(initialFilters);
@@ -805,6 +807,14 @@ function CalendarView({ navigate, viewParams }) {
   const [notice, setNotice] = useStateCal("");
   const [version, setVersion] = useStateCal(0);
   const [showAllDates, setShowAllDates] = useStateCal(false);
+
+  useEffectCal(() => {
+    const nextView = ["day", "week", "month"].includes(viewParams?.view) ? viewParams.view : "day";
+    const nextAnchor = /^\d{4}-\d{2}-\d{2}$/.test(String(viewParams?.date || "")) ? String(viewParams.date) : calToday();
+    setView(nextView);
+    setAnchor(nextAnchor);
+    if (nextView === "month") setSelectedDay(nextAnchor);
+  }, [viewParams?.view, viewParams?.date]);
 
   useEffectCal(() => {
     let cancelled = false;
@@ -905,8 +915,10 @@ function CalendarView({ navigate, viewParams }) {
     const d = calDate(anchor);
     if (view === "month") d.setMonth(d.getMonth() + amount, 1);
     else d.setDate(d.getDate() + amount * (view === "week" ? 7 : 1));
-    setAnchor(calIso(d));
+    navigate("calendar", { view, date: calIso(d) });
   };
+
+  const changeRoute = (nextView, nextDate) => navigate("calendar", { view: nextView, date: nextDate });
 
   const title = useMemoCal(() => {
     if (view === "day") return fmt.date(anchor);
@@ -938,8 +950,7 @@ function CalendarView({ navigate, viewParams }) {
     const v = savedViews.find(x => x.name === name);
     setActiveSaved(name || "");
     if (!v) return;
-    setView(v.view || "day");
-    setAnchor(v.anchor || calToday());
+    changeRoute(v.view || "day", v.anchor || calToday());
     setFilters({ ...CAL_DEFAULT_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "prob");
     setShowAllDates(!!v.showAllDates);
@@ -1023,7 +1034,7 @@ function CalendarView({ navigate, viewParams }) {
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
         <div style={{ display: "flex", gap: 6 }}>
-          {[["day", "Dia"], ["week", "Semana"], ["month", "Mes"]].map(([k, label]) => <button key={k} onClick={() => setView(k)} style={segBtn(view === k)}>{label}</button>)}
+          {[["day", "Dia"], ["week", "Semana"], ["month", "Mes"]].map(([k, label]) => <button key={k} onClick={() => changeRoute(k, anchor)} style={segBtn(view === k)}>{label}</button>)}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
           <label style={{ height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid " + (showAllDates ? "var(--blue)" : "var(--line)"), background: showAllDates ? "var(--blue-tint)" : "var(--surface)", color: showAllDates ? "var(--blue)" : "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, cursor: "pointer", userSelect: "none" }}>
@@ -1036,8 +1047,8 @@ function CalendarView({ navigate, viewParams }) {
             <option value="volume">Orden: volumen</option>
           </select>
           <button onClick={() => shift(-1)} style={navBtn}><Icon name="chevronL" size={14} strokeWidth={2.2} />Anterior</button>
-          <input type="date" value={anchor} onChange={e => setAnchor(e.target.value || calToday())} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }} />
-          <button onClick={() => setAnchor(calToday())} style={{ ...navBtn, color: "var(--green-700)", background: "var(--green-soft)" }}>Hoy</button>
+          <input type="date" value={anchor} onChange={e => changeRoute(view, e.target.value || calToday())} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }} />
+          <button onClick={() => changeRoute(view, calToday())} style={{ ...navBtn, color: "var(--green-700)", background: "var(--green-soft)" }}>Hoy</button>
           <button onClick={() => shift(1)} style={navBtn}>Siguiente<Icon name="chevronR" size={14} strokeWidth={2.2} /></button>
           <span style={{ fontSize: 13.5, fontWeight: 900, minWidth: 180, textAlign: "right", textTransform: "capitalize" }}>{title}</span>
         </div>
@@ -1065,7 +1076,7 @@ function CalendarView({ navigate, viewParams }) {
       )}
       {!loading && view === "month" && (
         <>
-          <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDay={selectedDay} setSelectedDay={setSelectedDay} fmt={fmt} />
+          <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDay={selectedDay} setSelectedDay={iso => changeRoute("month", iso)} fmt={fmt} />
           <div style={{ marginTop: 12 }}>
             <CalendarDayTable rows={monthDetailRows} weekIsos={monthWeekIsos} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} />
           </div>

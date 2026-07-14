@@ -614,7 +614,7 @@ function CotizadorNotes({ client }) {
 }
 
 /* ==== COTIZADOR VIEW ==== */
-function SimulatorView({ navigate, initialCU }) {
+function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const { fmt, fx, engine } = window.KYO;
   // Productos del Cotizador: Spot, Forward, NDF (sin Swap).
@@ -626,19 +626,55 @@ function SimulatorView({ navigate, initialCU }) {
   ];
 
   const [cu, setCu] = useStateSim(initialCU || "");
-  const [product, setProduct] = useStateSim("Spot");
+  const [product, setProduct] = useStateSim(PRODUCTS.includes(viewParams.product) ? viewParams.product : "Spot");
   const [tipo, setTipo] = useStateSim("Compra");
-  const [spread, setSpread] = useStateSim(12);
-  const [volumeUSD, setVolumeUSD] = useStateSim(2000000);
+  const [spread, setSpread] = useStateSim(() => Number(viewParams.spread) > 0 ? Number(viewParams.spread) : 12);
+  const [volumeUSD, setVolumeUSD] = useStateSim(() => Number(viewParams.volume) >= 0 && viewParams.volume !== undefined ? Number(viewParams.volume) : 2000000);
   const [urgency, setUrgency] = useStateSim("Normal");
   const [tcManual, setTcManual] = useStateSim("");
   const [result, setResult] = useStateSim(null);
   const [animating, setAnimating] = useStateSim(false);
   const [simError, setSimError] = useStateSim(null);
   const [quotesTick, setQuotesTick] = useStateSim(0);
+  const simControllerRef = useRefSim(null);
+  const simRequestIdRef = useRefSim(0);
+  const simMountedRef = useRefSim(true);
 
   const client = useMemoSim(() => clients.find(c => c.cu === cu), [cu, clients.length]);
   const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
+
+  const routeSimulator = changes => {
+    invalidateSimulation();
+    navigate("simulator", { cu, product, spread, volume: volumeUSD, ...changes });
+  };
+
+  const invalidateSimulation = () => {
+    simRequestIdRef.current += 1;
+    simControllerRef.current?.abort();
+    simControllerRef.current = null;
+    setAnimating(false);
+    setResult(null);
+    setSimError(null);
+  };
+
+  useEffectSim(() => () => {
+    simMountedRef.current = false;
+    simRequestIdRef.current += 1;
+    simControllerRef.current?.abort();
+  }, []);
+
+  useEffectSim(() => {
+    invalidateSimulation();
+    const nextCu = viewParams.cu || "";
+    setCu(nextCu);
+    if (PRODUCTS.includes(viewParams.product)) setProduct(viewParams.product);
+    else if (!nextCu) setProduct("Spot");
+    if (Number(viewParams.spread) > 0) setSpread(Number(viewParams.spread));
+    else if (!nextCu) setSpread(12);
+    if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) setVolumeUSD(Number(viewParams.volume));
+    else setVolumeUSD(2000000);
+    setResult(null);
+  }, [viewParams.cu, viewParams.product, viewParams.spread, viewParams.volume]);
 
   const spreadRange = useMemoSim(() => {
     return simObservedSpreadRange(client);
@@ -650,13 +686,14 @@ function SimulatorView({ navigate, initialCU }) {
       // spread sugerido. Si no hay sugerencia, cae al comportamiento histórico.
       const af = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
       const f = (af && af.fields) || {};
-      setProduct(PRODUCTS.includes(f.producto) ? f.producto
+      setProduct(PRODUCTS.includes(viewParams.product) ? viewParams.product : PRODUCTS.includes(f.producto) ? f.producto
         : PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
       if (f.tipo === "Compra" || f.tipo === "Venta") setTipo(f.tipo);
       const sugSpread = Number(f.spreadSugerido);
-      setSpread(Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
+      setSpread(Number(viewParams.spread) > 0 ? Number(viewParams.spread) : Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
+      if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) setVolumeUSD(Number(viewParams.volume));
     }
-  }, [cu]);
+  }, [cu, viewParams.product, viewParams.spread, viewParams.volume]);
 
   // Trae cotizaciones guardadas en SQLite (Cotizador/perfil) que el libro Excel
   // no incluye — sin esto, "Últimas cotizaciones" no mostraría lo recién guardado.
@@ -668,6 +705,10 @@ function SimulatorView({ navigate, initialCU }) {
 
   const runSim = useCbSim(async () => {
     if (!client) return;
+    simControllerRef.current?.abort();
+    const controller = new AbortController();
+    simControllerRef.current = controller;
+    const requestId = ++simRequestIdRef.current;
     setAnimating(true);
     setSimError(null);
     const urg = (URGENCIES.find(u => u.key === urgency) || URGENCIES[1]).val;
@@ -676,6 +717,7 @@ function SimulatorView({ navigate, initialCU }) {
       if (window.KYO.dataStore.mode === "uploaded") {
         const resp = await fetch("/api/pricing/simulate", {
           method: "POST", headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
           body: JSON.stringify({ cu: client.cu, spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" }),
         });
         const data = await resp.json().catch(() => ({}));
@@ -685,11 +727,14 @@ function SimulatorView({ navigate, initialCU }) {
         await new Promise(res => setTimeout(res, 350));
         r = engine.simulate(client, { spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, volatility: window.KYO.market.regimeScore, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" });
       }
-      setResult(r);
+      if (simMountedRef.current && requestId === simRequestIdRef.current) setResult(r);
     } catch (err) {
-      setSimError(err.message || "Error al cotizar.");
+      if (simMountedRef.current && requestId === simRequestIdRef.current && err.name !== "AbortError") setSimError(err.message || "Error al cotizar.");
     } finally {
-      setAnimating(false);
+      if (simMountedRef.current && requestId === simRequestIdRef.current) {
+        simControllerRef.current = null;
+        setAnimating(false);
+      }
     }
   }, [client, spread, volumeUSD, product, tipo, urgency]);
 
@@ -716,12 +761,12 @@ function SimulatorView({ navigate, initialCU }) {
         <div className="card" style={{ padding: 22, position: "sticky", top: 20 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <SimField label="Cliente">
-              <ClientCombo value={cu} onChange={setCu} placeholder="Buscar cliente por nombre o CU…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
+              <ClientCombo value={cu} onChange={value => routeSimulator({ cu: value })} placeholder="Buscar cliente por nombre o CU…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
             </SimField>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <SimField label="Producto"><SimSelect value={product} onChange={setProduct} options={PRODUCTS} /></SimField>
-              <SimField label="Tipo"><SimSelect value={tipo} onChange={setTipo} options={["Compra", "Venta"]} /></SimField>
+              <SimField label="Producto"><SimSelect value={product} onChange={value => routeSimulator({ product: value })} options={PRODUCTS} /></SimField>
+              <SimField label="Tipo"><SimSelect value={tipo} onChange={value => { invalidateSimulation(); setTipo(value); }} options={["Compra", "Venta"]} /></SimField>
             </div>
 
             {/* TC: arriba del volumen para línea visual lógica. Una vez el trader
@@ -730,7 +775,7 @@ function SimulatorView({ navigate, initialCU }) {
                 referencia y el hint lo deja explícito para que no parezca que
                 se sigue usando el precio de Kambista. */}
             <SimField label="Tipo de cambio (TC)" hint={spotUsed ? "Usando tu TC manual · borra el campo para volver a Kambista" : "Ref. Kambista · edita si está desactualizado"}>
-              <input type="number" step="0.0001" value={tcManual} onChange={e => setTcManual(e.target.value)}
+              <input type="number" step="0.0001" value={tcManual} onChange={e => { invalidateSimulation(); setTcManual(e.target.value); }}
                 placeholder={"Spot: " + fmt.tc(window.KYO.liveSpot || window.KYO.market.spot)}
                 className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
             </SimField>
@@ -739,7 +784,7 @@ function SimulatorView({ navigate, initialCU }) {
             <SimField label="Volumen USD">
               <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
                 <input type="number" min={0} step={100000} value={volumeUSD}
-                  onChange={e => setVolumeUSD(Math.max(0, Number(e.target.value) || 0))}
+                  onChange={e => routeSimulator({ volume: Math.max(0, Number(e.target.value) || 0) })}
                   className="mono" style={{ flex: 1, height: 48, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 15, fontWeight: 700, color: "var(--ink)", outline: "none" }} />
                 <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-end", padding: "6px 14px", borderRadius: 11, border: "1.5px solid var(--green-soft)", background: "var(--green-tint)", minWidth: 88 }}>
                   <span className="eyebrow" style={{ fontSize: 8.5, color: "var(--green-700)", letterSpacing: 0.5 }}>ROF estimado</span>
@@ -750,7 +795,7 @@ function SimulatorView({ navigate, initialCU }) {
 
             {/* Spread propuesto: stepper entero sin coma */}
             <SimField label="Spread propuesto" hint={client ? `Rango observado ${spreadRange.min}–${spreadRange.max} bps · ${spreadRange.source === "3m" ? "últimos 3 meses" : "histórico/reciente"}` : "Selecciona un cliente"}>
-              <PrecisionSpreadInput value={spread} onChange={setSpread} min={spreadRange.min} max={spreadRange.max} client={client} />
+              <PrecisionSpreadInput value={spread} onChange={value => routeSimulator({ spread: value })} min={spreadRange.min} max={spreadRange.max} client={client} />
             </SimField>
 
             {/* TC implícito: debajo del spread, no dentro del box */}
@@ -772,7 +817,7 @@ function SimulatorView({ navigate, initialCU }) {
                 {URGENCIES.map(u => {
                   const on = urgency === u.key;
                   return (
-                    <button key={u.key} onClick={() => setUrgency(u.key)} style={{
+                    <button key={u.key} onClick={() => { invalidateSimulation(); setUrgency(u.key); }} style={{
                       padding: "10px 0", borderRadius: 10, fontSize: 13, fontWeight: 700,
                       color: on ? "#fff" : u.color, background: on ? u.color : u.bg,
                       border: "1.5px solid " + (on ? u.color : "transparent"), transition: "all .15s",
@@ -796,9 +841,7 @@ function SimulatorView({ navigate, initialCU }) {
         {/* RIGHT: Arriba resumen cliente · Centro rangos · Abajo notas */}
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
           {/* ARRIBA: resumen del cliente (mismos datos que la tabla) */}
-          {client ? (() => {
-            const mpSignals = ((window.KYO.marketPulseMeta?.insights || []).concat(window.KYO.marketPulseMeta?.suggestedClients || [])).filter(s => s.cu === client.cu).slice(0, 2);
-            return (
+          {client ? (
               <div className="card" style={{ padding: 20 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
                   <Avatar name={client.name} size={42} />
@@ -887,24 +930,8 @@ function SimulatorView({ navigate, initialCU }) {
                     </div>
                   );
                 })()}
-                {/* MarketPulse signal para este cliente */}
-                {mpSignals.length > 0 && (
-                  <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
-                    <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
-                      <Icon name="globe" size={11} style={{ color: "var(--blue)" }} />MarketPulse · señal para este cliente
-                    </div>
-                    {mpSignals.map((s, i) => (
-                      <div key={i} style={{ padding: "9px 12px", borderRadius: 10, background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", marginBottom: i < mpSignals.length - 1 ? 6 : 0 }}>
-                        <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--blue)", marginBottom: 3 }}>{s.clientName || s.pair || "Señal macro"}</div>
-                        <div style={{ fontSize: 12, color: "var(--ink-2)", lineHeight: 1.4 }}>{s.summary || s.reason || ""}</div>
-                        {s.recommendedAction && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>{s.recommendedAction}</div>}
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
-            );
-          })() : (
+          ) : (
             <div className="card" style={{ padding: "50px 40px", textAlign: "center" }}>
               <div style={{ width: 60, height: 60, borderRadius: 16, background: "var(--surface-2)", display: "grid", placeItems: "center", margin: "0 auto 16px" }}>
                 <Icon name="gauge" size={28} strokeWidth={1.5} style={{ color: "var(--muted-2)" }} />
@@ -942,7 +969,7 @@ function SimulatorView({ navigate, initialCU }) {
                 <div style={{ borderTop: "1px solid var(--line)", paddingTop: 18, marginTop: 8 }}>
                   <LiveSpreadPicker
                     spread={spread}
-                    onSpread={setSpread}
+                    onSpread={value => routeSimulator({ spread: value })}
                     result={result}
                     volumeUSD={volumeUSD}
                     tipo={tipo}

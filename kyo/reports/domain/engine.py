@@ -220,7 +220,7 @@ def normalize_group_progress(content: bytes, filename: str) -> tuple[pd.DataFram
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValueError(
-            "El archivo no corresponde a Banca Empresa. Debe contener: "
+            "El archivo no corresponde a Corporativa por grupos. Debe contener: "
             "Level1, Level2, Meta, ROF y Avance."
         )
 
@@ -296,7 +296,7 @@ def normalize_target_source(
         frame, warnings = normalize_group_progress(content, filename)
         return "corporativa_grupos", frame, warnings
     if requested != "auto":
-        raise ValueError("Formato de metas no reconocido. Selecciona Banca Negocio o Banca Empresa.")
+        raise ValueError("Formato de metas no reconocido. Usa el CSV mensual o el Excel Corporativa por grupos.")
 
     raw = _read_table(content, filename)
     headers = {_key(column) for column in raw.columns}
@@ -585,7 +585,7 @@ def analyze_operations(
             "summary": summary,
             "filters": {"executives": executive_options, "selected_executive": executive or ""},
             "source_labels": {
-                "official": "Excel Banca Empresa por grupos" if source_schema == "corporativa_grupos" else "CSV mensual",
+                "official": "Excel Corporativa por grupos" if source_schema == "corporativa_grupos" else "CSV mensual",
                 "monthly_charts": "detalle de operaciones" if source_schema == "corporativa_grupos" else "cifra oficial mensual",
             },
             "group_progress": {

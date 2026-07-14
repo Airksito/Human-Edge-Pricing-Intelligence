@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from kyo.bootstrap import app
+from kyo.market.application.tradesense import build_tradesense
 from kyo.pricing.domain.service import calculate_acceptance_probability, generate_spread_scenarios
 
 
@@ -17,12 +18,27 @@ class SmokeTest(unittest.TestCase):
             "/api/pricing/simulate",
             "/api/quotes",
             "/api/market/context",
-            "/api/marketpulse/insights",
+            "/api/tradesense/refresh",
+            "/api/reports/targets",
             "/api/featured",
             "/api/reports/context",
             "/api/reports/analyze",
         }
         self.assertTrue(expected <= paths, expected - paths)
+        self.assertFalse(any(path.startswith("/api/marketpulse") for path in paths))
+
+    def test_tradesense_uses_only_client_operations_and_quotes(self) -> None:
+        result = build_tradesense(
+            [{
+                "cu": "CU1", "name": "Cliente Uno", "scores": {"price": 90},
+                "stats": {"totalVolumeUSD": 30_000_000, "acceptanceRate": 45},
+            }],
+            operations=[{"cu": "CU1"}],
+            quotes=[{"cu": "CU1", "status": "Rechazada"}],
+            use_ai=False,
+        )
+        self.assertTrue(result["leads"])
+        self.assertTrue(all("marketPulseIds" not in lead for lead in result["leads"]))
 
     def test_pricing_domain_is_bounded_and_builds_all_scenarios(self) -> None:
         profile = {"median_spread": 20, "total_transactions": 12}

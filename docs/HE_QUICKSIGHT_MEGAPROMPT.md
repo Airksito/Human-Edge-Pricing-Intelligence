@@ -869,7 +869,6 @@ Acción: click → navega a la hoja **Perfil de cliente** filtrando por `cu`.
 Columnas: Cliente (+CU), Volumen total (USD), Spread promedio (bps). Click → Perfil.
 
 **1.5 Panel de mercado** — *Insight* narrativo + KPI con USD/PEN.
-Ver §11 sobre MarketPulse.
 
 ---
 
@@ -1090,17 +1089,6 @@ Recuerda: `Baja` = menos de 8 transacciones. Los scores de esos clientes son rui
 
 ---
 
-### Hoja 8 — **MarketPulse** *(alcance reducido — ver §11)*
-
-**8.1** KPI con USD/PEN spot, compra y venta.
-**8.2** Tabla de factores macro: `Diferencial de tasas`, `Precios de commodities`,
-`DXY dólar global`, `Factor político` — con severidad (`Alta`/`Media`/`Baja`) y dirección
-(`oportunidad`/`riesgo`/`neutral`).
-**8.3** Lista de titulares con fuente y fecha.
-**8.4** Análisis narrativo — texto generado por Bedrock (§11.2), refrescado por el pipeline.
-
----
-
 ## 9. Seguridad a nivel de fila (RLS)
 
 **Requisito duro:** un trader ve **solo su cartera**; opcionalmente filtra por ejecutivo.
@@ -1192,7 +1180,7 @@ Gap benchmark           = {spread_bps} - {benchmark_bps}
 
 ## 11. Lo que **no** se puede replicar tal cual (y qué hacer)
 
-Sé honesto sobre esto en la entrega. Tres funcionalidades de HE no tienen equivalente directo
+Sé honesto sobre esto en la entrega. Dos funcionalidades de HE no tienen equivalente directo
 en QuickSight.
 
 ### 11.1 El simulador en vivo
@@ -1205,16 +1193,7 @@ Es la misma resolución que usa la función `recommend_spread` original — así
 (p.ej. 23 bps). Si el negocio lo exige, densifica la grilla a paso 1 bps:
 `1.500 × 80 × 4 = 480.000 filas` — sigue siendo trivial para SPICE.
 
-### 11.2 MarketPulse (noticias + análisis con IA)
-Hoy scrapea titulares (Serper) y genera análisis con un LLM local (Ollama) o Groq.
-QuickSight no hace llamadas HTTP.
-
-**Mitigación:** una Lambda diaria que (a) consulta la API de noticias, (b) llama a
-**Amazon Bedrock** (Claude) para generar el análisis macro y las señales por factor,
-(c) escribe el resultado en `s3://he-lake/curated/marketpulse/` como Parquet.
-QuickSight lo lee como un dataset normal. La narrativa se muestra en un visual de texto.
-
-### 11.3 Escritura desde la UI
+### 11.2 Escritura desde la UI
 Notas, overrides de cliente, estados de lead y feedback del cotizador son **escrituras**.
 QuickSight es de solo lectura.
 

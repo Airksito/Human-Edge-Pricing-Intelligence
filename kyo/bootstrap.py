@@ -24,7 +24,7 @@ from kyo.ai.infrastructure.local_provider import configure_environment
 # Importar routers
 from kyo.ai.presentation import api as ai_api
 from kyo.forecasting.presentation import api as forecasting_api
-from kyo.market.presentation import market_api, marketpulse_api
+from kyo.market.presentation import market_api
 from kyo.operations.presentation import api as operations_api
 from kyo.pricing.presentation import api as pricing_api
 from kyo.quotes.presentation import api as quotes_api
@@ -77,7 +77,6 @@ async def disable_frontend_cache(request, call_next):
 # Registrar routers (ANTES del mount estático para que /api/* no sea interceptado)
 app.include_router(operations_api.router)
 app.include_router(market_api.router)
-app.include_router(marketpulse_api.router)
 app.include_router(forecasting_api.router)
 app.include_router(quotes_api.router)
 app.include_router(reports_api.router)
@@ -101,4 +100,3 @@ if config.WEB_DIR.exists():
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="127.0.0.1", port=config.PORT, reload=False)
-

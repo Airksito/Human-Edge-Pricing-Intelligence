@@ -79,7 +79,7 @@ function Sidebar({ view, navigate, insightCount }) {
 
   const nav = [
     { id: "home", icon: "home", label: "Inicio" },
-    { id: "marketpulse", icon: "globe", label: "MarketPulse" },
+    { id: "reports", icon: "compare", label: "Reporte FX" },
     { id: "clients", icon: "users", label: "Clientes" },
     { id: "calendar", icon: "calendar", label: "Calendario" },
     { id: "quotes", icon: "doc", label: "Cotizaciones" },
@@ -87,7 +87,6 @@ function Sidebar({ view, navigate, insightCount }) {
   ];
   const sec = [
     { id: "data", icon: "database", label: "Datos" },
-    { id: "reports", icon: "compare", label: "Reportes" },
     { id: "settings", icon: "settings", label: "Configuración", badge: pendingNeg > 0 ? pendingNeg : undefined },
   ];
   return (
@@ -153,7 +152,7 @@ function Ticker() {
 }
 
 /* Global portfolio filter: cartera del trader + sub-cartera del ejecutivo.
-   Se propaga a TODA la app (Home, MarketPulse, Leads, Clientes, Cotizador)
+   Se propaga a TODA la app (Home, Leads, Clientes, Cotizador)
    vía kyo:user-updated → getVisibleClients(). */
 function PortfolioSelector({ compact }) {
   const [portfolio, setPortfolio] = useStateSh(window.KYO.currentPortfolioName ? window.KYO.currentPortfolioName() : "");

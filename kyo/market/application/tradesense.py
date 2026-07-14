@@ -37,7 +37,6 @@ def build_tradesense(
     clients: list[dict] | None,
     operations: list[dict] | None = None,
     quotes: list[dict] | None = None,
-    marketpulse: list[dict] | None = None,
     use_ai: bool = True,
 ) -> dict:
     """Build prioritized commercial leads from all currently available Human Edge signals."""
@@ -45,10 +44,9 @@ def build_tradesense(
     clients = clients or []
     operations = operations or []
     quotes = quotes or []
-    marketpulse = marketpulse or []
     leads = []
     for client in clients:
-        leads.extend(_client_leads(client, operations, quotes, marketpulse, now))
+        leads.extend(_client_leads(client, operations, quotes, now))
     leads = sorted(leads, key=lambda r: (r["priorityRank"], r["score"]), reverse=True)
     macro = _rule_summary(leads)
     ai_mode = "rules"
@@ -75,7 +73,7 @@ def build_tradesense(
 
 def tradesense_to_unified_leads(leads: list[dict]) -> list[dict]:
     """Map TradeSense leads to the unified-leads contract (tag 'TradeSense') so
-    the Leads page consolidates both engines."""
+    the Leads page can persist and manage them."""
     urgency = {"P1": "Alta", "P2": "Media", "P3": "Baja"}
     rows = []
     for lead in leads or []:
@@ -152,7 +150,7 @@ def local_ai_tradesense_summary(leads: list[dict]) -> str | None:
     return _call_groq(text) if provider == "groq" else _call_ollama(text)
 
 
-def _client_leads(client, operations, quotes, marketpulse, now):
+def _client_leads(client, operations, quotes, now):
     cu = str(client.get("cu") or "")
     name = str(client.get("name") or client.get("clientName") or cu)
     trader = str(client.get("trader") or (client.get("stats") or {}).get("mainTrader") or "")
@@ -164,7 +162,6 @@ def _client_leads(client, operations, quotes, marketpulse, now):
     product_mix = client.get("productMix") or {}
     client_quotes = [q for q in quotes if str(q.get("cu") or "") == cu]
     client_ops = [o for o in operations if str(o.get("cu") or "") == cu]
-    mp = [m for m in marketpulse if str(m.get("cu") or "") == cu]
     rejected = [q for q in client_quotes if str(q.get("status") or "").lower().startswith("rech") or q.get("accepted") is False]
     total_volume = _num(stats.get("totalVolumeUSD") or client.get("vol"), 0)
     acceptance = _num(stats.get("acceptanceRate"), 60)
@@ -173,31 +170,27 @@ def _client_leads(client, operations, quotes, marketpulse, now):
     soph = _num(scores.get("soph"), 50)
     urg = _num(scores.get("urg"), 50)
     tx = _num(stats.get("totalTransactions") or len(client_ops), len(client_ops))
-    mp_risk = len([m for m in mp if m.get("direction") == "risk"])
-    mp_opp = len([m for m in mp if m.get("direction") == "opportunity"])
     leads = []
 
-    p1_score = min(100, 34 + total_volume / 900_000 + price * 0.25 + len(rejected) * 5 + mp_risk * 7)
+    p1_score = min(100, 34 + total_volume / 900_000 + price * 0.25 + len(rejected) * 5)
     if p1_score >= 62:
         leads.append(_lead(
             now, "P1", 3, cu, name, trader, sector, pair, product, "pricing_defense",
-            p1_score, 0.72 + min(mp_risk * 0.04, 0.16),
+            p1_score, 0.72,
             f"{name}: proteger flujo y precio antes de la proxima cotizacion.",
-            f"Volumen {total_volume:,.0f} USD, sensibilidad {int(price)}/100, rechazos recientes {len(rejected)}, MarketPulse riesgo {mp_risk}.",
-            "Preparar rango conservador, justificar spread con MarketPulse y contactar hoy.",
-            [m.get("id") for m in mp[:3]],
+            f"Volumen {total_volume:,.0f} USD, sensibilidad {int(price)}/100 y rechazos recientes {len(rejected)}.",
+            "Preparar un rango conservador, justificar el spread con el historial del cliente y contactar hoy.",
         ))
 
     forward_mix = _num(product_mix.get("Forward"), 0)
-    p2_score = min(100, 30 + soph * 0.45 + mp_opp * 8 + (25 - min(forward_mix, 25)) * 0.7 + (10 if product in {"Forward", "NDF", "Swap"} else 0))
+    p2_score = min(100, 30 + soph * 0.45 + (25 - min(forward_mix, 25)) * 0.7 + (10 if product in {"Forward", "NDF", "Swap"} else 0))
     if p2_score >= 60:
         leads.append(_lead(
             now, "P2", 2, cu, name, trader, sector, pair, product, "hedge_cross_sell",
-            p2_score, 0.68 + min(mp_opp * 0.05, 0.18),
+            p2_score, 0.68,
             f"{name}: oportunidad de conversacion de cobertura.",
-            f"Sofisticacion {int(soph)}/100, mix Forward {forward_mix:.0f}%, senales externas de oportunidad {mp_opp}.",
-            "Abrir escenario Forward/NDF y conectar la propuesta con el contexto externo.",
-            [m.get("id") for m in mp[:3]],
+            f"Sofisticacion {int(soph)}/100 y mix Forward {forward_mix:.0f}%.",
+            "Abrir un escenario Forward/NDF alineado al perfil y al historial de productos del cliente.",
         ))
 
     p3_score = min(100, 36 + max(0, 70 - acceptance) * 0.45 + max(0, 8 - tx) * 4 + urg * 0.12 + rel * 0.08)
@@ -208,14 +201,13 @@ def _client_leads(client, operations, quotes, marketpulse, now):
             f"{name}: lead de reactivacion o seguimiento comercial.",
             f"Aceptacion {acceptance:.0f}%, transacciones {tx:.0f}, urgencia {int(urg)}/100, relacion {int(rel)}/100.",
             "Enviar mensaje corto con nivel indicativo y una pregunta de timing.",
-            [m.get("id") for m in mp[:2]],
         ))
 
     return leads
 
 
 def _lead(generated, priority, rank, cu, name, trader, sector, pair, product, lead_type,
-          score, confidence, summary, rationale, action, marketpulse_ids):
+          score, confidence, summary, rationale, action):
     return {
         "id": f"TS-{abs(hash((cu, priority, lead_type, generated))) % 10_000_000}",
         "generatedAt": generated,
@@ -233,7 +225,6 @@ def _lead(generated, priority, rank, cu, name, trader, sector, pair, product, le
         "summary": summary,
         "rationale": rationale,
         "recommendedAction": action,
-        "marketPulseIds": [x for x in marketpulse_ids if x],
         "icon": "target" if priority == "P1" else "layers" if priority == "P2" else "refresh",
         "tone": "var(--reject)" if priority == "P1" else "var(--blue)" if priority == "P2" else "var(--green-700)",
     }
@@ -316,4 +307,3 @@ def _num(value: Any, default: float = 0.0) -> float:
         return float(value)
     except Exception:
         return default
-

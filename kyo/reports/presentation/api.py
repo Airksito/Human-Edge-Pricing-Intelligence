@@ -11,30 +11,94 @@ from kyo.reports.application import service
 router = APIRouter()
 
 
+async def _read_target(upload: UploadFile) -> bytes:
+    if upload.size is not None and upload.size > service.MAX_REPORT_TARGET_BYTES:
+        raise HTTPException(413, "El archivo de metas supera el límite de 25 MiB.")
+    content = await upload.read()
+    if len(content) > service.MAX_REPORT_TARGET_BYTES:
+        raise HTTPException(413, "El archivo de metas supera el límite de 25 MiB.")
+    return content
+
+
 @router.get("/api/reports/context")
 async def context(cartera: str = ""):
     return service.get_context(cartera)
 
 
+@router.get("/api/reports/targets")
+async def targets():
+    return {"items": await run_in_threadpool(service.list_targets)}
+
+
+@router.post("/api/reports/targets")
+async def upload_target(file: UploadFile = File(...)):
+    try:
+        content = await _read_target(file)
+        item, deduplicated = await run_in_threadpool(
+            service.save_target,
+            content=content,
+            filename=file.filename or "metas.csv",
+            content_type=file.content_type,
+        )
+    except service.TargetTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"item": item, "deduplicated": deduplicated}
+
+
+@router.delete("/api/reports/targets/{target_id}")
+async def delete_target(target_id: str):
+    deleted = await run_in_threadpool(service.delete_target, target_id)
+    if not deleted:
+        raise HTTPException(404, "Meta guardada no encontrada.")
+    return {"ok": True}
+
+
 @router.post("/api/reports/analyze")
 async def analyze(
-    targets_file: UploadFile = File(...),
+    targets_file: UploadFile | None = File(None),
+    target_id: str = Form(""),
     cutoff: str = Form(""),
     executive: str = Form(""),
-    target_schema: str = Form("banca_negocio_mensual"),
+    target_schema: str = Form("auto"),
     cartera: str = Form(""),
 ):
+    target_id = target_id.strip()
+    if bool(target_id) == bool(targets_file):
+        raise HTTPException(400, "Envía exactamente una meta guardada o un archivo de metas.")
     try:
-        targets_content = await targets_file.read()
+        if targets_file is not None:
+            targets_content = await _read_target(targets_file)
+            target, _deduplicated = await run_in_threadpool(
+                service.save_target,
+                content=targets_content,
+                filename=targets_file.filename or "metas.csv",
+                content_type=targets_file.content_type,
+                target_schema=target_schema or None,
+            )
+            targets_filename = target["filename"]
+            resolved_schema = target["source_schema"]
+        else:
+            stored = await run_in_threadpool(service.load_target, target_id, mark_used=True)
+            if stored is None:
+                raise HTTPException(404, "Meta guardada no encontrada.")
+            targets_content = stored.pop("content")
+            target = stored
+            targets_filename = target["filename"]
+            resolved_schema = target["source_schema"]
         payload = await run_in_threadpool(
             service.run_analysis,
             cartera=cartera,
             executive=executive,
             cutoff=cutoff or None,
-            target_schema=target_schema or None,
+            target_schema=resolved_schema,
             targets_content=targets_content,
-            targets_filename=targets_file.filename or "metas.csv",
+            targets_filename=targets_filename,
+            target_metadata=target,
         )
+    except service.TargetTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return payload

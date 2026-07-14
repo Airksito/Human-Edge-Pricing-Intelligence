@@ -23,7 +23,7 @@ hiddenimports = []
 # y binarios) para evitar imports faltantes en runtime.
 for pkg in ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
             'webview', 'pythonnet', 'clr_loader',
-            'python_calamine', 'openpyxl', 'feedparser', 'uvicorn']:
+            'python_calamine', 'openpyxl', 'uvicorn']:
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -45,9 +45,7 @@ hiddenimports += [
     'kyo.pricing.presentation.api',
     'kyo.quotes.infrastructure.repository',
     'kyo.quotes.presentation.api',
-    'kyo.market.application.pulse',
     'kyo.market.presentation.market_api',
-    'kyo.market.presentation.marketpulse_api',
     'kyo.forecasting.application.service',
     'kyo.forecasting.presentation.api',
     'kyo.ai.infrastructure.local_provider',

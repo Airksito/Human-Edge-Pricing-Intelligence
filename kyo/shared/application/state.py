@@ -42,10 +42,6 @@ class AppState:
     featured_model: Any | None = None
     featured_cache: dict | None = None
 
-    # Caches IA (refresco bajo demanda)
-    marketpulse_cache: dict | None = None
-    mp_suggestions:    list | None = None
-
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     # --- Propiedades de conveniencia ---
@@ -62,8 +58,6 @@ class AppState:
             self.profiles = self.payload = None
             self.model = self.model_results = None
             self.featured_model = self.featured_cache = None
-            self.marketpulse_cache = None
-            self.mp_suggestions = None
 
     def to_status_dict(self) -> dict:
         meta = {}
@@ -79,4 +73,3 @@ class AppState:
 
 
 app_state = AppState()
-

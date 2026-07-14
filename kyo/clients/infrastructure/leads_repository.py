@@ -16,6 +16,7 @@ from __future__ import annotations
 import sqlite3
 import uuid
 from datetime import datetime, timezone
+from kyo.shared.infrastructure.database import with_connection_lock
 
 OP_COLUMNS = [
     "id", "fecha", "cu", "cliente", "moneda", "producto", "tipo_op",
@@ -31,6 +32,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+@with_connection_lock
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -64,6 +66,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+@with_connection_lock
 def upsert_ops(conn: sqlite3.Connection, rows: list[dict]) -> int:
     placeholders = ", ".join("?" for _ in OP_COLUMNS)
     for r in rows:
@@ -75,15 +78,18 @@ def upsert_ops(conn: sqlite3.Connection, rows: list[dict]) -> int:
     return conn.execute("SELECT COUNT(*) FROM lead_ops").fetchone()[0]
 
 
+@with_connection_lock
 def all_ops(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM lead_ops ORDER BY fecha").fetchall()]
 
 
+@with_connection_lock
 def clear_ops(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM lead_ops")
     conn.commit()
 
 
+@with_connection_lock
 def upsert_tracking(conn: sqlite3.Connection, data: dict) -> dict:
     cu = str(data.get("cu") or "").strip()
     if not cu:
@@ -100,10 +106,12 @@ def upsert_tracking(conn: sqlite3.Connection, data: dict) -> dict:
     return row
 
 
+@with_connection_lock
 def all_tracking(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT * FROM lead_tracking").fetchall()]
 
 
+@with_connection_lock
 def add_event(conn: sqlite3.Connection, data: dict) -> dict:
     """Append one timeline event for a lead. `fecha` is automatic but editable
     (same contract as quotes). Returns the stored row."""
@@ -126,6 +134,7 @@ def add_event(conn: sqlite3.Connection, data: dict) -> dict:
     return row
 
 
+@with_connection_lock
 def events_for(conn: sqlite3.Connection, cu: str) -> list[dict]:
     return [dict(r) for r in conn.execute(
         "SELECT * FROM lead_events WHERE cu = ? ORDER BY fecha DESC, created_at DESC",
@@ -133,8 +142,8 @@ def events_for(conn: sqlite3.Connection, cu: str) -> list[dict]:
     ).fetchall()]
 
 
+@with_connection_lock
 def all_events(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute(
         "SELECT * FROM lead_events ORDER BY fecha DESC, created_at DESC"
     ).fetchall()]
-

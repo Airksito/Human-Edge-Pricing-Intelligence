@@ -102,7 +102,7 @@ class ReportFxEngineTest(unittest.TestCase):
         self.assertIsNone(rows[11]["rof_2026"])
 
     def test_explicit_schema_rejects_the_other_layout(self):
-        with self.assertRaisesRegex(ValueError, "no corresponde a Banca Empresa"):
+        with self.assertRaisesRegex(ValueError, "no corresponde a Corporativa"):
             normalize_target_source(TARGETS, "metas.csv", schema="corporativa_grupos")
 
     def test_banca_empresa_alias_selects_group_layout(self):
