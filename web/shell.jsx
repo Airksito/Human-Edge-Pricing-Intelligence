@@ -79,11 +79,11 @@ function Sidebar({ view, navigate, insightCount }) {
 
   const nav = [
     { id: "home", icon: "home", label: "Inicio" },
-    { id: "reports", icon: "compare", label: "Reporte FX" },
     { id: "clients", icon: "users", label: "Clientes" },
     { id: "calendar", icon: "calendar", label: "Calendario" },
     { id: "quotes", icon: "doc", label: "Cotizaciones" },
     { id: "simulator", icon: "gauge", label: "Cotizador", badge: "IA" },
+    { id: "reports", icon: "compare", label: "Reporte FX" },
   ];
   const sec = [
     { id: "data", icon: "database", label: "Datos" },

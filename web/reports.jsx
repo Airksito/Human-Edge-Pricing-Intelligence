@@ -48,6 +48,24 @@ function rpMark(showTip, hideTip, content) {
   };
 }
 
+/* ---------------- year legend (dynamic: one chip per year present in the data) ---------------- */
+function ChartLegend({ items }) {
+  if (!items?.length) return null;
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 10, flexWrap: "wrap" }}>
+      {items.map((item, i) => (
+        <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 700, color: "var(--muted)" }}>
+          <span style={{ width: 9, height: 9, borderRadius: "50%", background: item.color, flexShrink: 0 }} />
+          {item.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+function rpYearLegend(years, extra = []) {
+  return [...years.map((year, i) => ({ label: String(year), color: i ? "var(--green)" : "var(--muted-2)" })), ...extra];
+}
+
 function rpChartScale(values, box, padding = 0.12) {
   const finite = values.map(Number).filter(Number.isFinite);
   let min = Math.min(0, ...finite);
@@ -481,7 +499,7 @@ function ChartDownloadMenu({ hostRef, filename, columns, rows }) {
 }
 
 /* ---------------- chart card shell (title + delta + download menu) ---------------- */
-function ChartCard({ title, subtitle, delta, full, downloadSpec, children }) {
+function ChartCard({ title, subtitle, delta, full, downloadSpec, legend, children }) {
   const hostRef = useRefRp(null);
   return (
     <article className="card" style={{ padding: 18, gridColumn: full ? "1 / -1" : undefined }}>
@@ -500,6 +518,7 @@ function ChartCard({ title, subtitle, delta, full, downloadSpec, children }) {
           {downloadSpec && <ChartDownloadMenu hostRef={hostRef} {...downloadSpec} />}
         </div>
       </div>
+      <ChartLegend items={legend} />
       <div ref={hostRef}>{children}</div>
     </article>
   );
@@ -970,18 +989,22 @@ function ReportsView({ navigate, viewParams = {} }) {
 
           <div className="rp-chart-grid">
             <ChartCard title="ROF mensual" subtitle={corporate ? "Comparativo mensual desde el detalle · miles" : "Comparativo mensual y meta oficial · miles"} delta={dashboard.charts.rof.variation}
+              legend={rpYearLegend(years, corporate ? [] : [{ label: `Meta ${years[1]}`, color: "var(--blue)" }])}
               downloadSpec={{ filename: `rof_${dashboard.period.current}`, rows: dashboard.charts.rof.rows, columns: [{ label: "Mes", key: "label" }, { label: `ROF ${years[0]}`, key: `rof_${years[0]}` }, { label: `ROF ${years[1]}`, key: `rof_${years[1]}` }, { label: "Meta", key: "target" }] }}>
               <GroupedBarChart rows={dashboard.charts.rof.rows} years={years} field="rof" showTarget={!corporate} showTip={showTip} hideTip={hideTip} />
             </ChartCard>
             <ChartCard title="Volumen mensual" subtitle={corporate ? "Comparativo mensual desde el detalle · miles" : "Comparativo mensual oficial · miles"} delta={dashboard.charts.volume.variation}
+              legend={rpYearLegend(years)}
               downloadSpec={{ filename: `volumen_${dashboard.period.current}`, rows: dashboard.charts.volume.rows, columns: [{ label: "Mes", key: "label" }, { label: `Volumen ${years[0]}`, key: `volume_${years[0]}` }, { label: `Volumen ${years[1]}`, key: `volume_${years[1]}` }] }}>
               <GroupedBarChart rows={dashboard.charts.volume.rows} years={years} field="volume" showTarget={false} showTip={showTip} hideTip={hideTip} />
             </ChartCard>
             <ChartCard title="Spread promedio" subtitle="Calculado desde el detalle" delta={dashboard.charts.spread.variation}
+              legend={rpYearLegend(years)}
               downloadSpec={{ filename: `spread_${dashboard.period.current}`, rows: dashboard.charts.spread.rows, columns: [{ label: "Mes", key: "label" }, { label: String(years[0]), key: String(years[0]) }, { label: String(years[1]), key: String(years[1]) }] }}>
               <LineSeriesChart rows={dashboard.charts.spread.rows} years={years} digits={1} showTip={showTip} hideTip={hideTip} />
             </ChartCard>
             <ChartCard title="Clientes únicos" subtitle="Calculado desde el detalle" delta={dashboard.charts.clients.variation}
+              legend={rpYearLegend(years)}
               downloadSpec={{ filename: `clientes_${dashboard.period.current}`, rows: dashboard.charts.clients.rows, columns: [{ label: "Mes", key: "label" }, { label: String(years[0]), key: String(years[0]) }, { label: String(years[1]), key: String(years[1]) }] }}>
               <LineSeriesChart rows={dashboard.charts.clients.rows} years={years} digits={0} showTip={showTip} hideTip={hideTip} />
             </ChartCard>
