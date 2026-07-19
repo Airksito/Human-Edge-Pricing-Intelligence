@@ -41,12 +41,27 @@ logging.basicConfig(
 logger = logging.getLogger("kyo")
 
 
+def _warm_vol_cache() -> None:
+    """Precalienta la caché de volatilidad USD/PEN (6h TTL) en un hilo daemon.
+    Sin esto, el primer /api/pricing/simulate pagaría la descarga de la historia
+    diaria (~30 requests) en línea con el request del trader."""
+    def _warm():
+        try:
+            from kyo.market.infrastructure.volatility_provider import get_vol_context
+            get_vol_context()
+        except Exception:
+            logger.debug("[kyo] vol cache warmup failed", exc_info=True)
+    import threading
+    threading.Thread(target=_warm, daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("[kyo] starting")
     db_connect(config.DB_PATH)
     configure_environment()
     restore_last_upload()
+    _warm_vol_cache()
     yield
     db_close()
     logger.info("[kyo] shutdown")

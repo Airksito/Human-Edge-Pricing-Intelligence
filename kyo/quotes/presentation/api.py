@@ -114,21 +114,72 @@ async def export_quotes(request: Request):
                     headers={"Content-Disposition": f"attachment; filename={filename}"})
 
 
+# El benchmark de spread solo puede aprender de PRECIOS EJECUTADOS: una cotización
+# rechazada enseña sobre aceptación, no sobre el precio de mercado. Para las
+# negociadas, el precio real cerrado es la contraoferta (si existe).
+_RETRAIN_STATES = {"aceptada", "ejecutado"}
+
+
+def _captured_for_benchmark(rows: list[dict]) -> list[dict]:
+    out = []
+    for r in rows:
+        estado = str(r.get("estado") or "").strip().lower()
+        row = dict(r)
+        if estado == "negociada":
+            contra = row.get("contraoferta")
+            if contra in (None, ""):
+                continue
+            row["spread"] = contra
+        elif estado not in _RETRAIN_STATES:
+            continue
+        if row.get("cu") in (None, "") or row.get("spread") in (None, ""):
+            continue
+        out.append(row)
+    return out
+
+
 @router.post("/api/quotes/retrain")
 async def retrain_quotes():
     with connection_scope() as conn:
         rows = qdb.query(conn)
-    if not rows:
-        raise HTTPException(400, "No quotes to retrain on")
+    captured = _captured_for_benchmark(rows)
+    if not captured:
+        raise HTTPException(400, "No hay cotizaciones aceptadas/negociadas con spread para re-entrenar")
+    if app_state.profiles is None or not len(app_state.profiles):
+        return {"ok": False, "message": "No profiles available — upload data first"}
+
     import pandas as pd
+    from kyo.operations.application import features as ops_features
+    from kyo.operations.domain.models import CleanResult
     from kyo.pricing.application.model import train_spread_benchmark_model
-    df = pd.DataFrame(rows)
-    if app_state.profiles is not None and len(app_state.profiles):
-        mr = train_spread_benchmark_model(df, app_state.profiles)
-        app_state.model = mr.get("model")
-        app_state.model_results = mr
-        return {"ok": True, "trained": mr.get("trained"), "r2": mr.get("r2")}
-    return {"ok": False, "message": "No profiles available — upload data first"}
+
+    # Traducir el esquema de la tabla quotes al canónico del pipeline y combinar
+    # con el libro activo: entrenar SOLO con lo capturado descartaba miles de
+    # operaciones y dejaba las columnas del modelo (tipo_ope, fecha_laboral,
+    # rolling features) vacías o con defaults.
+    qdf = pd.DataFrame(captured).rename(columns={
+        "fecha": "fecha_laboral", "cliente": "nombre_cliente",
+        "tipo": "tipo_ope", "tc": "usd_pen",
+    })
+    canon = ["fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
+             "tipo_ope", "volumen_usd", "spread", "usd_pen", "canal", "trader"]
+    qdf = qdf[[c for c in canon if c in qdf.columns]]
+
+    book = app_state.clean
+    combined = pd.concat([book, qdf], ignore_index=True) if book is not None and len(book) else qdf
+    combined["fecha_laboral"] = pd.to_datetime(combined["fecha_laboral"], errors="coerce")
+
+    tx, _ = ops_features.build(CleanResult(df=combined))
+    mr = train_spread_benchmark_model(tx, app_state.profiles)
+    app_state.model = mr.get("model")
+    app_state.model_results = mr
+    if isinstance(app_state.payload, dict):
+        app_state.payload["model"] = {
+            "trained": bool(mr.get("trained")), "type": mr.get("model_type"),
+            "message": mr.get("message"), "diagnostics": mr.get("diagnostics", {}),
+        }
+    return {"ok": True, "trained": mr.get("trained"), "r2": mr.get("r2"),
+            "rows": int(len(tx)), "captured": len(captured)}
 
 
 @router.post("/api/quotes/parse")

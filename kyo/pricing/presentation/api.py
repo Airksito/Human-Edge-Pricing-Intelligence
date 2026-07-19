@@ -6,12 +6,49 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from kyo.shared.application.state import app_state
+from kyo.market.infrastructure.volatility_provider import get_vol_context
 from kyo.pricing.domain.service import (
     calculate_acceptance_probability, recommend_spread,
     generate_spread_scenarios, calculate_expected_revenue,
 )
 
 router = APIRouter()
+
+# El régimen de volatilidad realizada (USD/PEN, 30d) alimenta el pricing en dos
+# canales: una prima aditiva en bps sobre el benchmark (volPremiumBps) y el
+# contexto de mercado del motor de probabilidad, que antes dependía de un
+# dropdown manual y llegaba siempre como "Estable" desde el Cotizador.
+_REGIME_TO_CONTEXT = {
+    "Estable": "Estable", "Normal": "Estable", "Volátil": "Volátil",
+    "Alta volatilidad": "Alta", "Crisis": "Alta",
+}
+
+
+def _vol_snapshot() -> tuple[dict, float]:
+    """(resumen para la UI, prima en bps). get_vol_context nunca lanza y cachea 6h.
+    Incluye el pronóstico quant (GARCH/EWMA) para el panel de insights del Cotizador."""
+    vol = get_vol_context()
+    premium = float(vol.get("volPremiumBps") or 0)
+    summary = {k: vol.get(k) for k in (
+        "available", "regime", "annualizedVolPct", "dailyVolPct", "volPremiumBps", "source",
+    )}
+    forecast = vol.get("forecast") or None
+    if forecast:
+        summary["forecast"] = {k: forecast.get(k) for k in (
+            "model", "forecastDailyVolPct", "forecastAnnualizedPct",
+            "expectedDailyMovePips", "tcRange95", "volTrend", "spot", "garch",
+            "harR2", "peakHoursLabel", "peakHoursSharePct",
+        )}
+    else:
+        summary["forecast"] = None
+    return summary, premium
+
+
+def _market_context(data: dict, vol: dict) -> str:
+    explicit = str(data.get("marketContext") or "").strip()
+    if explicit:
+        return explicit
+    return _REGIME_TO_CONTEXT.get(str(vol.get("regime")), "Estable")
 
 
 def _get_profile(cu: str) -> dict:
@@ -38,21 +75,31 @@ async def simulate(request: Request):
     data = await request.json()
     cu   = data.get("cu", "")
     profile   = _get_profile(cu) or data.get("clientProfile", {})
-    benchmark = _get_benchmark(cu)
     client = _client_for(cu)
+    vol, premium = _vol_snapshot()
+
+    # La prima de volatilidad sube el benchmark de referencia: en régimen volátil
+    # el "precio justo" histórico queda corto y la mesa debe cotizar más ancho.
+    benchmark = _get_benchmark(cu)
+    if benchmark is not None:
+        benchmark += premium
+    portfolio_median = (app_state.model_results or {}).get("portfolio_median_spread")
+    if portfolio_median:
+        portfolio_median += premium
 
     offer = {
         "proposed_spread": data.get("proposedSpread") or data.get("spread", 20),
         "amount_usd":      data.get("amount") or data.get("volumeUSD") or data.get("volumen_usd", 100_000),
         "product":         data.get("product") or data.get("producto") or "Spot",
-        "market_context":  data.get("marketContext", "Estable"),
-        "portfolio_median": (app_state.model_results or {}).get("portfolio_median_spread"),
+        "market_context":  _market_context(data, vol),
+        "portfolio_median": portfolio_median,
     }
 
     prob     = calculate_acceptance_probability(profile, offer, benchmark)
     rec      = recommend_spread(profile, offer, benchmark)
     scenarios = generate_spread_scenarios(profile, offer, benchmark)
     result = _frontend_result(client, profile, offer, prob, rec, scenarios, benchmark)
+    result["vol"] = vol
 
     return JSONResponse(_sanitize({
         "ok": True,
@@ -62,6 +109,8 @@ async def simulate(request: Request):
         "recommendation": rec,
         "scenarios":     scenarios,
         "benchmark":     benchmark,
+        "vol":           vol,
+        "marketContext": offer["market_context"],
         "profile_found": bool(profile),
     }))
 
@@ -71,12 +120,18 @@ async def curve(request: Request):
     data = await request.json()
     cu   = data.get("cu", "")
     profile   = _get_profile(cu) or data.get("clientProfile", {})
+    vol, premium = _vol_snapshot()
     benchmark = _get_benchmark(cu)
+    if benchmark is not None:
+        benchmark += premium
+    portfolio_median = (app_state.model_results or {}).get("portfolio_median_spread")
+    if portfolio_median:
+        portfolio_median += premium
     offer     = {"amount_usd": data.get("amount", 100_000), "product": data.get("product", "Spot"),
-                 "market_context": data.get("marketContext", "Estable"),
-                 "portfolio_median": (app_state.model_results or {}).get("portfolio_median_spread")}
+                 "market_context": _market_context(data, vol),
+                 "portfolio_median": portfolio_median}
     scenarios = generate_spread_scenarios(profile, offer, benchmark)
-    return JSONResponse(_sanitize({"scenarios": scenarios, "benchmark": benchmark}))
+    return JSONResponse(_sanitize({"scenarios": scenarios, "benchmark": benchmark, "vol": vol}))
 
 
 def _sanitize(obj):

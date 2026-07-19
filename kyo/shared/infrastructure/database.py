@@ -125,6 +125,12 @@ MIGRATIONS = [
       source_schema TEXT NOT NULL, rows INTEGER NOT NULL, size_bytes INTEGER NOT NULL,
       created_at TEXT NOT NULL, last_used_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_report_targets_last_used ON report_targets(last_used_at DESC)",
+    # Barras intradía (export Bloomberg/BQuant) para el motor de volatilidad.
+    # Acumulativas por (pair, ts): re-subir una ventana que se solapa no duplica.
+    """CREATE TABLE IF NOT EXISTS market_intraday_bars (
+      pair TEXT NOT NULL, ts TEXT NOT NULL,
+      open REAL, high REAL, low REAL, close REAL NOT NULL,
+      PRIMARY KEY (pair, ts))""",
 ]
 
 

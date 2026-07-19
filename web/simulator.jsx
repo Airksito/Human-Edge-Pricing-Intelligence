@@ -115,6 +115,43 @@ function simQuoteSpreadsInLastMonths(client, months = 3) {
   return quotes.filter(q => simQuoteTime(q) >= cutoff).map(simQuoteSpread).filter(v => v != null);
 }
 
+/* Ticket más probable del cliente para una dirección (Compra/Venta): mediana de
+   sus operaciones recientes en esa dirección; si hay pocas, cae al flujo reciente
+   total y luego al ticket promedio del perfil. Redondeado a incrementos de mesa. */
+function simTypicalTicket(client, tipo) {
+  if (!client) return null;
+  const dir = String(tipo || "").toLowerCase().startsWith("v") ? "v" : "c";
+  const recent = [...(client.quotes || [])]
+    .filter(q => Number(q.volumeUSD) > 0)
+    .sort((a, b) => simQuoteTime(b) - simQuoteTime(a))
+    .slice(0, 30);
+  const same = recent.filter(q => String(q.tipo || "").toLowerCase().startsWith(dir));
+  const pool = (same.length >= 3 ? same : recent).map(q => Number(q.volumeUSD));
+  let ticket = null, basis = null;
+  if (pool.length) {
+    const s = [...pool].sort((a, b) => a - b);
+    ticket = s[Math.floor((s.length - 1) / 2)];
+    basis = same.length >= 3 ? `sus últimas ${same.length} de ${dir === "v" ? "Venta" : "Compra"}` : "su flujo reciente";
+  } else if (Number(client.stats?.avgTicketUSD) > 0) {
+    ticket = Number(client.stats.avgTicketUSD);
+    basis = "su ticket promedio";
+  }
+  if (!ticket) return null;
+  const inc = ticket >= 1_000_000 ? 50_000 : ticket >= 100_000 ? 10_000 : 1_000;
+  return { value: Math.max(inc, Math.round(ticket / inc) * inc), basis };
+}
+
+/* Dirección dominante del flujo reciente (mayoría de las últimas 15 operaciones). */
+function simDominantTipo(client) {
+  const recent = [...((client && client.quotes) || [])]
+    .sort((a, b) => simQuoteTime(b) - simQuoteTime(a)).slice(0, 15)
+    .map(q => String(q.tipo || "").toLowerCase())
+    .filter(t => t.startsWith("v") || t.startsWith("c"));
+  if (!recent.length) return null;
+  const ventas = recent.filter(t => t.startsWith("v")).length;
+  return ventas > recent.length / 2 ? "Venta" : "Compra";
+}
+
 function simObservedSpreadRange(client) {
   if (!client) return { min: 1, max: 60, source: "fallback" };
   const act = client.activity || {};
@@ -214,34 +251,41 @@ function SpreadSlider({ value, onChange, min, max, step, client, tipo, spot }) {
   );
 }
 
-/* ---- Precision spread input: stepper + zone bar with historical markers ---- */
+/* ---- Precision spread input: stepper + valor editable por teclado ---- */
 function PrecisionSpreadInput({ value, onChange, min, max, client }) {
   const step = 1;
-  const bump = (d) => onChange(Math.min(max, Math.max(min, Math.round(value + d))));
+  const clampBps = (n) => Math.min(max, Math.max(min, Math.round(n * 10) / 10));
+  const bump = (d) => onChange(clampBps(value + d));
   const zone = getSpreadZone(value, client);
 
-  let bar = "var(--surface-3)";
-  if (client) {
-    const med = client.stats.medianAccepted, thr = client.stats.spreadThreshold;
-    const p = (x) => Math.min(100, Math.max(0, ((x - min) / (max - min)) * 100));
-    const medP = p(med), thrP = p(thr), danP = p(thr * 1.5);
-    bar = `linear-gradient(to right, #05BE50 0%, #05BE50 ${medP}%, #E89B2E ${medP}%, #E89B2E ${thrP}%, #D64550 ${thrP}%, #D64550 ${danP}%, #8B2530 ${danP}%, #8B2530 100%)`;
-  }
-
-  const act = client?.activity;
-  const histMin = act?.spreadMin?.bps;
-  const histAvg = act?.spreadAvg?.bps;
-  const histMax = act?.spreadMax?.bps;
-  const pct = ((value - min) / (max - min)) * 100;
-  const posOf = (v) => `${Math.min(98, Math.max(2, ((v - min) / (max - min)) * 100))}%`;
+  // El valor grande es un input: el trader puede escribir el spread directamente
+  // (además de los botones ±). Se confirma con Enter o al salir del campo; las
+  // flechas ↑/↓ también ajustan de a 1 bp. El texto local permite tipeos
+  // intermedios ("1", "12.", "12.5") sin pelearse con el estado del padre.
+  const [text, setText] = useStateSim(String(value));
+  useEffectSim(() => { setText(String(value)); }, [value]);
+  const commit = () => {
+    const n = parseFloat(String(text).replace(",", "."));
+    if (Number.isFinite(n)) onChange(clampBps(n));
+    else setText(String(value));
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      {/* Big spread display */}
+      {/* Big spread display (editable) */}
       <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 14px", background: "var(--surface-2)", border: "2px solid " + (client ? zone.color : "var(--line)"), borderRadius: 14, transition: "border-color .2s" }}>
         <button onClick={() => bump(-step)} style={stepBtn}>−</button>
         <div style={{ flex: 1, display: "flex", alignItems: "baseline", justifyContent: "center", gap: 8 }}>
-          <span className="mono" style={{ fontSize: 36, fontWeight: 900, color: client ? zone.color : "var(--ink)", lineHeight: 1 }}>{value}</span>
+          <input className="mono" type="text" inputMode="decimal" value={text} aria-label="Spread propuesto en bps"
+            onChange={e => setText(e.target.value)}
+            onBlur={commit}
+            onFocus={e => e.target.select()}
+            onKeyDown={e => {
+              if (e.key === "Enter") { commit(); e.currentTarget.blur(); }
+              else if (e.key === "ArrowUp") { e.preventDefault(); bump(step); }
+              else if (e.key === "ArrowDown") { e.preventDefault(); bump(-step); }
+            }}
+            style={{ width: 110, fontSize: 36, fontWeight: 900, color: client ? zone.color : "var(--ink)", lineHeight: 1, textAlign: "right", background: "transparent", border: "none", outline: "none", padding: 0 }} />
           <span style={{ fontSize: 16, color: "var(--muted)", fontWeight: 600 }}>bps</span>
         </div>
         <button onClick={() => bump(step)} style={stepBtn}>+</button>
@@ -382,6 +426,67 @@ function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ---- Panel de volatilidad quant: pronóstico GARCH/EWMA → insights de mesa ---- */
+function VolInsightsPanel({ vol, fmt }) {
+  if (!vol || !vol.available) return null;
+  const f = vol.forecast;
+  const trendMeta = ({
+    subiendo: { arrow: "↑", color: "var(--reject)" },
+    bajando: { arrow: "↓", color: "var(--green-700)" },
+    estable: { arrow: "→", color: "var(--muted)" },
+  })[f?.volTrend] || { arrow: "→", color: "var(--muted)" };
+  const regimeColor = /crisis|alta/i.test(vol.regime || "") ? "var(--reject)"
+    : /vol/i.test(vol.regime || "") ? "var(--gold-600)" : "var(--green-700)";
+
+  const cell = { padding: "10px 12px", borderRadius: 10, background: "var(--surface-2)", border: "1px solid var(--line)" };
+  const cellLabel = { fontSize: 9.5, marginBottom: 4 };
+  const cellValue = { fontSize: 15, fontWeight: 800, color: "var(--ink)" };
+
+  return (
+    <div style={{ borderTop: "1px solid var(--line)", paddingTop: 14, marginTop: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
+        <div className="eyebrow" style={{ fontSize: 10.5 }}>
+          Volatilidad USD/PEN{f ? " — pronóstico " + f.model : " — realizada 30d"}
+        </div>
+        <span className="pill" style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", background: "color-mix(in srgb," + regimeColor + " 12%, #fff)", color: regimeColor }}>
+          {vol.regime}
+        </span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
+        <div style={cell}>
+          <div className="eyebrow" style={cellLabel}>Vol proyectada (anual)</div>
+          <div className="mono" style={cellValue}>{f ? f.forecastAnnualizedPct : vol.annualizedVolPct}%</div>
+          <div style={{ fontSize: 10.5, color: "var(--muted-2)", marginTop: 2 }}>{f ? `realizada ${vol.annualizedVolPct}%` : "sin pronóstico"}</div>
+        </div>
+        <div style={cell}>
+          <div className="eyebrow" style={cellLabel}>Mov. esperado hoy (1σ)</div>
+          <div className="mono" style={cellValue}>{f ? "±" + f.expectedDailyMovePips + " pts" : "—"}</div>
+          <div style={{ fontSize: 10.5, color: "var(--muted-2)", marginTop: 2 }}>sobre TC {f ? fmt.tc(f.spot) : "—"}</div>
+        </div>
+        <div style={cell}>
+          <div className="eyebrow" style={cellLabel}>Rango 95% del TC hoy</div>
+          <div className="mono" style={{ ...cellValue, fontSize: 13.5 }}>{f ? fmt.tc(f.tcRange95.low) + " – " + fmt.tc(f.tcRange95.high) : "—"}</div>
+          <div style={{ fontSize: 10.5, color: "var(--muted-2)", marginTop: 2 }}>intervalo de confianza diario</div>
+        </div>
+        <div style={cell}>
+          <div className="eyebrow" style={cellLabel}>Prima aplicada</div>
+          <div className="mono" style={{ ...cellValue, color: vol.volPremiumBps > 0 ? "var(--gold-600)" : "var(--ink)" }}>+{vol.volPremiumBps} pbs</div>
+          <div style={{ fontSize: 10.5, marginTop: 2, color: trendMeta.color, fontWeight: 700 }}>vol {trendMeta.arrow} {f ? f.volTrend : "—"}</div>
+        </div>
+      </div>
+      {/* Perfil horario (solo con data intradía Bloomberg cargada) */}
+      {f?.peakHoursLabel && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, fontSize: 11.5, color: "var(--muted)" }}>
+          <Icon name="clock" size={13} strokeWidth={2} style={{ color: "var(--blue)" }} />
+          <span>Horas de mayor movimiento: <b className="mono" style={{ color: "var(--ink-2)" }}>{f.peakHoursLabel}</b>
+            {f.peakHoursSharePct != null && <span> · concentra el {f.peakHoursSharePct}% de la varianza del día</span>}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -639,6 +744,8 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const simControllerRef = useRefSim(null);
   const simRequestIdRef = useRefSim(0);
   const simMountedRef = useRefSim(true);
+  const prevCuRef = useRefSim(null);          // detecta cambio real de cliente
+  const volumeEditedRef = useRefSim(false);   // el trader escribió su propio volumen
 
   const client = useMemoSim(() => clients.find(c => c.cu === cu), [cu, clients.length]);
   const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
@@ -682,16 +789,34 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
   useEffectSim(() => {
     if (client) {
+      const cuChanged = prevCuRef.current !== client.cu;
+      prevCuRef.current = client.cu;
       // Pre-carga desde las notas del cliente (IA/reglas): producto, dirección y
       // spread sugerido. Si no hay sugerencia, cae al comportamiento histórico.
       const af = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
       const f = (af && af.fields) || {};
       setProduct(PRODUCTS.includes(viewParams.product) ? viewParams.product : PRODUCTS.includes(f.producto) ? f.producto
         : PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
-      if (f.tipo === "Compra" || f.tipo === "Venta") setTipo(f.tipo);
+      // Dirección: sugerencia de notas > dirección dominante del flujo reciente.
+      const nextTipo = (f.tipo === "Compra" || f.tipo === "Venta") ? f.tipo
+        : (cuChanged ? (simDominantTipo(client) || tipo) : tipo);
+      if (nextTipo !== tipo) setTipo(nextTipo);
       const sugSpread = Number(f.spreadSugerido);
       setSpread(Number(viewParams.spread) > 0 ? Number(viewParams.spread) : Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
-      if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) setVolumeUSD(Number(viewParams.volume));
+      // Volumen: al cambiar de cliente arranca en SU ticket más probable para la
+      // dirección elegida (no en un default genérico). viewParams.volume llega
+      // "arrastrado" por el router en cada navegación: solo se respeta si difiere
+      // del estado actual (deep-link deliberado desde otra vista).
+      if (cuChanged) {
+        volumeEditedRef.current = false;
+        const explicit = viewParams.volume !== undefined && Number(viewParams.volume) >= 0
+          && Number(viewParams.volume) !== Number(volumeUSD);
+        const ticket = simTypicalTicket(client, nextTipo);
+        if (explicit) setVolumeUSD(Number(viewParams.volume));
+        else if (ticket) setVolumeUSD(ticket.value);
+      } else if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) {
+        setVolumeUSD(Number(viewParams.volume));
+      }
     }
   }, [cu, viewParams.product, viewParams.spread, viewParams.volume]);
 
@@ -702,6 +827,16 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
       window.KYO.syncClientQuotes(client.cu).then(() => setQuotesTick(t => t + 1));
     }
   }, [cu]);
+
+  // Ticket típico del cliente para la dirección actual (para el hint y los
+  // defaults). Se recalcula cuando llegan las cotizaciones sincronizadas.
+  const ticketHint = useMemoSim(() => simTypicalTicket(client, tipo), [client, tipo, quotesTick]);
+
+  // Cuando la sincronización trae historial nuevo y el trader aún no tocó el
+  // volumen, refinar el default con el ticket recién calculado.
+  useEffectSim(() => {
+    if (client && !volumeEditedRef.current && ticketHint) setVolumeUSD(ticketHint.value);
+  }, [quotesTick]);
 
   const runSim = useCbSim(async () => {
     if (!client) return;
@@ -766,7 +901,15 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <SimField label="Producto"><SimSelect value={product} onChange={value => routeSimulator({ product: value })} options={PRODUCTS} /></SimField>
-              <SimField label="Tipo"><SimSelect value={tipo} onChange={value => { invalidateSimulation(); setTipo(value); }} options={["Compra", "Venta"]} /></SimField>
+              <SimField label="Tipo"><SimSelect value={tipo} onChange={value => {
+                invalidateSimulation(); setTipo(value);
+                // Cambiar la dirección actualiza el volumen al ticket típico de
+                // ESA dirección, salvo que el trader ya haya escrito el suyo.
+                if (client && !volumeEditedRef.current) {
+                  const t = simTypicalTicket(client, value);
+                  if (t) setVolumeUSD(t.value);
+                }
+              }} options={["Compra", "Venta"]} /></SimField>
             </div>
 
             {/* TC: arriba del volumen para línea visual lógica. Una vez el trader
@@ -780,11 +923,12 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                 className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
             </SimField>
 
-            {/* Volumen: número libre + ROF en tiempo real */}
-            <SimField label="Volumen USD">
+            {/* Volumen: número libre + ROF en tiempo real. Arranca en el ticket
+                más probable del cliente para la dirección elegida. */}
+            <SimField label="Volumen USD" hint={client && ticketHint ? `Ticket típico ${tipo}: ${fmt.usd(ticketHint.value)} · según ${ticketHint.basis}` : undefined}>
               <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
                 <input type="number" min={0} step={100000} value={volumeUSD}
-                  onChange={e => routeSimulator({ volume: Math.max(0, Number(e.target.value) || 0) })}
+                  onChange={e => { volumeEditedRef.current = true; routeSimulator({ volume: Math.max(0, Number(e.target.value) || 0) }); }}
                   className="mono" style={{ flex: 1, height: 48, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 15, fontWeight: 700, color: "var(--ink)", outline: "none" }} />
                 <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-end", padding: "6px 14px", borderRadius: 11, border: "1.5px solid var(--green-soft)", background: "var(--green-tint)", minWidth: 88 }}>
                   <span className="eyebrow" style={{ fontSize: 8.5, color: "var(--green-700)", letterSpacing: 0.5 }}>ROF estimado</span>
@@ -958,13 +1102,11 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                   <div>
                     <DecisionChip decision={result.decision} size="lg" />
                     <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
-                    {result.vol && result.vol.available && (
-                      <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
-                        Vol USD/PEN 30d <b className="mono" style={{ color: "var(--ink-2)" }}>{result.vol.annualizedVolPct}%</b> · {result.vol.regime}
-                      </div>
-                    )}
                   </div>
                 </div>
+
+                {/* Insights de volatilidad quant (pronóstico GARCH/EWMA del backend) */}
+                <VolInsightsPanel vol={result.vol} fmt={fmt} />
 
                 <div style={{ borderTop: "1px solid var(--line)", paddingTop: 18, marginTop: 8 }}>
                   <LiveSpreadPicker
@@ -1008,4 +1150,4 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, simObservedSpreadRange, simLastQuotes, simQuoteSpread });
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo });

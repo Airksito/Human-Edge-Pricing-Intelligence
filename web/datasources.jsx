@@ -40,7 +40,9 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const [dataMode, setDataMode] = useStateDS(window.KYO.dataStore.mode);
   const [uploadedFiles, setUploadedFiles] = useStateDS([]);
   const [rejectedFiles, setRejectedFiles] = useStateDS([]);
-  const [historyLoaded, setHistoryLoaded] = useStateDS({ transactions: false, rejected: false });
+  const [intradayFiles, setIntradayFiles] = useStateDS([]);
+  const [intradayStatus, setIntradayStatus] = useStateDS(null);
+  const [historyLoaded, setHistoryLoaded] = useStateDS({ transactions: false, rejected: false, intraday: false });
   const [dragOver, setDragOver] = useStateDS(false);
   const [uploading, setUploading] = useStateDS(false);
   const [uploadSuccess, setUploadSuccess] = useStateDS(null);
@@ -50,7 +52,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const fileRef = useRefDS(null);
   const modelPollRef = useRefDS(null);
 
-  useEffectDS(() => setActiveTab(["transactions", "rejected"].includes(viewParams.tab) ? viewParams.tab : "transactions"), [viewParams.tab]);
+  useEffectDS(() => setActiveTab(["transactions", "rejected", "intraday"].includes(viewParams.tab) ? viewParams.tab : "transactions"), [viewParams.tab]);
 
   // Bitácora persistida en el servidor: sobrevive recargas (antes solo vivía
   // en el estado local de este componente, así que desaparecía al refrescar).
@@ -63,12 +65,21 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         if (cancelled || !d.ok) return;
         const files = (d.items || []).map(historyRowToFile);
         if (activeTab === "transactions") setUploadedFiles(files);
-        else setRejectedFiles(files);
+        else if (activeTab === "rejected") setRejectedFiles(files);
+        else setIntradayFiles(files);
         setHistoryLoaded(prev => ({ ...prev, [activeTab]: true }));
       })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [activeTab]);
+
+  // Resumen de la serie intradía persistida (barras, días, rango de fechas).
+  const refreshIntradayStatus = useCbDS(() => {
+    fetch("/api/market/intraday/status").then(r => r.json())
+      .then(d => { if (d.ok) setIntradayStatus(d); })
+      .catch(() => {});
+  }, []);
+  useEffectDS(() => { if (activeTab === "intraday") refreshIntradayStatus(); }, [activeTab]);
 
   const startModelPolling = useCbDS(() => {
     setModelTraining(true);
@@ -103,6 +114,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const tabs = [
     { id: "transactions", label: "Transacciones", icon: "database", desc: "Detalle de operaciones realizadas" },
     { id: "rejected", label: "Cotizaciones rechazadas", icon: "x", desc: "Registrar rechazos por cliente" },
+    { id: "intraday", label: "Intradía Bloomberg", icon: "clock", desc: "Barras 1-min USD/PEN para el modelo de volatilidad" },
   ];
 
   const readFileBase64 = (file) => new Promise((resolve, reject) => {
@@ -160,6 +172,36 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     }
   }, [uploadSchema, startModelPolling]);
 
+  // Acepta varios archivos en un solo POST (backfill BQuant: un CSV por ventana
+  // de ~140 días hábiles). El backend los valida por separado pero indexa todas
+  // las barras en una sola transacción.
+  const uploadIntraday = useCbDS(async (filesArr) => {
+    setUploading(true);
+    setUploadSuccess(null);
+    setUploadError(null);
+    try {
+      const fd = new FormData();
+      for (const f of filesArr) fd.append("files", f, f.name);
+      const resp = await fetch("/api/market/intraday", { method: "POST", body: fd });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
+      const hist = await fetch("/api/data/upload-history?dataset=intraday").then(r => r.json()).catch(() => null);
+      if (hist && hist.ok) setIntradayFiles((hist.items || []).map(historyRowToFile));
+      refreshIntradayStatus();
+      const label = filesArr.length === 1 ? filesArr[0].name : `${filesArr.length} archivos`;
+      const extras = [
+        data.filesFailed ? `${data.filesFailed} con error (ver Archivos cargados)` : null,
+        ...(data.warnings || []),
+      ].filter(Boolean).join(" · ");
+      setUploadSuccess(`${label} · ${data.rows.toLocaleString()} barras · ${data.daysInFile} días con RV${extras ? " · " + extras : ""}`);
+      setTimeout(() => setUploadSuccess(null), filesArr.length > 1 ? 8000 : 4000);
+    } catch (err) {
+      setUploadError(err.message || "Error procesando el archivo.");
+    } finally {
+      setUploading(false);
+    }
+  }, [refreshIntradayStatus]);
+
   const uploadRejected = useCbDS(async (file) => {
     setUploading(true);
     setUploadSuccess(null);
@@ -183,31 +225,33 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     }
   }, []);
 
+  // Recibe siempre la lista completa: Intradía la sube entera en un POST;
+  // Transacciones y Rechazadas siguen siendo de un archivo por vez.
+  const uploadForTab = useCbDS((filesArr) => {
+    if (!filesArr.length) return;
+    if (activeTab === "transactions") uploadTransactions(filesArr[0]);
+    else if (activeTab === "rejected") uploadRejected(filesArr[0]);
+    else uploadIntraday(filesArr);
+  }, [activeTab, uploadTransactions, uploadRejected, uploadIntraday]);
+
   const handleDrop = useCbDS((e) => {
     e.preventDefault();
     setDragOver(false);
-    const files = e.dataTransfer?.files;
-    if (files && files[0]) {
-      if (activeTab === "transactions") uploadTransactions(files[0]);
-      else uploadRejected(files[0]);
-    }
-  }, [activeTab, uploadTransactions, uploadRejected]);
+    uploadForTab(Array.from(e.dataTransfer?.files || []));
+  }, [uploadForTab]);
 
   const handleFileSelect = useCbDS((e) => {
-    const files = e.target?.files;
-    if (files && files[0]) {
-      if (activeTab === "transactions") uploadTransactions(files[0]);
-      else uploadRejected(files[0]);
-    }
+    uploadForTab(Array.from(e.target?.files || []));
     e.target.value = "";
-  }, [activeTab, uploadTransactions, uploadRejected]);
+  }, [uploadForTab]);
 
   const refreshHistory = useCbDS(async (dataset) => {
     const d = await fetch("/api/data/upload-history?dataset=" + dataset).then(r => r.json()).catch(() => null);
     if (!d || !d.ok) return;
     const files = (d.items || []).map(historyRowToFile);
     if (dataset === "transactions") setUploadedFiles(files);
-    else setRejectedFiles(files);
+    else if (dataset === "rejected") setRejectedFiles(files);
+    else setIntradayFiles(files);
   }, []);
 
   const deleteHistoryFile = useCbDS(async (file) => {
@@ -234,6 +278,11 @@ function DataSourcesView({ navigate, viewParams = {} }) {
       setTimeout(() => navigate && navigate("quotes"), 450);
       return;
     }
+    if (activeTab === "intraday") {
+      setUploadSuccess("Las barras ya están persistidas — el modelo de volatilidad las usa automáticamente.");
+      setTimeout(() => setUploadSuccess(null), 2600);
+      return;
+    }
     const activeName = window.KYO.dataStore.filename || localStorage.getItem("kyo_data_filename") || "";
     if (dataMode === "uploaded" && file && file.name === activeName) {
       try {
@@ -250,13 +299,14 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     setUploadError("Ese registro es histórico: para usarlo como dataset activo, vuelve a subir el archivo.");
   }, [activeTab, dataMode, navigate]);
 
-  const currentFiles = activeTab === "transactions" ? uploadedFiles : rejectedFiles;
+  const currentFiles = activeTab === "transactions" ? uploadedFiles : activeTab === "rejected" ? rejectedFiles : intradayFiles;
 
   // Expected columns
   const txColumnsEmpresa = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
   const txColumnsNegocio = ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda", "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread", "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD", "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM", "Hora", "Tipo Transacción"];
   const txColumns = uploadSchema === "banca_negocio" ? txColumnsNegocio : txColumnsEmpresa;
   const rejColumns = ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor", "Contraoferta", "Volumen USD", "Trader", "Notas"];
+  const intradayColumns = ["datetime (o DATE + TIME)", "close / PX_LAST / value", "open (opcional)", "high (opcional)", "low (opcional)"];
   const downloadTemplate = (kind) => {
     window.location.href = "/api/data/template?dataset=" + encodeURIComponent(kind);
   };
@@ -350,6 +400,24 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             </div>
           )}
 
+          {activeTab === "intraday" && (
+            <div className="card" style={{ padding: 16, display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+              <div style={{ width: 42, height: 42, borderRadius: 12, display: "grid", placeItems: "center", background: intradayStatus?.bars ? "var(--green-tint)" : "var(--surface-3)", color: intradayStatus?.bars ? "var(--green-700)" : "var(--muted)" }}>
+                <Icon name="clock" size={20} strokeWidth={1.8} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 800, marginBottom: 3 }}>
+                  {intradayStatus?.bars ? "Serie intradía activa — alimenta el modelo de volatilidad (HAR-RV)" : "Sin serie intradía cargada"}
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>
+                  {intradayStatus?.bars
+                    ? `${intradayStatus.bars.toLocaleString()} barras · ${intradayStatus.days} días · ${String(intradayStatus.firstTs || "").slice(0, 10)} → ${String(intradayStatus.lastTs || "").slice(0, 10)}. Re-subir una ventana que se solapa no duplica: la historia se extiende sola.`
+                    : "Sube el export de BQuant (barras 1-min USD/PEN). El cotizador pasará del CDN diario a volatilidad realizada intradía con pronóstico HAR-RV."}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Upload zone */}
           <div className="card" style={{ padding: 0, overflow: "hidden" }}
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
@@ -361,7 +429,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               border: dragOver ? "2px dashed var(--green)" : "2px dashed var(--line)",
               borderRadius: 14, margin: 12, transition: "all .2s",
             }} onClick={() => fileRef.current?.click()}>
-              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={handleFileSelect} />
+              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" multiple={activeTab === "intraday"} style={{ display: "none" }} onChange={handleFileSelect} />
               <div style={{ width: 56, height: 56, borderRadius: 16, background: dragOver ? "var(--green-soft)" : "var(--surface-3)", display: "grid", placeItems: "center", margin: "0 auto 14px" }}>
                 {uploading ? (
                   <span className="spin"><Icon name="refresh" size={24} strokeWidth={1.7} style={{ color: "var(--green-700)" }} /></span>
@@ -374,10 +442,14 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               ) : (
                 <>
                   <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>
-                    {dragOver ? "Suelta el archivo aquí" : "Arrastra un archivo Excel o haz clic para seleccionar"}
+                    {dragOver
+                      ? (activeTab === "intraday" ? "Suelta los archivos aquí" : "Suelta el archivo aquí")
+                      : (activeTab === "intraday" ? "Arrastra uno o varios exports de BQuant o haz clic" : "Arrastra un archivo Excel o haz clic para seleccionar")}
                   </div>
                   <div style={{ fontSize: 13, color: "var(--muted)" }}>
-                    Formatos: .xlsx, .xls, .csv · Máx. 50MB
+                    {activeTab === "intraday"
+                      ? "Formatos: .csv, .xlsx, .xls · Máx. 60MB c/u · el backfill histórico se sube junto"
+                      : "Formatos: .xlsx, .xls, .csv · Máx. 50MB"}
                   </div>
                 </>
               )}
@@ -460,10 +532,12 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               Columnas esperadas
             </h3>
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
-              {activeTab === "transactions" ? (uploadSchema === "auto" ? "Auto detecta el formato. Estas son las columnas base; Banca Negocio también acepta su layout oficial." : "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:") : "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"}
+              {activeTab === "transactions" ? (uploadSchema === "auto" ? "Auto detecta el formato. Estas son las columnas base; Banca Negocio también acepta su layout oficial." : "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:")
+                : activeTab === "rejected" ? "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"
+                : "CSV o Excel exportado desde BQuant con barras de 1 minuto del USD/PEN. El parser detecta las variantes típicas de encabezados:"}
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {(activeTab === "transactions" ? txColumns : rejColumns).map((col, i) => (
+              {(activeTab === "transactions" ? txColumns : activeTab === "rejected" ? rejColumns : intradayColumns).map((col, i) => (
                 <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
                   <span style={{ width: 6, height: 6, borderRadius: 99, background: "var(--green)", flexShrink: 0 }} />
                   <span className="mono" style={{ fontWeight: 600, color: "var(--ink-2)" }}>{col}</span>
@@ -480,6 +554,21 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               </h3>
               <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.6 }}>
                 Las cotizaciones rechazadas permiten a Human Edge pasar de "este spread se ve históricamente normal" a "este cliente tiene 68% de probabilidad de aceptar 12 bps bajo las condiciones de hoy". Es la mejora más impactante para el modelo.
+              </p>
+            </div>
+          )}
+
+          {activeTab === "intraday" && (
+            <div className="card" style={{ padding: 20 }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
+                <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--gold-600)" }} />
+                ¿Por qué importa?
+              </h3>
+              <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.6 }}>
+                Con barras de 1 minuto la volatilidad diaria se mide desde adentro del día (volatilidad realizada)
+                y el pronóstico usa HAR-RV, el modelo quant estándar — mucho más preciso que los cierres diarios
+                del CDN gratuito. Además habilita el perfil horario: a qué horas se mueve más el dólar, para
+                elegir el mejor momento de cotizar. El régimen y la prima de spread del Cotizador salen de aquí.
               </p>
             </div>
           )}

@@ -430,12 +430,16 @@
     },
   };
 
-  /* ---- FX conversions: spread (bps) ↔ tipo de cambio cotizado ----
-     House convention (same as the Kambista chip in the topbar):
-       Compra → la mesa compra USD → TC bajo el spot  (spot − spread)
-       Venta  → la mesa vende USD  → TC sobre el spot (spot + spread)
+  /* ---- FX conversions: spread (pbs) ↔ tipo de cambio cotizado ----
+     Convención de mesa: el spread se aplica en PUNTOS sobre el TC — 1 pb = 0.0001
+     de PEN, sumado o restado directamente al TC (NO como fracción del precio ni
+     como distancia compra-venta). Ej.: TC 3.4510 con 5 pbs → venta 3.4515,
+     compra 3.4505.
+       Compra → la mesa compra USD → TC bajo el spot  (spot − spread·0.0001)
+       Venta  → la mesa vende USD  → TC sobre el spot (spot + spread·0.0001)
      Used wherever Human Edge shows a quote: the trader always sees BOTH the spread
      in bps and the TC it implies (≈ marks values derived with current spot). */
+  const FX_PIP = 0.0001;
   const fx = {
     spot() {
       const live = window.KYO && window.KYO.liveSpot;
@@ -444,16 +448,16 @@
     impliedTc(spreadBps, tipo, spot) {
       const s = Number(spot) > 0 ? Number(spot) : fx.spot();
       const bps = Number(spreadBps);
-      if (!Number.isFinite(bps)) return null;
+      if (!Number.isFinite(bps) || !s) return null;
       const sign = String(tipo || "").toLowerCase().startsWith("v") ? 1 : -1;
-      return s * (1 + sign * bps / 10000);
+      return s + sign * bps * FX_PIP;
     },
     impliedSpreadBps(tc, tipo, spot) {
       const s = Number(spot) > 0 ? Number(spot) : fx.spot();
       const v = Number(tc);
       if (!Number.isFinite(v) || v <= 0 || !s) return null;
       const sign = String(tipo || "").toLowerCase().startsWith("v") ? 1 : -1;
-      return Math.round(sign * ((v / s) - 1) * 10000 * 10) / 10;
+      return Math.round(sign * (v - s) / FX_PIP * 10) / 10;
     },
     /* Completes a quote payload before saving: if the trader only typed one of
        (spread, tc), derive the other from the current spot so the database

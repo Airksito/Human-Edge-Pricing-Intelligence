@@ -115,7 +115,10 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn('navigate("simulator", {', SIMULATOR)
         self.assertIn("onChange={value => routeSimulator({ product: value })}", SIMULATOR)
         self.assertIn("onChange={value => routeSimulator({ spread: value })}", SIMULATOR)
-        self.assertIn("onChange={e => routeSimulator({ volume:", SIMULATOR)
+        # El input de volumen sigue ruteando por routeSimulator, y además marca
+        # la edición manual para que los defaults dinámicos no la pisen.
+        self.assertIn("routeSimulator({ volume:", SIMULATOR)
+        self.assertIn("volumeEditedRef.current = true", SIMULATOR)
         self.assertIn("simControllerRef.current?.abort()", SIMULATOR)
         self.assertIn("const requestId = ++simRequestIdRef.current", SIMULATOR)
         self.assertIn("requestId === simRequestIdRef.current", SIMULATOR)
