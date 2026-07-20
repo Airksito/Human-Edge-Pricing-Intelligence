@@ -473,7 +473,7 @@ function VolInsightsPanel({ vol, fmt }) {
           <div style={{ fontSize: 10.5, color: "var(--muted-2)", marginTop: 2 }}>intervalo de confianza diario</div>
         </div>
         <div style={cell}>
-          <div className="eyebrow" style={cellLabel}>Prima aplicada</div>
+          <div className="eyebrow" style={cellLabel}>Spread aplicado</div>
           <div className="mono" style={{ ...cellValue, color: vol.volPremiumBps > 0 ? "var(--gold-600)" : "var(--ink)" }}>+{vol.volPremiumBps} pbs</div>
           <div style={{ fontSize: 10.5, marginTop: 2, color: trendMeta.color, fontWeight: 700 }}>vol {trendMeta.arrow} {f ? f.volTrend : "—"}</div>
         </div>

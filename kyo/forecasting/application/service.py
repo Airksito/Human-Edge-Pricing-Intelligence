@@ -588,6 +588,108 @@ def predict_featured_calendar(
     }
 
 
+def predict_featured_calendar_detailed(
+    clean: pd.DataFrame,
+    model_state: dict | None,
+    start: date,
+    end: date,
+    *,
+    recent_months: int | None = RECENT_MONTHS,
+) -> pd.DataFrame:
+    """Matriz auditable cliente×día del Calendario.
+
+    A diferencia del payload compacto de :func:`predict_featured_calendar`,
+    conserva las 12 features causales y las probabilidades separadas de
+    LogisticRegression y GradientBoosting. El corte de recencia se evalúa
+    ``as-of start`` para que un export histórico sea reproducible y no dependa
+    de la fecha en que se ejecuta el proceso.
+    """
+    trained = bool(model_state and model_state.get("trained") and _feature_schema_matches(model_state))
+    cutoff_recent = _shift_months(start, -recent_months) if recent_months else None
+    bdays = [d.date() if hasattr(d, "date") else d for d in pd.bdate_range(start, end)]
+    rows: list[dict] = []
+
+    for cu, g in _client_frames(clean).items():
+        days = sorted({d.date() for d in g["fecha_laboral"]})
+        if not days:
+            continue
+        op_arr = np.array(days)
+        past_start = op_arr[op_arr < start]
+        if len(past_start) == 0:
+            continue
+        if cutoff_recent is not None and past_start.max() < cutoff_recent:
+            continue
+
+        dows = np.array([d.weekday() for d in days])
+        dow_rates = np.array([(dows == k).mean() for k in range(7)])
+        avg_volume = float(g["volumen_usd"].dropna().mean() or 0.0)
+        direction, product, amount = _direction_and_product(g)
+        name = ""
+        if "nombre_cliente" in g:
+            names = g["nombre_cliente"].dropna().astype(str)
+            if len(names):
+                name = names.iloc[-1]
+        day_set = set(days)
+
+        for day in bdays:
+            past = op_arr[op_arr < day]
+            if len(past) == 0:
+                continue
+            feats = _features_asof(past, day, dow_rates, avg_volume)
+            if not feats:
+                continue
+            row = {
+                "fecha": day,
+                "dia_semana": WEEKDAY_NAMES[day.weekday()].capitalize(),
+                "cu": cu,
+                "nombre_cliente": name,
+                "operacion_real": int(day in day_set),
+                "direccion_esperada": direction,
+                "producto_esperado": product,
+                "monto_estimado_usd": round(amount, 0),
+                **{feature: float(feats[feature]) for feature in FEATURES},
+            }
+            rows.append(row)
+
+    columns = [
+        "fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real",
+        "direccion_esperada", "producto_esperado", "monto_estimado_usd",
+        *FEATURES, "prob_logreg", "prob_gradient_boosting", "prob_ensemble",
+        "modelo_usado",
+    ]
+    if not rows:
+        return pd.DataFrame(columns=columns)
+
+    out = pd.DataFrame(rows)
+    X = out[FEATURES].astype(float).to_numpy()
+    if trained:
+        p_lr = model_state["logreg"].predict_proba(X)[:, 1]
+        p_gb = model_state["gb"].predict_proba(X)[:, 1]
+        p_ensemble = 0.5 * p_lr + 0.5 * p_gb
+        model_used = "Ensemble 50% LogReg + 50% GradientBoosting"
+    else:
+        p_ensemble = np.array([
+            _heuristic_prob(dict(zip(FEATURES, values))) for values in X
+        ])
+        p_lr = np.full(len(out), np.nan)
+        p_gb = np.full(len(out), np.nan)
+        model_used = "Heuristica por historial insuficiente"
+
+    out["prob_logreg"] = p_lr
+    out["prob_gradient_boosting"] = p_gb
+    out["prob_ensemble"] = np.clip(p_ensemble, 0.0, 0.99)
+    out["modelo_usado"] = model_used
+    out["ranking_fecha"] = (
+        out.groupby("fecha")["prob_ensemble"]
+        .rank(method="first", ascending=False)
+        .astype(int)
+    )
+    ordered = columns[:-1] + ["ranking_fecha", "modelo_usado"]
+    return out[ordered].sort_values(
+        ["fecha", "prob_ensemble", "cu"], ascending=[True, False, True]
+    ).reset_index(drop=True)
+
+
 def predict_client_calendar(
     clean: pd.DataFrame,
     model_state: dict | None,
