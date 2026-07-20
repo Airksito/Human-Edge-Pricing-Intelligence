@@ -121,3 +121,80 @@ def test_export_calendar_is_a_single_detailed_sheet(tmp_path):
     assert (
         exported["diferencia_gb_logreg"] - expected_difference
     ).abs().max() < 1e-12
+
+
+def test_standalone_export_maps_empresa_columns_by_position(tmp_path):
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "tools" / "calendar_model_export" / "export_calendar_model.py"
+    )
+    spec = importlib.util.spec_from_file_location("positional_empresa_export", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    # Encabezados deliberadamente irreconocibles: importa solo la posición.
+    raw = pd.DataFrame([[
+        "2026-05-01", "60657", "Cliente Posicional", "Spot", "USD",
+        "Compra", 100_000, 12, "MD", "T-1", "Mesa FX",
+    ]], columns=[f"columna_{i}" for i in range(11)])
+    source = tmp_path / "empresa_otra_maquina.xlsx"
+    raw.to_excel(source, index=False)
+
+    clean, meta = module._load_operations(
+        source, None, "empresa_corporativa"
+    )
+    assert meta["positional_layout"] == "empresa_corporativa_11"
+    assert clean.loc[0, "cu"] == "0060657"
+    assert clean.loc[0, "nombre_cliente"] == "Cliente Posicional"
+    assert clean.loc[0, "volumen_usd"] == 100_000
+
+
+def test_standalone_export_maps_banca_negocio_columns_by_position(tmp_path):
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "tools" / "calendar_model_export" / "export_calendar_model.py"
+    )
+    spec = importlib.util.spec_from_file_location("positional_negocio_export", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    row = [
+        "2026-05-02", "Cliente Negocio", "20111111111", "76543", "USD",
+        "Venta", "MD", "Banca Negocio", "T-2", 15, 250_000, 500,
+        3.7, 3.701, None, None, None, "Trader A", "Cartera A", "Zona",
+        "Subzona", "Ejecutivo A", "MX1", "OP1", "2026-05-02", "10:00",
+        "TRADING",
+    ]
+    raw = pd.DataFrame(
+        [row], columns=[f"encabezado_distinto_{i}" for i in range(27)]
+    )
+    source = tmp_path / "negocio_otra_maquina.xlsx"
+    raw.to_excel(source, index=False)
+
+    clean, meta = module._load_operations(source, None, "banca_negocio")
+    assert meta["positional_layout"] == "banca_negocio_27"
+    assert clean.loc[0, "cu"] == "0076543"
+    assert clean.loc[0, "nombre_cliente"] == "Cliente Negocio"
+    assert clean.loc[0, "volumen_usd"] == 250_000
+    assert clean.loc[0, "producto"] == "Spot"
+
+
+def test_default_input_ignores_excel_temporary_lock_file(tmp_path):
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "tools" / "calendar_model_export" / "export_calendar_model.py"
+    )
+    spec = importlib.util.spec_from_file_location("temporary_file_export", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    real = tmp_path / "detalle_operaciones.xlsx"
+    real.write_bytes(b"real")
+    lock = tmp_path / "~$detalle_operaciones.xlsx"
+    lock.write_bytes(b"lock")
+    module.INPUT_DIR = tmp_path
+
+    assert module._default_input() == real

@@ -13,6 +13,7 @@ tools/calendar_model_export/
 `export_calendar_model.py` incluye en un único archivo:
 
 - lectura de Excel/CSV y normalización de columnas;
+- mapeo por posición física, independiente del texto de los encabezados;
 - filtro del canal Mesa de Dinero y validación de operaciones;
 - construcción del dataset causal día-cliente;
 - las 12 features del Calendario;
@@ -57,7 +58,8 @@ Coloca el detalle de operaciones en `inputs/` y ejecuta desde la raíz:
 ```
 
 Sin argumentos se usa el archivo `.xlsx`, `.xls` o `.csv` más reciente de
-`inputs/`, y el resultado se guarda automáticamente en `outputs/`.
+`inputs/`, ignorando archivos temporales de Excel que empiecen por `~$`, y el
+resultado se guarda automáticamente en `outputs/`.
 
 También se puede indicar un archivo y una ventana:
 
@@ -77,3 +79,26 @@ Opciones:
 
 El modelo se entrena desde cero con el archivo de `inputs/`; no lee ni modifica
 ningún modelo persistido de Human Edge.
+
+## Orden posicional de los archivos
+
+El texto del encabezado no se utiliza cuando el archivo coincide con una de las
+plantillas soportadas. El modo `auto` selecciona el layout por cantidad de
+columnas:
+
+- Empresa/Corporativa compacta: 11 columnas.
+- Empresa/Corporativa ampliada: 25 columnas.
+- Banca Negocio: 27 columnas.
+
+Las columnas deben conservar el orden de su plantilla. Para evitar cualquier
+ambigüedad en otra máquina se puede ejecutar, por ejemplo:
+
+```bash
+python export_calendar_model.py --schema empresa_corporativa
+```
+
+o:
+
+```bash
+python export_calendar_model.py --schema banca_negocio
+```

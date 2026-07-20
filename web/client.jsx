@@ -889,6 +889,40 @@ function ClientFeaturedCard({ c }) {
 /* Pronóstico por día del cliente: heatmap con la probabilidad de que ESTE
    cliente opere cada día hábil (modelo LogReg+GB). Toggle semana/mes, navegable
    a fechas futuras — siempre del mismo cliente. */
+function clientForecastTone(probability) {
+  if (probability == null) {
+    return {
+      background: "var(--surface-2)",
+      color: "var(--muted-2)",
+      border: "var(--line-2)",
+      label: "Sin dato",
+    };
+  }
+  const p = Math.max(0, Math.min(1, Number(probability) || 0));
+  if (p < 0.40) {
+    return {
+      background: "#FADADA",
+      color: "#8F2020",
+      border: "#E9A9A9",
+      label: "Baja",
+    };
+  }
+  if (p < 0.70) {
+    return {
+      background: "#FCE9A9",
+      color: "#765A08",
+      border: "#E2C65F",
+      label: "Media",
+    };
+  }
+  return {
+    background: "#CBEBD3",
+    color: "#176333",
+    border: "#88C99A",
+    label: "Alta",
+  };
+}
+
 function ClientForecastCalendar({ c, navigate, viewParams }) {
   const { fmt } = window.KYO;
   const [view, setView] = useStateCl("month"); // "week" | "month"
@@ -936,8 +970,9 @@ function ClientForecastCalendar({ c, navigate, viewParams }) {
   const weekFri = (() => { const d = new Date(weekMon); d.setDate(d.getDate() + 4); return d; })();
   const title = view === "week" ? (fmt.date(isoLocal(weekMon)) + " — " + fmt.date(isoLocal(weekFri))) : fmt.monthYear(anchor.slice(0, 7));
 
-  const cellBg = (p) => p == null ? "var(--surface-2)" : "color-mix(in srgb, var(--green) " + Math.round(Math.min(p, 0.99) * 72 + 6) + "%, #fff)";
-  const cellFg = (p) => (p != null && p >= 0.55) ? "#fff" : "var(--ink-2)";
+  const cellBg = (p) => clientForecastTone(p).background;
+  const cellFg = (p) => clientForecastTone(p).color;
+  const cellBorder = (p) => clientForecastTone(p).border;
   const navBtn = { display: "grid", placeItems: "center", width: 30, height: 30, borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)" };
   const segBtn = (on) => ({ padding: "4px 11px", fontSize: 11.5, fontWeight: 700, borderRadius: 7, cursor: "pointer", color: on ? "#fff" : "var(--ink-2)", background: on ? "var(--gold-600)" : "var(--surface)", border: "1px solid " + (on ? "var(--gold-600)" : "var(--line)") });
   const inView = (d) => view === "week" ? true : d.getMonth() === month;
@@ -980,7 +1015,7 @@ function ClientForecastCalendar({ c, navigate, viewParams }) {
                     <div key={iso} title={vis ? (fmt.date(iso) + (pct != null ? " · " + pct + "%" : " · sin dato")) : ""}
                       style={{ aspectRatio: view === "week" ? "auto" : "1 / 1", minHeight: view === "week" ? 84 : undefined, borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, padding: view === "week" ? "8px 4px" : 0,
                         background: vis ? cellBg(p) : "transparent",
-                        border: isPeak ? "2px solid var(--gold-600)" : isToday ? "1.5px solid var(--green)" : "1px solid var(--line-2)",
+                        border: isPeak ? "2px solid var(--gold-600)" : isToday ? "2px solid var(--green-700)" : "1px solid " + (vis ? cellBorder(p) : "var(--line-2)"),
                         opacity: vis ? 1 : 0.25 }}>
                       <span style={{ fontSize: view === "week" ? 13 : 10.5, fontWeight: 700, color: vis ? cellFg(p) : "var(--muted-2)" }}>{d.getDate()}</span>
                       {vis && pct != null && <span className="mono" style={{ fontSize: view === "week" ? 13 : 9.5, fontWeight: 800, color: cellFg(p) }}>{pct}%</span>}
@@ -994,12 +1029,17 @@ function ClientForecastCalendar({ c, navigate, viewParams }) {
             {data && data.peakDay
               ? <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Día más probable: <b style={{ color: "var(--gold-600)" }}>{fmt.date(data.peakDay)}</b> ({Math.round((data.peakProb || 0) * 100)}%)</span>
               : <span style={{ fontSize: 11.5, color: "var(--muted-2)" }}>Sin historial suficiente {view === "week" ? "esta semana" : "este mes"}.</span>}
-            <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, color: "var(--muted)" }}>
-              menos
-              <span style={{ display: "flex", gap: 2 }}>
-                {[0.1, 0.35, 0.6, 0.85].map(v => <span key={v} style={{ width: 12, height: 12, borderRadius: 3, background: cellBg(v) }} />)}
-              </span>
-              más probable
+            <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 10.5, color: "var(--muted)", flexWrap: "wrap" }}>
+              {[
+                { p: 0.20, text: "Baja <40%" },
+                { p: 0.50, text: "Media 40–69%" },
+                { p: 0.80, text: "Alta ≥70%" },
+              ].map(item => (
+                <span key={item.text} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontWeight: 700, color: cellFg(item.p) }}>
+                  <span style={{ width: 12, height: 12, borderRadius: 3, background: cellBg(item.p), border: "1px solid " + cellBorder(item.p) }} />
+                  {item.text}
+                </span>
+              ))}
             </span>
           </div>
         </>

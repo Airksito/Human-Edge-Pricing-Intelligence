@@ -97,6 +97,30 @@ COLUMN_MAP = {
 }
 EXCLUDED_PRODUCTS = {"opciones", "irs", "ndf"}
 
+# El exportador puede trabajar aunque los encabezados cambien entre máquinas.
+# Estos layouts siguen estrictamente el orden físico de las plantillas oficiales.
+POSITIONAL_LAYOUTS = {
+    "empresa_corporativa_11": [
+        "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
+        "tipo_ope", "volumen_usd", "spread", "canal", "ticket", "trader",
+    ],
+    "empresa_corporativa_25": [
+        "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
+        "tipo_ope", "rof", "volumen_div", "volumen_usd", "spread",
+        "usd_pen", "div_usd", "usd_pen_tr", "div_usd_tr", "canal",
+        "doc_ruc", "cod_murex", "cod_told", "ticket", "trader", "cartera",
+        "level2", "level3", "ejecutivo", "structure",
+    ],
+    "banca_negocio_27": [
+        "fecha_laboral", "nombre_cliente", "doc_ruc", "cu", "moneda",
+        "tipo_ope", "canal", "canal_atencion", "ticket", "spread",
+        "volumen_usd", "rof", "usd_pen", "usd_pen_tr", "div_usd",
+        "div_usd_tr", "volumen_div", "trader", "cartera", "level2",
+        "level3", "ejecutivo", "cod_murex", "num_ope", "fecha_cam",
+        "hora", "producto",
+    ],
+}
+
 
 def _column_key(value: object) -> str:
     text = unicodedata.normalize("NFKD", str(value)).encode(
@@ -156,6 +180,50 @@ def _is_md_channel(value: object) -> bool:
     key = _channel_key(value)
     tokens = set(key.split())
     return key == "MD" or "MD" in tokens or "MESA DE DINERO" in key
+
+
+def _positional_layout(schema: str, column_count: int) -> str | None:
+    """Selecciona el layout usando únicamente el número/posición de columnas."""
+    if schema == "banca_negocio":
+        if column_count < 27:
+            raise ValueError(
+                "Banca Negocio requiere al menos 27 columnas en el orden oficial; "
+                f"se encontraron {column_count}."
+            )
+        return "banca_negocio_27"
+    if schema == "empresa_corporativa":
+        if column_count >= 25:
+            return "empresa_corporativa_25"
+        if column_count >= 11:
+            return "empresa_corporativa_11"
+        raise ValueError(
+            "Empresa/Corporativa requiere al menos 11 columnas en el orden "
+            f"oficial; se encontraron {column_count}."
+        )
+    if schema != "auto":
+        raise ValueError(f"Esquema no soportado: {schema}")
+    if column_count >= 27:
+        return "banca_negocio_27"
+    if column_count >= 25:
+        return "empresa_corporativa_25"
+    if column_count >= 11:
+        return "empresa_corporativa_11"
+    return None
+
+
+def map_columns_by_position(
+    raw: pd.DataFrame, schema: str = "auto"
+) -> tuple[pd.DataFrame, str]:
+    """Renombra por índice físico, sin depender del texto del encabezado."""
+    layout_name = _positional_layout(schema, len(raw.columns))
+    if layout_name is None:
+        return raw.copy(), "encabezados_fallback"
+    layout = POSITIONAL_LAYOUTS[layout_name]
+    mapped = raw.copy()
+    columns = list(mapped.columns)
+    columns[:len(layout)] = layout
+    mapped.columns = columns
+    return mapped, layout_name
 
 
 def normalize_operations(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -578,7 +646,11 @@ def _default_input() -> Path:
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     candidates = [
         path for path in INPUT_DIR.iterdir()
-        if path.is_file() and path.suffix.lower() in {".xlsx", ".xls", ".csv"}
+        if (
+            path.is_file()
+            and path.suffix.lower() in {".xlsx", ".xls", ".csv"}
+            and not path.name.startswith(("~$", "."))
+        )
     ]
     if not candidates:
         raise FileNotFoundError(
@@ -613,8 +685,10 @@ def _load_operations(path: Path, sheet: str | None, schema: str) -> tuple[pd.Dat
     if not path.exists():
         raise FileNotFoundError(f"No existe el archivo de entrada: {path}")
     raw = _read_source(path, sheet)
-    clean, metadata = normalize_operations(raw)
+    positioned, layout = map_columns_by_position(raw, schema)
+    clean, metadata = normalize_operations(positioned)
     metadata["requested_schema"] = schema
+    metadata["positional_layout"] = layout
     if clean.empty:
         raise ValueError("No quedaron operaciones válidas después de normalizar.")
     return clean, metadata

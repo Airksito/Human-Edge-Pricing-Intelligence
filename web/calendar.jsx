@@ -258,12 +258,31 @@ function applyCalendarFilters(rows, filters) {
   });
 }
 
-function calSortRows(rows, sort) {
+function calSortValue(row, key) {
+  if (key === "prob" || key === "probability" || key === "weekProb") {
+    return Number(row.probability ?? row.weeklyProb ?? 0);
+  }
+  if (key === "rof") return Number(row.rofEsperado || 0);
+  if (key === "volume" || key === "amountUsd") return Number(row.amountUsd || 0);
+  if (key === "spread") return Number(row.medianSpread || 0);
+  if (key === "date" || key === "weekday") return String(row.date || "");
+  if (key === "product") return String(row.product || "");
+  if (key === "direction") return String(row.direction || "");
+  return String(row[key] || "").toLocaleLowerCase();
+}
+
+function calSortRows(rows, sort, direction = "desc") {
   const key = sort || "prob";
+  const factor = direction === "asc" ? 1 : -1;
   return [...(rows || [])].sort((a, b) => {
-    if (key === "rof") return (b.rofEsperado || 0) - (a.rofEsperado || 0) || (b.probability || 0) - (a.probability || 0);
-    if (key === "volume") return (b.amountUsd || 0) - (a.amountUsd || 0) || (b.probability || 0) - (a.probability || 0);
-    return (b.probability || 0) - (a.probability || 0) || (b.rofEsperado || 0) - (a.rofEsperado || 0);
+    const av = calSortValue(a, key);
+    const bv = calSortValue(b, key);
+    const compared = typeof av === "number" && typeof bv === "number"
+      ? av - bv
+      : String(av).localeCompare(String(bv), "es", { sensitivity: "base" });
+    if (compared) return compared * factor;
+    return (Number(b.probability ?? b.weeklyProb ?? 0) - Number(a.probability ?? a.weeklyProb ?? 0))
+      || String(a.name || a.cu || "").localeCompare(String(b.name || b.cu || ""), "es");
   });
 }
 
@@ -437,15 +456,31 @@ function CalendarColumnPicker({ view, visibleColumns, setVisibleColumns }) {
   );
 }
 
-function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, navigate }) {
+function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, navigate, sort, sortDir, onSort }) {
   const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id) || c.id === "weekProb");
+  const sortable = new Set(["date", "weekday", "name", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "spread", "rof", "probability", "weekProb"]);
+  const activeKey = sort === "prob" ? (schema === "week" ? "probability" : "weekProb") : sort === "volume" ? "amountUsd" : sort;
   return (
     <div className="card" style={{ padding: 0, overflow: "hidden" }}>
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", minWidth: 1120, borderCollapse: "collapse" }}>
           <thead>
             <tr style={{ background: "var(--surface-2)" }}>
-              {visible.map(c => <th key={c.id} style={{ textAlign: c.id === "weekProb" ? "center" : "left", padding: "11px 12px", fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)" }}>{c.label}</th>)}
+              {visible.map(c => {
+                const canSort = sortable.has(c.id);
+                const active = activeKey === c.id;
+                return (
+                  <th key={c.id} aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                    style={{ textAlign: c.id === "weekProb" ? "center" : "left", padding: 0, fontSize: 10.5, color: active ? "var(--green-700)" : "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)" }}>
+                    <button type="button" disabled={!canSort} onClick={() => canSort && onSort(c.id)}
+                      title={canSort ? "Ordenar por " + c.label : ""}
+                      style={{ width: "100%", padding: "11px 12px", display: "inline-flex", alignItems: "center", justifyContent: c.id === "weekProb" ? "center" : "flex-start", gap: 5, color: "inherit", background: "transparent", border: 0, font: "inherit", fontWeight: active ? 900 : 800, textTransform: "inherit", letterSpacing: "inherit", cursor: canSort ? "pointer" : "default" }}>
+                      {c.label}
+                      {canSort && <span aria-hidden="true" style={{ fontSize: 11, opacity: active ? 1 : 0.35 }}>{active ? (sortDir === "asc" ? "↑" : "↓") : "↕"}</span>}
+                    </button>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -794,6 +829,7 @@ function CalendarView({ navigate, viewParams }) {
   const [anchor, setAnchor] = useStateCal(viewParams && viewParams.date ? String(viewParams.date).slice(0, 10) : calToday());
   const [filters, setFilters] = useStateCal(initialFilters);
   const [sort, setSort] = useStateCal("prob");
+  const [sortDir, setSortDir] = useStateCal("desc");
   const [dayData, setDayData] = useStateCal(null);
   const [calendarData, setCalendarData] = useStateCal(null);
   const [loading, setLoading] = useStateCal(true);
@@ -898,10 +934,10 @@ function CalendarView({ navigate, viewParams }) {
     return built.filter(r => onDay.has(r.cu));
   }, [calendarRows, monthBase, selectedDay, monthWeekIsos]);
 
-  const dayRows = useMemoCal(() => calSortRows(applyCalendarFilters(dayBase, filters), sort), [dayBase, filters, sort]);
-  const weekAgendaRows = useMemoCal(() => calSortRows(applyCalendarFilters(weekBase, filters), sort), [weekBase, filters, sort]);
-  const monthGridRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthBase, filters), sort), [monthBase, filters, sort]);
-  const monthDetailRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthDetailBase, filters), sort), [monthDetailBase, filters, sort]);
+  const dayRows = useMemoCal(() => calSortRows(applyCalendarFilters(dayBase, filters), sort, sortDir), [dayBase, filters, sort, sortDir]);
+  const weekAgendaRows = useMemoCal(() => calSortRows(applyCalendarFilters(weekBase, filters), sort, sortDir), [weekBase, filters, sort, sortDir]);
+  const monthGridRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthBase, filters), sort, sortDir), [monthBase, filters, sort, sortDir]);
+  const monthDetailRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthDetailBase, filters), sort, sortDir), [monthDetailBase, filters, sort, sortDir]);
   const currentRows = view === "day" ? dayRows : view === "week" ? weekAgendaRows : monthGridRows;
   const optionBase = view === "day" ? dayBase : view === "week" ? weekBase : monthBase;
   const options = useMemoCal(() => calFilterOptions(optionBase), [optionBase]);
@@ -910,6 +946,20 @@ function CalendarView({ navigate, viewParams }) {
   const setFilter = (key, value) => setFilters(prev => ({ ...prev, [key]: value }));
   const clearFilter = (key) => setFilters(prev => ({ ...prev, [key]: CAL_DEFAULT_FILTERS[key] }));
   const clearFilters = () => setFilters({ ...CAL_DEFAULT_FILTERS });
+  const chooseSort = (key) => {
+    setSort(key);
+    setSortDir(["name", "cu", "ejecutivo", "product", "direction", "moneda", "date", "weekday"].includes(key) ? "asc" : "desc");
+  };
+  const sortFromColumn = (column) => {
+    const key = column === "weekProb" || column === "probability"
+      ? "prob"
+      : column === "amountUsd" ? "volume" : column;
+    if (sort === key) {
+      setSortDir(current => current === "desc" ? "asc" : "desc");
+    } else {
+      chooseSort(key);
+    }
+  };
 
   const shift = (amount) => {
     const d = calDate(anchor);
@@ -938,6 +988,7 @@ function CalendarView({ navigate, viewParams }) {
       anchor,
       filters,
       sort,
+      sortDir,
       visibleColumns,
       showAllDates,
     });
@@ -953,6 +1004,7 @@ function CalendarView({ navigate, viewParams }) {
     changeRoute(v.view || "day", v.anchor || calToday());
     setFilters({ ...CAL_DEFAULT_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "prob");
+    setSortDir(v.sortDir === "asc" ? "asc" : "desc");
     setShowAllDates(!!v.showAllDates);
     const def = calDefaultVisibleColumns();
     const vc = v.visibleColumns || {};
@@ -1041,11 +1093,21 @@ function CalendarView({ navigate, viewParams }) {
             <input type="checkbox" checked={showAllDates} onChange={e => setShowAllDates(e.target.checked)} style={{ accentColor: "var(--green)" }} />
             Mostrar todas las fechas
           </label>
-          <select value={sort} onChange={e => setSort(e.target.value)} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }}>
+          <select value={sort} onChange={e => chooseSort(e.target.value)} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }}>
             <option value="prob">Orden: probabilidad</option>
             <option value="rof">Orden: ROF</option>
             <option value="volume">Orden: volumen</option>
+            <option value="spread">Orden: spread</option>
+            <option value="name">Orden: cliente</option>
+            <option value="ejecutivo">Orden: ejecutivo</option>
+            <option value="product">Orden: producto</option>
+            <option value="date">Orden: fecha</option>
           </select>
+          <button onClick={() => setSortDir(current => current === "desc" ? "asc" : "desc")} style={navBtn}
+            title={sortDir === "desc" ? "Actualmente de mayor a menor" : "Actualmente de menor a mayor"}>
+            {sortDir === "desc" ? "Mayor a menor" : "Menor a mayor"}
+            <span aria-hidden="true">{sortDir === "desc" ? "↓" : "↑"}</span>
+          </button>
           <button onClick={() => shift(-1)} style={navBtn}><Icon name="chevronL" size={14} strokeWidth={2.2} />Anterior</button>
           <input type="date" value={anchor} onChange={e => changeRoute(view, e.target.value || calToday())} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }} />
           <button onClick={() => changeRoute(view, calToday())} style={{ ...navBtn, color: "var(--green-700)", background: "var(--green-soft)" }}>Hoy</button>
@@ -1069,7 +1131,7 @@ function CalendarView({ navigate, viewParams }) {
       {loading && <div style={{ padding: 18, fontSize: 13, color: "var(--muted)" }}>Calculando calendario...</div>}
 
       {!loading && view === "day" && (
-        <CalendarDayTable rows={dayRows} weekIsos={weekIsos} columns={visibleColumns.day} fmt={fmt} navigate={navigate} />
+        <CalendarDayTable rows={dayRows} weekIsos={weekIsos} columns={visibleColumns.day} fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn} />
       )}
       {!loading && view === "week" && (
         <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} />
@@ -1078,7 +1140,7 @@ function CalendarView({ navigate, viewParams }) {
         <>
           <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDay={selectedDay} setSelectedDay={iso => changeRoute("month", iso)} fmt={fmt} />
           <div style={{ marginTop: 12 }}>
-            <CalendarDayTable rows={monthDetailRows} weekIsos={monthWeekIsos} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} />
+            <CalendarDayTable rows={monthDetailRows} weekIsos={monthWeekIsos} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn} />
           </div>
         </>
       )}
