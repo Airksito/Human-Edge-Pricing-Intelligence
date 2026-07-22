@@ -18,8 +18,29 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 
+# ---------------------------------------------------------------------------
+# Configuración de archivos
+#
+# Este es el único bloque que debe ajustarse cuando cambien la carpeta o los
+# nombres de los insumos. Si la carpeta configurada no existe (por ejemplo, al
+# copiar el script a otra máquina), se usa automáticamente inputs/ junto al
+# propio script.
+
+folderPath = Path(
+    r"C:\Users\bp3651\OneDrive - Interbank\Documentos\Projects"
+    r"\GenAIrator-AQS - B. Corpo\Script\inputs"
+)
+
+FILES = {
+    "Empresa": "Detalle de Operaciones_Empresa.xlsx",
+    "Corpo": "Detalle de Operaciones_Corpo.xlsx",
+    "VPC": "Clientes-VPC.xlsx",
+}
+
+DEFAULT_FILE_KEY = "Empresa"
+
 MODULE_DIR = Path(__file__).resolve().parent
-INPUT_DIR = MODULE_DIR / "inputs"
+INPUT_DIR = folderPath if folderPath.is_dir() else MODULE_DIR / "inputs"
 OUTPUT_DIR = MODULE_DIR / "outputs"
 
 # ---------------------------------------------------------------------------
@@ -642,8 +663,29 @@ INK = "20312D"
 LINE = "D7E1DE"
 
 
-def _default_input() -> Path:
+def _configured_input(file_key: str) -> Path:
+    if file_key not in FILES:
+        valid_keys = ", ".join(FILES)
+        raise ValueError(
+            f"Archivo configurado desconocido: {file_key}. Opciones: {valid_keys}."
+        )
+    path = INPUT_DIR / FILES[file_key]
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"No existe el archivo configurado '{file_key}': {path}"
+        )
+    return path
+
+
+def _default_input(file_key: str | None = None) -> Path:
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
+    if file_key:
+        return _configured_input(file_key)
+
+    preferred = INPUT_DIR / FILES[DEFAULT_FILE_KEY]
+    if preferred.is_file():
+        return preferred
+
     candidates = [
         path for path in INPUT_DIR.iterdir()
         if (
@@ -667,6 +709,15 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "input", nargs="?", type=Path,
         help="Detalle .xlsx/.xls/.csv. Default: archivo más reciente de inputs/.",
+    )
+    parser.add_argument(
+        "--file-key",
+        choices=tuple(FILES),
+        help=(
+            "Usa uno de los nombres definidos en FILES: "
+            + ", ".join(FILES)
+            + "."
+        ),
     )
     parser.add_argument("-o", "--output", type=Path, help="Ruta del .xlsx de salida.")
     parser.add_argument("--sheet", help="Hoja del Excel origen. Por defecto usa la primera.")
@@ -811,7 +862,9 @@ def _build_workbook(output: Path, detail: pd.DataFrame) -> None:
 
 
 def run(args: argparse.Namespace) -> Path:
-    input_path = args.input or _default_input()
+    if args.input and args.file_key:
+        raise ValueError("Usa una ruta de entrada o --file-key, no ambos.")
+    input_path = args.input or _default_input(args.file_key)
     clean, _ = _load_operations(input_path, args.sheet, args.schema)
     latest = pd.to_datetime(clean["fecha_laboral"], errors="coerce").max()
     if pd.isna(latest):

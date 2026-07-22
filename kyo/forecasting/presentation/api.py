@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from kyo.shared.application.state import app_state
 
@@ -24,6 +25,24 @@ def _parse_date(s: str | None) -> date:
 def _last_day_of_month(d: date) -> date:
     nxt = date(d.year + (d.month // 12), (d.month % 12) + 1, 1)
     return nxt - timedelta(days=1)
+
+
+def _shift_months(d: date, months: int) -> date:
+    total = d.year * 12 + d.month - 1 + months
+    year, month0 = divmod(total, 12)
+    month = month0 + 1
+    next_month = date(
+        year + (month == 12), 1 if month == 12 else month + 1, 1
+    )
+    last_day = (next_month - timedelta(days=1)).day
+    return date(year, month, min(d.day, last_day))
+
+
+def _next_business_day(d: date) -> date:
+    candidate = d + timedelta(days=1)
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+    return candidate
 
 
 @router.get("/api/featured")
@@ -273,6 +292,78 @@ async def export_calendar(request: Request):
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+@router.get("/api/featured/export-detailed")
+async def export_detailed_calendar(months: int = 2, recent_months: int = 6):
+    """Exporta la matriz cliente × fecha con las 27 columnas auditables."""
+    if not (app_state.is_ready and app_state.clean is not None):
+        raise HTTPException(
+            400,
+            "Carga primero un detalle de operaciones en Datos > Transacciones.",
+        )
+    if not 1 <= months <= 6:
+        raise HTTPException(400, "months debe estar entre 1 y 6.")
+    if not 0 <= recent_months <= 60:
+        raise HTTPException(400, "recent_months debe estar entre 0 y 60.")
+
+    try:
+        import pandas as pd
+        from kyo.forecasting.application.detailed_export import (
+            build_detailed_calendar_workbook,
+        )
+        from kyo.forecasting.application.service import (
+            predict_featured_calendar_detailed,
+            train_featured_models,
+        )
+
+        latest = pd.to_datetime(
+            app_state.clean["fecha_laboral"], errors="coerce"
+        ).max()
+        if pd.isna(latest):
+            raise ValueError(
+                "No se pudo determinar la última fecha de operación."
+            )
+        start = _next_business_day(latest.date())
+        end = _shift_months(start, months) - timedelta(days=1)
+
+        def _generate():
+            model = app_state.featured_model or train_featured_models(
+                app_state.clean
+            )
+            app_state.featured_model = model
+            detail = predict_featured_calendar_detailed(
+                app_state.clean,
+                model,
+                start,
+                end,
+                recent_months=recent_months or None,
+            )
+            workbook = build_detailed_calendar_workbook(detail)
+            clients = int(detail["cu"].nunique()) if "cu" in detail else 0
+            return workbook, len(detail), clients
+
+        content, rows, clients = await run_in_threadpool(_generate)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        filename = f"calendario_modelo_detallado_{stamp}.xlsx"
+        return Response(
+            content=content,
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "X-Calendar-Start": start.isoformat(),
+                "X-Calendar-End": end.isoformat(),
+                "X-Calendar-Rows": str(rows),
+                "X-Calendar-Clients": str(clients),
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
 
 
 @router.post("/api/featured/retrain")

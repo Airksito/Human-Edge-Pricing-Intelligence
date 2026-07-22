@@ -19,6 +19,27 @@ const TX_SCHEMA_OPTIONS = [
   { value: "banca_negocio", label: "Banca Negocio" },
 ];
 
+const CONSOLIDATION_PORTFOLIOS = [
+  { value: "empresa", label: "Empresa" },
+  { value: "corpo", label: "Corpo" },
+  { value: "vpc", label: "VPC" },
+  { value: "banca_negocio", label: "Banca Negocio" },
+  { value: "otra", label: "Otra" },
+];
+
+const CALENDAR_IDENTITY_COLUMNS = ["fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real", "direccion_esperada", "producto_esperado", "monto_estimado_usd"];
+const CALENDAR_FEATURE_COLUMNS = ["days_since_last", "ops_7d", "ops_30d", "ops_90d", "dow_rate", "month_end", "avg_gap_days", "ops_so_far", "log_avg_volume", "cadence_due", "dom_rate", "wom_dow_rate"];
+const CALENDAR_MODEL_COLUMNS = ["prob_logreg", "prob_gradient_boosting", "prob_ensemble", "ranking_fecha", "modelo_usado", "clasificacion_50", "diferencia_gb_logreg"];
+
+function inferPortfolioType(filename) {
+  const name = String(filename || "").toLowerCase();
+  if (name.includes("vpc")) return "vpc";
+  if (name.includes("corpo")) return "corpo";
+  if (name.includes("negocio")) return "banca_negocio";
+  if (name.includes("empresa")) return "empresa";
+  return "otra";
+}
+
 function txSchemaLabel(schema) {
   if (schema === "banca_negocio") return "Banca Negocio";
   if (schema === "empresa_corporativa") return "Empresa / Corporativa";
@@ -49,14 +70,24 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const [uploadError, setUploadError] = useStateDS(null);
   const [modelTraining, setModelTraining] = useStateDS(false);
   const [uploadSchema, setUploadSchema] = useStateDS("auto");
+  const [consolidationFiles, setConsolidationFiles] = useStateDS([]);
+  const [consolidationDragOver, setConsolidationDragOver] = useStateDS(false);
+  const [consolidating, setConsolidating] = useStateDS(false);
+  const [consolidationResult, setConsolidationResult] = useStateDS(null);
+  const [calendarMonths, setCalendarMonths] = useStateDS(2);
+  const [calendarRecentMonths, setCalendarRecentMonths] = useStateDS(6);
+  const [calendarExporting, setCalendarExporting] = useStateDS(false);
+  const [calendarExportResult, setCalendarExportResult] = useStateDS(null);
   const fileRef = useRefDS(null);
+  const consolidationFileRef = useRefDS(null);
   const modelPollRef = useRefDS(null);
 
-  useEffectDS(() => setActiveTab(["transactions", "rejected", "intraday"].includes(viewParams.tab) ? viewParams.tab : "transactions"), [viewParams.tab]);
+  useEffectDS(() => setActiveTab(["transactions", "rejected", "intraday", "consolidation", "calendar_export"].includes(viewParams.tab) ? viewParams.tab : "transactions"), [viewParams.tab]);
 
   // Bitácora persistida en el servidor: sobrevive recargas (antes solo vivía
   // en el estado local de este componente, así que desaparecía al refrescar).
   useEffectDS(() => {
+    if (["consolidation", "calendar_export"].includes(activeTab)) return;
     if (historyLoaded[activeTab]) return;
     let cancelled = false;
     fetch("/api/data/upload-history?dataset=" + activeTab)
@@ -115,6 +146,8 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     { id: "transactions", label: "Transacciones", icon: "database", desc: "Detalle de operaciones realizadas" },
     { id: "rejected", label: "Cotizaciones rechazadas", icon: "x", desc: "Registrar rechazos por cliente" },
     { id: "intraday", label: "Intradía Bloomberg", icon: "clock", desc: "Barras 1-min USD/PEN para el modelo de volatilidad" },
+    { id: "consolidation", label: "Consolidar bancas", icon: "doc", desc: "Unir detalles de distintas carteras" },
+    { id: "calendar_export", label: "Export Calendar Model", icon: "calendar", desc: "Matriz auditable cliente por fecha" },
   ];
 
   const readFileBase64 = (file) => new Promise((resolve, reject) => {
@@ -299,7 +332,138 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     setUploadError("Ese registro es histórico: para usarlo como dataset activo, vuelve a subir el archivo.");
   }, [activeTab, dataMode, navigate]);
 
-  const currentFiles = activeTab === "transactions" ? uploadedFiles : activeTab === "rejected" ? rejectedFiles : intradayFiles;
+  const currentFiles = activeTab === "transactions"
+    ? uploadedFiles
+    : activeTab === "rejected"
+      ? rejectedFiles
+      : activeTab === "intraday"
+        ? intradayFiles
+        : [];
+
+  const addConsolidationFiles = useCbDS((filesArr) => {
+    const accepted = filesArr.filter(file => /\.(xlsx?|csv)$/i.test(file.name));
+    setUploadError(null);
+    setConsolidationResult(null);
+    if (accepted.length + consolidationFiles.length > 12) {
+      setUploadError("Se permiten como máximo 12 archivos por consolidación.");
+    }
+    setConsolidationFiles(previous => {
+      const room = Math.max(0, 12 - previous.length);
+      const additions = accepted.slice(0, room).map((file, index) => ({
+        id: `${Date.now()}-${index}-${file.name}`,
+        file,
+        portfolioType: inferPortfolioType(file.name),
+        schema: "auto",
+      }));
+      return [...previous, ...additions];
+    });
+  }, [consolidationFiles.length]);
+
+  const updateConsolidationFile = useCbDS((id, changes) => {
+    setConsolidationFiles(previous => previous.map(entry => entry.id === id ? { ...entry, ...changes } : entry));
+    setConsolidationResult(null);
+  }, []);
+
+  const removeConsolidationFile = useCbDS((id) => {
+    setConsolidationFiles(previous => previous.filter(entry => entry.id !== id));
+    setConsolidationResult(null);
+  }, []);
+
+  const downloadConsolidated = useCbDS(async () => {
+    if (!consolidationFiles.length) return;
+    setConsolidating(true);
+    setUploadError(null);
+    setUploadSuccess(null);
+    setConsolidationResult(null);
+    try {
+      const form = new FormData();
+      consolidationFiles.forEach(entry => {
+        form.append("files", entry.file, entry.file.name);
+        form.append("portfolio_types", entry.portfolioType);
+        form.append("schemas", entry.schema);
+      });
+      const response = await fetch("/api/data/consolidate", { method: "POST", body: form });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "No se pudieron consolidar los archivos.");
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = match ? match[1] : "detalle_operaciones_consolidado.xlsx";
+      const result = {
+        filename,
+        files: Number(response.headers.get("X-Source-Files") || consolidationFiles.length),
+        sourceRows: Number(response.headers.get("X-Source-Rows") || 0),
+        rows: Number(response.headers.get("X-Consolidated-Rows") || 0),
+        duplicates: Number(response.headers.get("X-Duplicates-Removed") || 0),
+        clients: Number(response.headers.get("X-Unique-Clients") || 0),
+      };
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        anchor.remove();
+      }, 0);
+      setConsolidationResult(result);
+      setUploadSuccess(`${filename} · ${result.rows.toLocaleString()} operaciones consolidadas`);
+      setTimeout(() => setUploadSuccess(null), 5000);
+    } catch (error) {
+      setUploadError(error.message || "No se pudieron consolidar los archivos.");
+    } finally {
+      setConsolidating(false);
+    }
+  }, [consolidationFiles]);
+
+  const downloadCalendarModel = useCbDS(async () => {
+    setCalendarExporting(true);
+    setCalendarExportResult(null);
+    setUploadError(null);
+    setUploadSuccess(null);
+    try {
+      const query = new URLSearchParams({
+        months: String(calendarMonths),
+        recent_months: String(calendarRecentMonths),
+      });
+      const response = await fetch("/api/featured/export-detailed?" + query.toString());
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "No se pudo generar el calendario detallado.");
+      }
+      const blob = await response.blob();
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = match ? match[1] : "calendario_modelo_detallado.xlsx";
+      const result = {
+        filename,
+        start: response.headers.get("X-Calendar-Start") || "",
+        end: response.headers.get("X-Calendar-End") || "",
+        rows: Number(response.headers.get("X-Calendar-Rows") || 0),
+        clients: Number(response.headers.get("X-Calendar-Clients") || 0),
+      };
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        anchor.remove();
+      }, 0);
+      setCalendarExportResult(result);
+      setUploadSuccess(`${filename} · ${result.rows.toLocaleString()} filas cliente × fecha`);
+      setTimeout(() => setUploadSuccess(null), 5000);
+    } catch (error) {
+      setUploadError(error.message || "No se pudo generar el calendario detallado.");
+    } finally {
+      setCalendarExporting(false);
+    }
+  }, [calendarMonths, calendarRecentMonths]);
 
   // Expected columns
   const txColumnsEmpresa = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
@@ -317,21 +481,29 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         <div>
           <div className="eyebrow">Data Sources</div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Fuentes de datos</h1>
-          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Carga archivos Excel con transacciones ejecutadas y cotizaciones rechazadas para alimentar los modelos de Human Edge.</p>
+          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>
+            {activeTab === "consolidation"
+              ? "Homologa detalles de operaciones de distintas bancas y descárgalos como un único archivo."
+              : activeTab === "calendar_export"
+                ? "Exporta una fila por cliente y fecha con las variables y probabilidades completas del modelo Calendario."
+                : "Carga archivos Excel con transacciones ejecutadas y cotizaciones rechazadas para alimentar los modelos de Human Edge."}
+          </p>
         </div>
+        {!(["consolidation", "calendar_export"].includes(activeTab)) && (
         <button onClick={() => { window.location.href = "/api/data/export?dataset=compiled"; }} style={{ display: "flex", alignItems: "center", gap: 8, padding: "11px 16px", borderRadius: 10, fontSize: 13, fontWeight: 750, color: "#fff", background: "var(--green-700)", border: "1px solid var(--green-700)", boxShadow: "0 4px 12px rgba(3,133,57,.18)", flexShrink: 0 }}>
           <Icon name="download" size={16} strokeWidth={2.2} />Exportar dataset Excel
         </button>
+        )}
       </div>
 
       {/* Tabs */}
-      <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)" }}>
+      <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)", overflowX: "auto" }}>
         {tabs.map(tab => (
           <button key={tab.id} onClick={() => navigate("data", { tab: tab.id })} style={{
             display: "flex", alignItems: "center", gap: 7, padding: "11px 16px", fontSize: 13.5, fontWeight: activeTab === tab.id ? 700 : 500,
             color: activeTab === tab.id ? "var(--green-700)" : "var(--muted)",
             borderBottom: activeTab === tab.id ? "2px solid var(--green)" : "2px solid transparent",
-            marginBottom: -1, transition: "all .15s",
+            marginBottom: -1, transition: "all .15s", flexShrink: 0,
           }}>
             <Icon name={tab.icon} size={16} strokeWidth={activeTab === tab.id ? 2 : 1.7} />{tab.label}
           </button>
@@ -339,6 +511,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
       </div>
 
       {/* Data source mode toggle */}
+      {!(["consolidation", "calendar_export"].includes(activeTab)) && (
       <div className="card" style={{ padding: 18, marginBottom: 18, display: "flex", alignItems: "center", gap: 16 }}>
         <div style={{ width: 42, height: 42, borderRadius: 12, display: "grid", placeItems: "center", background: dataMode === "demo" ? "var(--gold-soft)" : "var(--green-tint)", color: dataMode === "demo" ? "var(--gold-600)" : "var(--green-700)" }}>
           <Icon name={dataMode === "demo" ? "sparkles" : "database"} size={20} strokeWidth={1.8} />
@@ -384,6 +557,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
           </span>
         </div>
       </div>
+      )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: 20, alignItems: "start" }}>
         {/* Left: Upload + file list */}
@@ -418,7 +592,162 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             </div>
           )}
 
+          {activeTab === "consolidation" && (
+            <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+              <div style={{ padding: "20px 22px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+                <div>
+                  <h2 style={{ margin: "0 0 4px", fontSize: 17, fontWeight: 850 }}>Detalles por cartera</h2>
+                  <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>Agrega los archivos, indica a qué cartera pertenecen y confirma el formato de cada detalle.</p>
+                </div>
+                <button onClick={() => consolidationFileRef.current?.click()} disabled={consolidationFiles.length >= 12 || consolidating} style={{ height: 38, padding: "0 14px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 7, background: "var(--green-tint)", border: "1px solid var(--green-soft)", color: "var(--green-700)", fontSize: 12.5, fontWeight: 800, opacity: consolidationFiles.length >= 12 || consolidating ? .5 : 1 }}>
+                  <Icon name="upload" size={15} strokeWidth={2.2} />Agregar archivos
+                </button>
+                <input
+                  ref={consolidationFileRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  multiple
+                  style={{ display: "none" }}
+                  onChange={event => {
+                    addConsolidationFiles(Array.from(event.target.files || []));
+                    event.target.value = "";
+                  }}
+                />
+              </div>
+
+              {consolidationFiles.length === 0 ? (
+                <div
+                  onDragOver={event => { event.preventDefault(); setConsolidationDragOver(true); }}
+                  onDragLeave={() => setConsolidationDragOver(false)}
+                  onDrop={event => {
+                    event.preventDefault();
+                    setConsolidationDragOver(false);
+                    addConsolidationFiles(Array.from(event.dataTransfer?.files || []));
+                  }}
+                  onClick={() => consolidationFileRef.current?.click()}
+                  style={{ margin: 14, padding: "48px 24px", borderRadius: 13, border: `2px dashed ${consolidationDragOver ? "var(--green)" : "var(--line)"}`, background: consolidationDragOver ? "var(--green-tint)" : "var(--surface-2)", textAlign: "center", cursor: "pointer", transition: "all .18s" }}
+                >
+                  <div style={{ width: 52, height: 52, borderRadius: 15, display: "grid", placeItems: "center", margin: "0 auto 12px", background: "var(--green-tint)", color: "var(--green-700)" }}>
+                    <Icon name="database" size={23} strokeWidth={1.8} />
+                  </div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800, marginBottom: 5 }}>Arrastra todos los detalles de operaciones</div>
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Empresa, Corpo, VPC u otras carteras · Excel o CSV · hasta 12 archivos</div>
+                </div>
+              ) : (
+                <div>
+                  {consolidationFiles.map((entry, index) => (
+                    <div key={entry.id} style={{ padding: "15px 20px", display: "grid", gridTemplateColumns: "minmax(190px, 1fr) 145px 175px 34px", gap: 10, alignItems: "end", borderBottom: index < consolidationFiles.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+                          <span style={{ width: 34, height: 34, borderRadius: 9, display: "grid", placeItems: "center", flexShrink: 0, background: "var(--surface-2)", color: "var(--green-700)" }}><Icon name="doc" size={16} strokeWidth={1.8} /></span>
+                          <div style={{ minWidth: 0 }}>
+                            <div title={entry.file.name} style={{ fontSize: 12.8, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.file.name}</div>
+                            <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{(entry.file.size / 1024 / 1024).toFixed(1)} MB</div>
+                          </div>
+                        </div>
+                      </div>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Cartera</span>
+                        <select value={entry.portfolioType} onChange={event => updateConsolidationFile(entry.id, { portfolioType: event.target.value })} style={{ height: 36, padding: "0 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700 }}>
+                          {CONSOLIDATION_PORTFOLIOS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        </select>
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Formato del detalle</span>
+                        <select value={entry.schema} onChange={event => updateConsolidationFile(entry.id, { schema: event.target.value })} style={{ height: 36, padding: "0 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700 }}>
+                          {TX_SCHEMA_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        </select>
+                      </label>
+                      <button onClick={() => removeConsolidationFile(entry.id)} title="Quitar archivo" style={{ width: 34, height: 36, borderRadius: 8, display: "grid", placeItems: "center", color: "var(--muted-2)" }}>
+                        <Icon name="trash" size={15} strokeWidth={1.9} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ padding: "16px 20px", borderTop: "1px solid var(--line)", background: "var(--surface-2)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
+                  {consolidationFiles.length
+                    ? `${consolidationFiles.length} archivo${consolidationFiles.length === 1 ? "" : "s"} listo${consolidationFiles.length === 1 ? "" : "s"} · se conservará el origen y tipo de cartera · archivos grandes pueden tardar unos minutos`
+                    : "El consolidado no modifica el dataset activo de Human Edge."}
+                </div>
+                <button onClick={downloadConsolidated} disabled={!consolidationFiles.length || consolidating} style={{ height: 40, padding: "0 17px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 8, background: "var(--green-700)", border: "1px solid var(--green-700)", color: "#fff", fontSize: 12.8, fontWeight: 850, opacity: !consolidationFiles.length || consolidating ? .5 : 1 }}>
+                  <Icon name={consolidating ? "refresh" : "download"} size={16} strokeWidth={2.2} />
+                  {consolidating ? "Consolidando…" : "Descargar consolidado"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "calendar_export" && (
+            <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+              <div style={{ padding: "22px 22px 18px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "flex-start", gap: 14 }}>
+                <div style={{ width: 46, height: 46, borderRadius: 13, display: "grid", placeItems: "center", background: "var(--gold-soft)", color: "var(--gold-600)", flexShrink: 0 }}>
+                  <Icon name="calendar" size={22} strokeWidth={1.9} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <h2 style={{ margin: "0 0 4px", fontSize: 17, fontWeight: 850 }}>Export Calendar Model</h2>
+                  <p style={{ margin: 0, fontSize: 12.6, color: "var(--muted)", lineHeight: 1.5 }}>Genera la matriz auditable con una fila por cada combinación cliente × fecha hábil, usando el detalle de operaciones activo.</p>
+                </div>
+                <span className="pill" style={{ background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 11, fontWeight: 850, flexShrink: 0 }}>27 columnas</span>
+              </div>
+
+              <div style={{ padding: "18px 22px" }}>
+                {[
+                  ["Identificación y predicción", CALENDAR_IDENTITY_COLUMNS],
+                  ["12 features causales", CALENDAR_FEATURE_COLUMNS],
+                  ["Resultados del modelo", CALENDAR_MODEL_COLUMNS],
+                ].map(([label, columns]) => (
+                  <div key={label} style={{ marginBottom: 16 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 850, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 7 }}>{label}</div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {columns.map(column => (
+                        <span key={column} className="mono" style={{ padding: "4px 7px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line-2)", color: "var(--ink-2)", fontSize: 10.5, fontWeight: 650 }}>{column}</span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+
+                <div style={{ display: "flex", alignItems: "flex-end", gap: 11, paddingTop: 2, flexWrap: "wrap" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 750, color: "var(--muted)" }}>Horizonte futuro</span>
+                    <select value={calendarMonths} onChange={event => setCalendarMonths(Number(event.target.value))} style={{ height: 38, minWidth: 130, padding: "0 10px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)", fontSize: 12.5, fontWeight: 700 }}>
+                      {[1, 2, 3, 6].map(months => <option key={months} value={months}>{months} {months === 1 ? "mes" : "meses"}</option>)}
+                    </select>
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 750, color: "var(--muted)" }}>Clientes con actividad</span>
+                    <select value={calendarRecentMonths} onChange={event => setCalendarRecentMonths(Number(event.target.value))} style={{ height: 38, minWidth: 165, padding: "0 10px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)", fontSize: 12.5, fontWeight: 700 }}>
+                      {[3, 6, 12, 24, 0].map(months => <option key={months} value={months}>{months ? `Últimos ${months} meses` : "Todos los clientes"}</option>)}
+                    </select>
+                  </label>
+                  <button
+                    onClick={downloadCalendarModel}
+                    disabled={calendarExporting || dataMode !== "uploaded"}
+                    title={dataMode !== "uploaded" ? "Carga primero un detalle de operaciones" : "Generar matriz cliente por fecha"}
+                    style={{ height: 40, marginLeft: "auto", padding: "0 17px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 8, background: "var(--green-700)", border: "1px solid var(--green-700)", color: "#fff", fontSize: 12.8, fontWeight: 850, opacity: calendarExporting || dataMode !== "uploaded" ? .5 : 1 }}
+                  >
+                    <Icon name={calendarExporting ? "refresh" : "download"} size={16} strokeWidth={2.2} />
+                    {calendarExporting ? "Generando filas…" : "Descargar Calendar Model"}
+                  </button>
+                </div>
+
+                {dataMode !== "uploaded" && (
+                  <div style={{ marginTop: 13, padding: "11px 13px", borderRadius: 10, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 12.3, fontWeight: 650, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <span>Primero carga el detalle que alimentará el modelo.</span>
+                    <button onClick={() => navigate("data", { tab: "transactions" })} style={{ fontSize: 12, fontWeight: 850, color: "var(--gold-600)" }}>Ir a Transacciones</button>
+                  </div>
+                )}
+                {dataMode === "uploaded" && (
+                  <div style={{ marginTop: 11, fontSize: 11.5, color: "var(--muted)" }}>La matriz recalcula cada cliente por día hábil; con carteras grandes la descarga puede tardar algunos minutos.</div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Upload zone */}
+          {!(["consolidation", "calendar_export"].includes(activeTab)) && (
           <div className="card" style={{ padding: 0, overflow: "hidden" }}
             onDragOver={e => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
@@ -455,6 +784,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               )}
             </div>
           </div>
+          )}
 
           {/* Success toast */}
           {uploadSuccess && (
@@ -471,7 +801,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             </div>
           )}
 
-          {modelTraining && (
+          {modelTraining && activeTab === "transactions" && (
             <div className="fade-up" style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", borderRadius: 12, background: "var(--gold-soft)", border: "1px solid var(--gold-200, #f9e4a0)" }}>
               <span className="spin" style={{ display: "inline-flex" }}><Icon name="refresh" size={18} strokeWidth={2} style={{ color: "var(--gold-600)" }} /></span>
               <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--gold-600)" }}>Entrenando modelo IA en segundo plano…</span>
@@ -479,6 +809,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
           )}
 
           {/* File list */}
+          {!(["consolidation", "calendar_export"].includes(activeTab)) && (
           <div className="card" style={{ overflow: "hidden" }}>
             <div style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Archivos cargados</h3>
@@ -522,10 +853,12 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               ))
             )}
           </div>
+          )}
         </div>
 
         {/* Right: Schema info */}
         <div style={{ display: "flex", flexDirection: "column", gap: 18, position: "sticky", top: 20 }}>
+          {!(["consolidation", "calendar_export"].includes(activeTab)) && (
           <div className="card" style={{ padding: 20 }}>
             <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
               <Icon name="info" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
@@ -545,6 +878,90 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               ))}
             </div>
           </div>
+          )}
+
+          {activeTab === "consolidation" && (
+            <>
+              <div className="card" style={{ padding: 20 }}>
+                <h3 style={{ margin: "0 0 13px", fontSize: 15, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Icon name="info" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />Cómo consolida
+                </h3>
+                {[
+                  "Lee cada Excel o CSV por separado.",
+                  "Homologa encabezados y formatos.",
+                  "Conserva solo operaciones de Canal = MD.",
+                  "Agrega tipo_cartera y archivo_origen.",
+                  "Elimina filas exactamente duplicadas.",
+                  "Entrega hojas Consolidado y Resumen.",
+                ].map((text, index) => (
+                  <div key={text} style={{ display: "flex", gap: 9, marginBottom: index === 5 ? 0 : 10, fontSize: 12.3, color: "var(--ink-2)", lineHeight: 1.4 }}>
+                    <span style={{ width: 20, height: 20, borderRadius: 99, display: "grid", placeItems: "center", flexShrink: 0, background: "var(--green-tint)", color: "var(--green-700)", fontSize: 10.5, fontWeight: 850 }}>{index + 1}</span>
+                    <span>{text}</span>
+                  </div>
+                ))}
+              </div>
+              {consolidationResult && (
+                <div className="card fade-up" style={{ padding: 20 }}>
+                  <h3 style={{ margin: "0 0 13px", fontSize: 15, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
+                    <Icon name="check" size={16} strokeWidth={2.3} style={{ color: "var(--green-700)" }} />Último consolidado
+                  </h3>
+                  {[
+                    ["Archivos", consolidationResult.files.toLocaleString()],
+                    ["Filas de origen", consolidationResult.sourceRows.toLocaleString()],
+                    ["Operaciones finales", consolidationResult.rows.toLocaleString()],
+                    ["Clientes únicos", consolidationResult.clients.toLocaleString()],
+                    ["Duplicados retirados", consolidationResult.duplicates.toLocaleString()],
+                  ].map(([label, value]) => (
+                    <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-2)", fontSize: 12.3 }}>
+                      <span style={{ color: "var(--muted)" }}>{label}</span>
+                      <strong>{value}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {activeTab === "calendar_export" && (
+            <>
+              <div className="card" style={{ padding: 20 }}>
+                <h3 style={{ margin: "0 0 13px", fontSize: 15, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Icon name="info" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />Qué genera
+                </h3>
+                {[
+                  "Empieza en el siguiente día hábil después de la última operación.",
+                  "Crea una fila por cliente y fecha hábil.",
+                  "Calcula las 12 features usando solo historia anterior a cada fecha.",
+                  "Expone LogReg, Gradient Boosting y ensemble por separado.",
+                  "Ordena cada fecha mediante ranking_fecha.",
+                  "Entrega una sola hoja llamada Calendario.",
+                ].map((text, index) => (
+                  <div key={text} style={{ display: "flex", gap: 9, marginBottom: index === 5 ? 0 : 10, fontSize: 12.3, color: "var(--ink-2)", lineHeight: 1.4 }}>
+                    <span style={{ width: 20, height: 20, borderRadius: 99, display: "grid", placeItems: "center", flexShrink: 0, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 10.5, fontWeight: 850 }}>{index + 1}</span>
+                    <span>{text}</span>
+                  </div>
+                ))}
+              </div>
+              {calendarExportResult && (
+                <div className="card fade-up" style={{ padding: 20 }}>
+                  <h3 style={{ margin: "0 0 13px", fontSize: 15, fontWeight: 800, display: "flex", alignItems: "center", gap: 8 }}>
+                    <Icon name="check" size={16} strokeWidth={2.3} style={{ color: "var(--green-700)" }} />Último Calendar Model
+                  </h3>
+                  {[
+                    ["Filas cliente × fecha", calendarExportResult.rows.toLocaleString()],
+                    ["Clientes", calendarExportResult.clients.toLocaleString()],
+                    ["Desde", calendarExportResult.start],
+                    ["Hasta", calendarExportResult.end],
+                  ].map(([label, value]) => (
+                    <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "7px 0", borderBottom: "1px solid var(--line-2)", fontSize: 12.3 }}>
+                      <span style={{ color: "var(--muted)" }}>{label}</span>
+                      <strong>{value}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
 
           {activeTab === "rejected" && (
             <div className="card" style={{ padding: 20 }}>
@@ -573,6 +990,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             </div>
           )}
 
+          {!(["consolidation", "calendar_export"].includes(activeTab)) && (
           <div className="card" style={{ padding: 20 }}>
             <h3 style={{ margin: "0 0 12px", fontSize: 15, fontWeight: 700 }}>Plantillas y exportables</h3>
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
@@ -594,6 +1012,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               <Icon name="download" size={16} strokeWidth={2} />Dataset Human Edge compilado Excel
             </button>
           </div>
+          )}
         </div>
       </div>
     </div>

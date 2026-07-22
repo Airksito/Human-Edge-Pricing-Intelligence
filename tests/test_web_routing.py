@@ -47,6 +47,9 @@ console.log(JSON.stringify({
   simulator: hash(parsed('#/simulator/CU%2F1?spread=14.5&product=Forward&volume=2500000&tipo=Venta&junk=x')),
   simulatorInvalid: hash(parsed('#/simulator/CU1?spread=-2&product=Swap&volume=nope')),
   report: hash(parsed('#/reports?target=t1&cutoff=2026-07-13&executive=Ana%20Mar%C3%ADa&run=1&junk=x')),
+  intraday: hash(parsed('#/data?tab=intraday')),
+  consolidation: hash(parsed('#/data?tab=consolidation')),
+  calendarExport: hash(parsed('#/data?tab=calendar_export')),
 }));
 """
         result = subprocess.run(
@@ -67,9 +70,18 @@ console.log(JSON.stringify({
         self.assertEqual("#/simulator/CU%2F1?spread=14.5&product=Forward&volume=2500000", self.routes["simulator"])
         self.assertEqual("#/simulator/CU1", self.routes["simulatorInvalid"])
         self.assertEqual("#/reports?target=t1&cutoff=2026-07-13&executive=Ana+Mar%C3%ADa&run=1", self.routes["report"])
+        self.assertEqual("#/data?tab=intraday", self.routes["intraday"])
+        self.assertEqual("#/data?tab=consolidation", self.routes["consolidation"])
+        self.assertEqual("#/data?tab=calendar_export", self.routes["calendarExport"])
 
 
 class HashRouterWiringTest(unittest.TestCase):
+    def test_data_tabs_allow_intraday_consolidation_and_calendar_export(self):
+        self.assertIn(
+            'data: { tab: ["transactions", "rejected", "intraday", "consolidation", "calendar_export"] }',
+            HE,
+        )
+
     def test_invalid_startup_and_runtime_replace_home(self):
         self.assertIn('if (window.location.hash) return parsed || { view: "home", params: {} };', HE)
         self.assertIn('const route = r || { view: "home", params: {} };', HE)

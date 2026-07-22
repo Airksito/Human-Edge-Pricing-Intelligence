@@ -226,9 +226,19 @@ def _parse_mixed_dates(values: pd.Series) -> pd.Series:
     iso_mask = text.str.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s|T|$)", na=False)
     out = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
     if iso_mask.any():
-        out.loc[iso_mask] = pd.to_datetime(values.loc[iso_mask], errors="coerce", dayfirst=False)
+        out.loc[iso_mask] = pd.to_datetime(
+            values.loc[iso_mask],
+            errors="coerce",
+            dayfirst=False,
+            format="mixed",
+        )
     if (~iso_mask).any():
-        out.loc[~iso_mask] = pd.to_datetime(values.loc[~iso_mask], errors="coerce", dayfirst=True)
+        out.loc[~iso_mask] = pd.to_datetime(
+            values.loc[~iso_mask],
+            errors="coerce",
+            dayfirst=True,
+            format="mixed",
+        )
     return out
 
 

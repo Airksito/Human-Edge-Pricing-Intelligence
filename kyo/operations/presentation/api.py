@@ -5,6 +5,7 @@ import logging
 import math
 import re
 from datetime import datetime
+from fastapi.concurrency import run_in_threadpool
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response
 
@@ -18,6 +19,9 @@ from kyo.operations.domain import catalog
 
 router = APIRouter()
 logger = logging.getLogger("kyo.api.data")
+MAX_CONSOLIDATION_FILES = 12
+MAX_CONSOLIDATION_FILE_BYTES = 50 * 1024 * 1024
+MAX_CONSOLIDATION_TOTAL_BYTES = 250 * 1024 * 1024
 
 
 @router.post("/api/data/upload")
@@ -47,6 +51,83 @@ async def upload(
 @router.get("/api/data/upload-status")
 async def upload_status():
     return app_state.to_status_dict()
+
+
+@router.post("/api/data/consolidate")
+async def consolidate_operations(
+    files: list[UploadFile] = File(...),
+    portfolio_types: list[str] = Form(...),
+    schemas: list[str] = Form(...),
+):
+    """Normaliza varios detalles y devuelve un solo Excel consolidado."""
+    if not 1 <= len(files) <= MAX_CONSOLIDATION_FILES:
+        raise HTTPException(
+            400,
+            f"Se permiten entre 1 y {MAX_CONSOLIDATION_FILES} archivos.",
+        )
+    if len(portfolio_types) != len(files) or len(schemas) != len(files):
+        raise HTTPException(
+            400,
+            "Cada archivo debe tener un tipo de cartera y un formato.",
+        )
+
+    sources: list[tuple[bytes, str, str, str]] = []
+    total_bytes = 0
+    for file, portfolio_type, schema in zip(
+        files, portfolio_types, schemas
+    ):
+        content = await file.read()
+        if len(content) > MAX_CONSOLIDATION_FILE_BYTES:
+            raise HTTPException(
+                413,
+                f"{file.filename}: supera el máximo de 50 MB.",
+            )
+        total_bytes += len(content)
+        if total_bytes > MAX_CONSOLIDATION_TOTAL_BYTES:
+            raise HTTPException(
+                413,
+                "El conjunto de archivos supera el máximo de 250 MB.",
+            )
+        sources.append((
+            content,
+            file.filename or "detalle_operaciones.xlsx",
+            portfolio_type,
+            schema,
+        ))
+
+    try:
+        from kyo.operations.application.consolidation import (
+            consolidate_operation_files,
+        )
+
+        result = await run_in_threadpool(
+            consolidate_operation_files, sources
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("operations consolidation failed")
+        raise HTTPException(
+            500, f"No se pudo consolidar: {exc}"
+        ) from exc
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M")
+    filename = f"detalle_operaciones_consolidado_{stamp}.xlsx"
+    return Response(
+        content=result.workbook,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Consolidated-Rows": str(result.rows),
+            "X-Source-Rows": str(result.source_rows),
+            "X-Source-Files": str(result.files),
+            "X-Duplicates-Removed": str(result.duplicates_removed),
+            "X-Unique-Clients": str(result.clients),
+        },
+    )
 
 
 @router.get("/api/data/upload-history")

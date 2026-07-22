@@ -1,15 +1,23 @@
 from datetime import date
 import ast
+import asyncio
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
 
+from kyo.forecasting.application.detailed_export import (
+    EXPORT_COLUMNS as APP_EXPORT_COLUMNS,
+    build_detailed_calendar_workbook,
+)
 from kyo.forecasting.application.service import (
     FEATURES,
     predict_featured_calendar_detailed,
     train_featured_models,
 )
+from kyo.forecasting.presentation.api import export_detailed_calendar
+from kyo.shared.application.state import DataStatus, app_state
 
 
 def _operations() -> pd.DataFrame:
@@ -123,6 +131,50 @@ def test_export_calendar_is_a_single_detailed_sheet(tmp_path):
     ).abs().max() < 1e-12
 
 
+def test_data_tab_calendar_export_preserves_the_27_columns(tmp_path):
+    clean = _operations()
+    model = train_featured_models(clean, incremental=False, persist=False)
+    predictions = predict_featured_calendar_detailed(
+        clean, model, date(2026, 6, 1), date(2026, 6, 5), recent_months=6
+    )
+    output = tmp_path / "calendar_data_tab.xlsx"
+    output.write_bytes(build_detailed_calendar_workbook(predictions))
+
+    workbook = pd.ExcelFile(output)
+    assert workbook.sheet_names == ["Calendario"]
+    exported = pd.read_excel(output, sheet_name="Calendario")
+    assert exported.columns.tolist() == APP_EXPORT_COLUMNS
+    assert len(APP_EXPORT_COLUMNS) == 27
+    assert len(exported) == len(predictions)
+    assert set(exported["clasificacion_50"]) <= {
+        "Probable", "No probable"
+    }
+
+
+def test_data_tab_calendar_endpoint_reports_rows_and_range():
+    clean = _operations()
+    model = train_featured_models(clean, incremental=False, persist=False)
+    app_state.reset()
+    try:
+        app_state.clean = clean
+        app_state.featured_model = model
+        app_state.data_status = DataStatus.READY
+        response = asyncio.run(
+            export_detailed_calendar(months=1, recent_months=6)
+        )
+
+        assert response.headers["x-calendar-start"] == "2026-06-01"
+        assert int(response.headers["x-calendar-rows"]) > 0
+        assert int(response.headers["x-calendar-clients"]) == 2
+        exported = pd.read_excel(
+            BytesIO(response.body), sheet_name="Calendario"
+        )
+        assert len(exported) == int(response.headers["x-calendar-rows"])
+        assert exported.columns.tolist() == APP_EXPORT_COLUMNS
+    finally:
+        app_state.reset()
+
+
 def test_standalone_export_maps_empresa_columns_by_position(tmp_path):
     path = (
         Path(__file__).resolve().parents[1]
@@ -198,3 +250,22 @@ def test_default_input_ignores_excel_temporary_lock_file(tmp_path):
     module.INPUT_DIR = tmp_path
 
     assert module._default_input() == real
+
+
+def test_default_input_prefers_configured_empresa_file(tmp_path):
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "tools" / "calendar_model_export" / "export_calendar_model.py"
+    )
+    spec = importlib.util.spec_from_file_location("configured_file_export", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    empresa = tmp_path / module.FILES["Empresa"]
+    empresa.write_bytes(b"empresa")
+    (tmp_path / "otro_mas_reciente.xlsx").write_bytes(b"otro")
+    module.INPUT_DIR = tmp_path
+
+    assert module._default_input() == empresa
+    assert module._default_input("Empresa") == empresa

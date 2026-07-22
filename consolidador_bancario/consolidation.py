@@ -1,0 +1,505 @@
+"""Motor independiente para inspeccionar y consolidar operaciones FX."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from io import BytesIO
+import math
+import re
+import unicodedata
+
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+
+PORTFOLIO_LABELS = {
+    "empresa": "Empresa",
+    "corporativa": "Corporativa",
+    "vpc": "VPC",
+    "banca_negocio": "Banca Negocio",
+    "otra": "Otra",
+}
+VALID_SCHEMAS = {"auto", "empresa_corporativa", "banca_negocio"}
+MAX_FILE_BYTES = 60 * 1024 * 1024
+
+COLUMN_MAP = {
+    "fecha laboral": "fecha_laboral",
+    "feclaboral": "fecha_laboral",
+    "fecha operacion": "fecha_laboral",
+    "fecha de operacion": "fecha_laboral",
+    "fecha": "fecha_laboral",
+    "codigo unico": "cu",
+    "cod unico": "cu",
+    "codunico": "cu",
+    "cu": "cu",
+    "nombre cliente": "nombre_cliente",
+    "nombre del cliente": "nombre_cliente",
+    "nomcclie": "nombre_cliente",
+    "cliente": "nombre_cliente",
+    "producto": "producto",
+    "tipo transaccion": "producto",
+    "moneda": "moneda",
+    "par": "moneda",
+    "tipo ope": "tipo_ope",
+    "tipo op": "tipo_ope",
+    "tipo operacion": "tipo_ope",
+    "compra venta": "tipo_ope",
+    "volumen usd": "volumen_usd",
+    "monto usd": "volumen_usd",
+    "importe usd": "volumen_usd",
+    "notional usd": "volumen_usd",
+    "spread": "spread",
+    "spread bps": "spread",
+    "canal": "canal",
+    "canal de atencion": "canal",
+    "canal atencion": "canal",
+    "ticket": "ticket",
+    "numero ticket": "ticket",
+    "trader": "trader",
+    "cartera actual": "cartera",
+    "trader cartera actual": "cartera",
+    "cartera": "cartera",
+    "nivel 1": "cartera",
+    "ejecutivo": "ejecutivo",
+    "sectorista": "ejecutivo",
+    "doc ruc": "doc_ruc",
+    "ruc": "doc_ruc",
+    "cod murex": "cod_murex",
+    "num ope": "num_ope",
+    "usd pen": "usd_pen",
+    "tc": "usd_pen",
+    "tipo de cambio": "usd_pen",
+    "hora": "hora",
+}
+
+REQUIRED_COLUMNS = ("fecha_laboral", "cu", "volumen_usd", "spread", "canal")
+CORE_COLUMNS = [
+    "tipo_cartera",
+    "archivo_origen",
+    "fecha_laboral",
+    "cu",
+    "nombre_cliente",
+    "producto",
+    "moneda",
+    "tipo_ope",
+    "volumen_usd",
+    "spread",
+    "canal",
+    "ticket",
+    "trader",
+    "cartera",
+    "ejecutivo",
+]
+
+NEGOCIO_MARKERS = {
+    "doc ruc", "canal de atencion", "cod murex", "num ope",
+    "fecha cam", "tipo transaccion", "nivel 1", "nivel 2", "nivel 3",
+}
+
+
+@dataclass(slots=True)
+class NormalizedSource:
+    frame: pd.DataFrame
+    source_rows: int
+    detected_schema: str
+    header_row: int
+    sheet_name: str
+    warnings: list[str]
+
+
+@dataclass(slots=True)
+class ConsolidationResult:
+    workbook: bytes
+    files: int
+    source_rows: int
+    rows: int
+    clients: int
+    duplicates_removed: int
+
+
+def inspect_operation_file(content: bytes, filename: str, schema: str = "auto") -> dict:
+    normalized = normalize_source(content, filename, schema)
+    dates = normalized.frame.get("fecha_laboral", pd.Series(dtype="datetime64[ns]")).dropna()
+    return {
+        "filename": filename,
+        "sourceRows": normalized.source_rows,
+        "validRows": len(normalized.frame),
+        "detectedSchema": normalized.detected_schema,
+        "headerRow": normalized.header_row + 1,
+        "sheetName": normalized.sheet_name,
+        "columns": list(normalized.frame.columns),
+        "dateStart": dates.min().date().isoformat() if not dates.empty else None,
+        "dateEnd": dates.max().date().isoformat() if not dates.empty else None,
+        "warnings": normalized.warnings,
+        "suggestedPortfolio": suggest_portfolio(filename),
+    }
+
+
+def consolidate_operation_files(
+    sources: list[tuple[bytes, str, str, str]],
+) -> ConsolidationResult:
+    if not sources:
+        raise ValueError("Agrega al menos un detalle de operaciones.")
+    if len(sources) > 30:
+        raise ValueError("Puedes consolidar hasta 30 archivos por descarga.")
+
+    frames: list[pd.DataFrame] = []
+    summaries: list[dict] = []
+    total_source_rows = 0
+
+    for content, filename, portfolio_type, schema in sources:
+        portfolio_key = str(portfolio_type or "").strip().lower()
+        if portfolio_key not in PORTFOLIO_LABELS:
+            raise ValueError(f"{filename}: selecciona un tipo de cartera válido.")
+        normalized = normalize_source(content, filename, schema)
+        frame = normalized.frame.copy()
+        frame.insert(0, "archivo_origen", filename)
+        frame.insert(0, "tipo_cartera", PORTFOLIO_LABELS[portfolio_key])
+        frames.append(frame)
+        total_source_rows += normalized.source_rows
+        summaries.append({
+            "tipo_cartera": PORTFOLIO_LABELS[portfolio_key],
+            "archivo": filename,
+            "hoja": normalized.sheet_name,
+            "fila_encabezado": normalized.header_row + 1,
+            "formato_detectado": normalized.detected_schema,
+            "filas_origen": normalized.source_rows,
+            "filas_consolidadas": len(frame),
+            "advertencias": " · ".join(normalized.warnings),
+        })
+
+    consolidated = pd.concat(frames, ignore_index=True, sort=False)
+    data_columns = [column for column in consolidated.columns if column != "archivo_origen"]
+    before = len(consolidated)
+    consolidated = consolidated.drop_duplicates(subset=data_columns, keep="first")
+    duplicates_removed = before - len(consolidated)
+
+    ordered = [column for column in CORE_COLUMNS if column in consolidated.columns]
+    ordered += [column for column in consolidated.columns if column not in ordered]
+    consolidated = consolidated[ordered]
+    sort_columns = [c for c in ("fecha_laboral", "tipo_cartera", "cu") if c in consolidated]
+    if sort_columns:
+        consolidated = consolidated.sort_values(sort_columns, kind="stable")
+    consolidated = consolidated.reset_index(drop=True)
+
+    clients = int(consolidated["cu"].nunique()) if "cu" in consolidated else 0
+    totals = {
+        "generado_en": datetime.now().isoformat(timespec="seconds"),
+        "archivos": len(sources),
+        "filas_origen": total_source_rows,
+        "operaciones_finales": len(consolidated),
+        "clientes_unicos": clients,
+        "duplicados_eliminados": duplicates_removed,
+    }
+    workbook = build_workbook(consolidated, summaries, totals)
+    return ConsolidationResult(
+        workbook=workbook,
+        files=len(sources),
+        source_rows=total_source_rows,
+        rows=len(consolidated),
+        clients=clients,
+        duplicates_removed=duplicates_removed,
+    )
+
+
+def normalize_source(content: bytes, filename: str, schema: str = "auto") -> NormalizedSource:
+    if not content:
+        raise ValueError(f"{filename}: el archivo está vacío.")
+    if len(content) > MAX_FILE_BYTES:
+        raise ValueError(f"{filename}: supera el máximo de 60 MB.")
+    schema = str(schema or "auto").strip().lower()
+    if schema not in VALID_SCHEMAS:
+        raise ValueError(f"{filename}: formato seleccionado no válido.")
+
+    raw, sheet_name, header_row = load_best_table(content, filename)
+    source_rows = len(raw)
+    detected_schema = detect_schema(raw.columns)
+    if schema == "banca_negocio" and detected_schema != "banca_negocio":
+        raise ValueError(
+            f"{filename}: no parece un archivo de Banca Negocio. Usa Automático o revisa el archivo."
+        )
+    if schema == "empresa_corporativa" and detected_schema == "banca_negocio":
+        raise ValueError(
+            f"{filename}: parece Banca Negocio. Usa Automático o selecciona ese formato."
+        )
+
+    warnings: list[str] = []
+    frame = rename_columns(raw, warnings)
+    missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
+    if missing:
+        pretty = ", ".join(missing)
+        raise ValueError(f"{filename}: faltan columnas requeridas: {pretty}.")
+
+    frame = coerce_types(frame, warnings)
+    channel_key = frame["canal"].apply(normalize_channel)
+    keep_md = channel_key.apply(is_md_channel)
+    removed_channel = int((~keep_md).sum())
+    if removed_channel:
+        warnings.append(f"{removed_channel} filas fuera de Mesa de Dinero")
+    frame = frame.loc[keep_md].copy()
+    frame["canal"] = "Mesa de dinero"
+
+    before_invalid = len(frame)
+    frame = frame[
+        frame["fecha_laboral"].notna()
+        & frame["cu"].notna()
+        & (frame["volumen_usd"].fillna(0) > 0)
+    ].copy()
+    invalid = before_invalid - len(frame)
+    if invalid:
+        warnings.append(f"{invalid} filas inválidas")
+    if frame.empty:
+        raise ValueError(f"{filename}: no quedaron operaciones válidas de Mesa de Dinero.")
+
+    frame = normalize_products_and_pairs(frame).reset_index(drop=True)
+    return NormalizedSource(
+        frame=frame,
+        source_rows=source_rows,
+        detected_schema=detected_schema,
+        header_row=header_row,
+        sheet_name=sheet_name,
+        warnings=warnings,
+    )
+
+
+def load_best_table(content: bytes, filename: str) -> tuple[pd.DataFrame, str, int]:
+    lower = filename.lower()
+    if lower.endswith(".csv"):
+        return load_csv(content)
+    if not lower.endswith((".xlsx", ".xls", ".xlsm")):
+        raise ValueError(f"{filename}: formato no soportado. Usa .xlsx, .xls, .xlsm o .csv.")
+    try:
+        book = pd.ExcelFile(BytesIO(content))
+    except Exception as exc:
+        raise ValueError(f"{filename}: no se pudo abrir el Excel ({exc}).") from exc
+
+    best: tuple[int, pd.DataFrame, str, int] | None = None
+    for sheet_name in book.sheet_names:
+        try:
+            preview = book.parse(sheet_name=sheet_name, header=None, nrows=20)
+            header_row, score = find_header_row(preview)
+            frame = book.parse(sheet_name=sheet_name, header=header_row)
+            candidate = (score, frame, str(sheet_name), header_row)
+            if best is None or candidate[0] > best[0]:
+                best = candidate
+        except Exception:
+            continue
+    if best is None:
+        raise ValueError(f"{filename}: no se encontró una hoja legible.")
+    _, frame, sheet_name, header_row = best
+    return clean_raw_frame(frame), sheet_name, header_row
+
+
+def load_csv(content: bytes) -> tuple[pd.DataFrame, str, int]:
+    best: tuple[int, pd.DataFrame, int] | None = None
+    for encoding in ("utf-8-sig", "latin-1", "cp1252"):
+        for separator in (",", ";", "\t", "|"):
+            try:
+                preview = pd.read_csv(
+                    BytesIO(content), sep=separator, encoding=encoding,
+                    header=None, nrows=20, dtype=str,
+                )
+                if preview.shape[1] < 3:
+                    continue
+                header_row, score = find_header_row(preview)
+                frame = pd.read_csv(
+                    BytesIO(content), sep=separator, encoding=encoding,
+                    header=header_row, decimal="," if separator == ";" else ".",
+                )
+                candidate = (score, frame, header_row)
+                if best is None or candidate[0] > best[0]:
+                    best = candidate
+            except Exception:
+                continue
+    if best is None:
+        raise ValueError("No se pudo leer el CSV. Prueba guardándolo como .xlsx.")
+    _, frame, header_row = best
+    return clean_raw_frame(frame), "CSV", header_row
+
+
+def find_header_row(preview: pd.DataFrame) -> tuple[int, int]:
+    best_row, best_score = 0, -1
+    known = set(COLUMN_MAP)
+    for index, row in preview.iterrows():
+        keys = {column_key(value) for value in row.tolist() if pd.notna(value)}
+        score = len(keys & known)
+        if score > best_score:
+            best_row, best_score = int(index), score
+    return best_row, best_score
+
+
+def clean_raw_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    frame = frame.dropna(axis=0, how="all").dropna(axis=1, how="all")
+    frame = frame.loc[:, ~frame.columns.duplicated(keep="first")]
+    return frame.reset_index(drop=True)
+
+
+def rename_columns(frame: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
+    renamed = frame.rename(columns={c: COLUMN_MAP.get(column_key(c), c) for c in frame.columns})
+    if renamed.columns.duplicated().any():
+        keep_indexes: list[int] = []
+        chosen: dict[str, int] = {}
+        for index, name in enumerate(renamed.columns):
+            non_null = int(renamed.iloc[:, index].notna().sum())
+            if name not in chosen:
+                chosen[name] = index
+                keep_indexes.append(index)
+            elif non_null > int(renamed.iloc[:, chosen[name]].notna().sum()):
+                keep_indexes[keep_indexes.index(chosen[name])] = index
+                chosen[name] = index
+        renamed = renamed.iloc[:, sorted(keep_indexes)]
+        warnings.append("Se resolvieron columnas equivalentes duplicadas")
+    return renamed
+
+
+def coerce_types(frame: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
+    frame = frame.copy()
+    frame["fecha_laboral"] = parse_dates(frame["fecha_laboral"])
+    for column in ("volumen_usd", "spread", "usd_pen"):
+        if column in frame:
+            frame[column] = parse_numbers(frame[column])
+    for column in frame.select_dtypes(include=["object", "string"]).columns:
+        frame[column] = frame[column].astype("string").str.strip().replace({"": pd.NA})
+    frame["cu"] = frame["cu"].apply(format_cu)
+    return frame
+
+
+def parse_dates(values: pd.Series) -> pd.Series:
+    text = values.astype(str).str.strip()
+    iso = text.str.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", na=False)
+    result = pd.Series(pd.NaT, index=values.index, dtype="datetime64[ns]")
+    if iso.any():
+        result.loc[iso] = pd.to_datetime(values.loc[iso], errors="coerce", dayfirst=False)
+    if (~iso).any():
+        result.loc[~iso] = pd.to_datetime(values.loc[~iso], errors="coerce", dayfirst=True)
+    return result
+
+
+def parse_numbers(values: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(values):
+        return pd.to_numeric(values, errors="coerce")
+    text = values.astype(str).str.strip().str.replace(r"[^0-9,.-]", "", regex=True)
+    european = text.str.match(r"^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$", na=False)
+    text.loc[european] = text.loc[european].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+    text.loc[~european] = text.loc[~european].str.replace(",", "", regex=False)
+    return pd.to_numeric(text, errors="coerce")
+
+
+def format_cu(value):
+    if pd.isna(value):
+        return None
+    text = str(value).strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text.zfill(7) if text.isdigit() and len(text) < 7 else text or None
+
+
+def normalize_products_and_pairs(frame: pd.DataFrame) -> pd.DataFrame:
+    if "producto" in frame:
+        products = frame["producto"].astype("string").str.strip().str.lower()
+        mapping = {
+            "spot": "Spot", "fx spot": "Spot", "trading": "Spot",
+            "forward": "Forward", "fx forward": "Forward", "swap": "Swap",
+        }
+        frame["producto"] = products.map(mapping).fillna(frame["producto"])
+        frame = frame[~products.isin({"opciones", "irs", "ndf"}).fillna(False)]
+    if "moneda" in frame:
+        frame["moneda"] = frame["moneda"].apply(
+            lambda v: "EUR/PEN" if "EUR" in str(v).upper() else "USD/PEN"
+        )
+    return frame
+
+
+def detect_schema(columns) -> str:
+    keys = {column_key(c) for c in columns}
+    return "banca_negocio" if len(keys & NEGOCIO_MARKERS) >= 2 else "empresa_corporativa"
+
+
+def suggest_portfolio(filename: str) -> str:
+    key = column_key(filename)
+    if "negocio" in key:
+        return "banca_negocio"
+    if "corpo" in key:
+        return "corporativa"
+    if "vpc" in key:
+        return "vpc"
+    if "empresa" in key:
+        return "empresa"
+    return "otra"
+
+
+def column_key(value: object) -> str:
+    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^a-zA-Z0-9]+", " ", text).strip().lower()
+    return re.sub(r"\s+", " ", text)
+
+
+def normalize_channel(value: object) -> str:
+    return column_key(value).upper()
+
+
+def is_md_channel(value: str) -> bool:
+    tokens = set(value.split())
+    return value == "MD" or "MD" in tokens or "MESA DE DINERO" in value
+
+
+def build_workbook(consolidated: pd.DataFrame, summaries: list[dict], totals: dict) -> bytes:
+    output = BytesIO()
+    workbook = Workbook(write_only=True)
+    consolidated_sheet = workbook.create_sheet("Consolidado")
+    consolidated_sheet.freeze_panes = "A2"
+    set_widths(consolidated_sheet, consolidated)
+    append_header(consolidated_sheet, list(consolidated.columns))
+    for row in consolidated.itertuples(index=False, name=None):
+        consolidated_sheet.append([excel_value(value) for value in row])
+    if len(consolidated.columns):
+        last = get_column_letter(len(consolidated.columns))
+        consolidated_sheet.auto_filter.ref = f"A1:{last}{len(consolidated) + 1}"
+
+    summary_frame = pd.DataFrame(summaries)
+    summary_sheet = workbook.create_sheet("Resumen")
+    append_header(summary_sheet, list(totals.keys()))
+    summary_sheet.append(list(totals.values()))
+    summary_sheet.append([])
+    append_header(summary_sheet, list(summary_frame.columns))
+    for row in summary_frame.itertuples(index=False, name=None):
+        summary_sheet.append([excel_value(value) for value in row])
+    set_widths(summary_sheet, summary_frame)
+    workbook.save(output)
+    return output.getvalue()
+
+
+def append_header(sheet, headers: list[str]) -> None:
+    cells = []
+    for header in headers:
+        cell = WriteOnlyCell(sheet, value=header)
+        cell.fill = PatternFill("solid", fgColor="038539")
+        cell.font = Font(color="FFFFFF", bold=True, size=9)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cells.append(cell)
+    sheet.append(cells)
+
+
+def set_widths(sheet, frame: pd.DataFrame) -> None:
+    for index, column in enumerate(frame.columns, 1):
+        sample = [str(column), *[str(v) for v in frame[column].head(200).dropna().tolist()]]
+        sheet.column_dimensions[get_column_letter(index)].width = min(max(max(map(len, sample), default=10) + 2, 12), 42)
+
+
+def excel_value(value):
+    if value is None or value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    if hasattr(value, "to_pydatetime"):
+        return value.to_pydatetime()
+    if hasattr(value, "item"):
+        try:
+            return value.item()
+        except (TypeError, ValueError):
+            return value
+    return value

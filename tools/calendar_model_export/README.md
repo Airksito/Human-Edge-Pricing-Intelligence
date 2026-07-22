@@ -51,15 +51,38 @@ python -m venv .venv
 
 ## Uso rápido
 
-Coloca el detalle de operaciones en `inputs/` y ejecuta desde la raíz:
+Al inicio de `export_calendar_model.py` se encuentra el bloque editable de
+configuración:
+
+```python
+folderPath = Path(r"C:\ruta\a\inputs")
+
+FILES = {
+    "Empresa": "Detalle de Operaciones_Empresa.xlsx",
+    "Corpo": "Detalle de Operaciones_Corpo.xlsx",
+    "VPC": "Clientes-VPC.xlsx",
+}
+```
+
+Se puede seleccionar un archivo configurado por su nombre:
+
+```bash
+python export_calendar_model.py --file-key Empresa
+python export_calendar_model.py --file-key Corpo
+python export_calendar_model.py --file-key VPC
+```
+
+También se puede colocar el detalle de operaciones en `inputs/` y ejecutar
+desde la raíz:
 
 ```bash
 .venv/bin/python tools/calendar_model_export/export_calendar_model.py
 ```
 
-Sin argumentos se usa el archivo `.xlsx`, `.xls` o `.csv` más reciente de
-`inputs/`, ignorando archivos temporales de Excel que empiecen por `~$`, y el
-resultado se guarda automáticamente en `outputs/`.
+Sin argumentos se intenta usar primero `DEFAULT_FILE_KEY` de la carpeta
+configurada. Si no está disponible, se usa el archivo `.xlsx`, `.xls` o `.csv`
+más reciente de `inputs/`, ignorando archivos temporales de Excel que empiecen
+por `~$`. El resultado se guarda automáticamente en `outputs/`.
 
 También se puede indicar un archivo y una ventana:
 
