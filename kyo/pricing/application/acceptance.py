@@ -1,0 +1,176 @@
+"""application/acceptance.py — Probabilidad de aceptación calibrada por datos.
+
+Aprende P(acepta) de la tabla `quotes` (campo `estado` como etiqueta). Modos,
+seleccionados por volumen de datos etiquetados (ambas clases presentes):
+
+- "ml":                 regresión logística multi-feature (>= ACCEPT_ML_MIN_LABELED).
+- "heuristica_calibrada": logístico 1-D sobre el gap vs benchmark, con ajuste
+                          por cliente (shrinkage) (>= ACCEPT_CALIB_MIN_LABELED).
+- "heuristica_base":    la heurística fija de service.py (sin datos suficientes).
+
+`fit_acceptance_model` produce un `model_state` dict que se guarda en app_state.
+`acceptance_probability` lo consume. Nunca lanza: ante fallo/falta de datos cae
+al modo base, idéntico al comportamiento histórico.
+"""
+from __future__ import annotations
+
+import math
+
+from kyo import settings as config
+
+_ACCEPT_STATES = {"aceptada", "ejecutado", "negociada"}
+_REJECT_STATES = {"rechazada"}
+
+
+def label_of(estado) -> int | None:
+    s = str(estado or "").strip().lower()
+    if s in _ACCEPT_STATES:
+        return 1
+    if s in _REJECT_STATES:
+        return 0
+    return None
+
+
+def _clamp(v, lo=0.05, hi=0.95):
+    return max(lo, min(hi, v))
+
+
+def _sigmoid(z: float) -> float:
+    if z < -60:
+        return 0.0
+    if z > 60:
+        return 1.0
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def _gap(spread: float, benchmark: float) -> float:
+    return float(spread) - float(benchmark or 0.0)
+
+
+def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
+    v = (lookup or {}).get(str(cu)) if cu is not None else None
+    if v is None:
+        v = (lookup or {}).get(cu)
+    return float(v) if v not in (None, "") else float(portfolio_median or 20.0)
+
+
+def _prepare_rows(quotes, lookup, portfolio_median):
+    """Filas etiquetadas con (label, gap, spread, cu, features crudas)."""
+    rows = []
+    for q in quotes or []:
+        y = label_of(q.get("estado"))
+        if y is None:
+            continue
+        estado = str(q.get("estado") or "").lower()
+        spread = q.get("contraoferta") if estado == "negociada" else q.get("spread")
+        if spread in (None, ""):
+            continue
+        try:
+            spread = float(spread)
+        except (TypeError, ValueError):
+            continue
+        bench = _bench_for(q.get("cu"), lookup, portfolio_median)
+        rows.append({
+            "y": y, "cu": str(q.get("cu")), "spread": spread,
+            "gap": _gap(spread, bench),
+            "volumen_usd": q.get("volumen_usd"), "producto": q.get("producto"),
+            "tipo": q.get("tipo"), "spread_competidor": q.get("spread_competidor"),
+        })
+    return rows
+
+
+def _fit_1d_logistic(xs, ys, iters=200, lr=0.05):
+    """Descenso de gradiente simple para P=sigmoid(a+b*x). Devuelve (a, b)."""
+    a, b = 0.0, 0.0
+    n = len(xs)
+    if n == 0:
+        return a, b
+    mx = sum(xs) / n
+    sx = (sum((x - mx) ** 2 for x in xs) / n) ** 0.5 or 1.0
+    zs = [(x - mx) / sx for x in xs]  # estandarizar para estabilidad
+    for _ in range(iters):
+        ga = gb = 0.0
+        for z, y in zip(zs, ys):
+            p = _sigmoid(a + b * z)
+            ga += (p - y)
+            gb += (p - y) * z
+        a -= lr * ga / n
+        b -= lr * gb / n
+    # des-estandarizar: a' = a - b*mx/sx ; b' = b/sx
+    return a - b * mx / sx, b / sx
+
+
+def _client_offsets(rows, a, b, k):
+    """Ajuste (offset de logit) por cliente con shrinkage hacia 0."""
+    from collections import defaultdict
+    agg = defaultdict(lambda: [0.0, 0])  # cu -> [suma_residuo, n]
+    for r in rows:
+        p = _sigmoid(a + b * r["gap"])
+        agg[r["cu"]][0] += (r["y"] - p)
+        agg[r["cu"]][1] += 1
+    offsets = {}
+    for cu, (resid, n) in agg.items():
+        offsets[cu] = (resid / (n + k)) * 4.0  # residuo medio -> escala de logit
+    return offsets
+
+
+def fit_acceptance_model(quotes, client_median_lookup, portfolio_median) -> dict:
+    """Devuelve model_state. Nunca lanza."""
+    base = {"mode": "heuristica_base", "n_labeled": 0}
+    try:
+        rows = _prepare_rows(quotes, client_median_lookup, portfolio_median)
+        n = len(rows)
+        n_pos = sum(r["y"] for r in rows)
+        n_neg = n - n_pos
+        if n < config.ACCEPT_CALIB_MIN_LABELED or n_pos == 0 or n_neg == 0:
+            return {**base, "n_labeled": n}
+
+        if n >= config.ACCEPT_ML_MIN_LABELED:
+            ml = _fit_ml(rows)
+            if ml is not None:
+                return {"mode": "ml", "n_labeled": n, "ml": ml,
+                        "client_counts": _counts(rows)}
+
+        a, b = _fit_1d_logistic([r["gap"] for r in rows], [r["y"] for r in rows])
+        offsets = _client_offsets(rows, a, b, config.ACCEPT_SHRINK_K)
+        return {"mode": "heuristica_calibrada", "n_labeled": n,
+                "a": a, "b": b, "client_offsets": offsets,
+                "client_counts": _counts(rows)}
+    except Exception:
+        return base
+
+
+def _counts(rows) -> dict:
+    from collections import Counter
+    return dict(Counter(r["cu"] for r in rows))
+
+
+def _fit_ml(rows):
+    """Placeholder — implementado en Task 5."""
+    return None
+
+
+def acceptance_probability(profile: dict, offer: dict, benchmark: float,
+                           model_state: dict | None) -> float:
+    """P(acepta) en [0.05, 0.95]. Cae a la heurística base ante cualquier duda."""
+    state = model_state or {}
+    mode = state.get("mode", "heuristica_base")
+    try:
+        if mode == "ml":
+            return _predict_ml(profile, offer, benchmark, state)
+        if mode == "heuristica_calibrada":
+            spread = float(offer.get("proposed_spread", 0.0))
+            gap = _gap(spread, benchmark)
+            z = state["a"] + state["b"] * gap
+            cu = str(profile.get("cu")) if profile.get("cu") is not None else None
+            z += state.get("client_offsets", {}).get(cu, 0.0)
+            return _clamp(_sigmoid(z))
+    except Exception:
+        pass
+    from kyo.pricing.domain.service import calculate_acceptance_probability
+    return calculate_acceptance_probability(profile, offer, benchmark)
+
+
+def _predict_ml(profile, offer, benchmark, state):
+    """Placeholder — implementado en Task 5."""
+    raise NotImplementedError
