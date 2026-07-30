@@ -1,4 +1,4 @@
-# Cotizador auto-calibrado por datos — Diseño
+`# Cotizador auto-calibrado por datos — Diseño
 
 Fecha: 2026-07-24
 Contexto: KYO2 · dominio de pricing FX (USD/PEN)

@@ -263,14 +263,18 @@ Reemplazar `generate_spread_scenarios` (líneas 128-144) por:
 
 ```python
 def generate_spread_scenarios(client_profile: dict, offer: dict,
-                              benchmark_spread=None, model_state=None) -> list:
+                              benchmark_spread=None, prob_fn=None) -> list:
     amount = float(offer.get("amount_usd", 0.0))
     bench  = _benchmark(client_profile, benchmark_spread, offer.get("portfolio_median"))
+    # prob_fn: callable(profile, offer, bench) -> float. Se inyecta desde la capa
+    # de aplicación/presentación (que conoce el modelo calibrado). El dominio
+    # NUNCA importa de application/ (lo prohíbe tests/test_architecture.py).
+    fn = prob_fn or calculate_acceptance_probability
     candidates = spread_candidates(client_profile, bench)
     out = []
     for spread in candidates:
         trial = {**offer, "proposed_spread": spread, "benchmark_spread": bench}
-        prob  = _prob_for(client_profile, trial, bench, model_state)
+        prob  = fn(client_profile, trial, bench)
         rev   = calculate_expected_revenue(amount, spread, prob)
         out.append({
             "spread": spread, "probability": prob,
@@ -281,30 +285,43 @@ def generate_spread_scenarios(client_profile: dict, offer: dict,
             "above_history": spread > client_profile.get("max_spread", bench),
         })
     return out
+```
 
+**Nota de arquitectura:** el diseño usa **inyección de `prob_fn`** en lugar de
+pasar `model_state` al dominio. `tests/test_architecture.py` prohíbe (por escaneo
+AST léxico) cualquier import de `application`/`infrastructure`/`presentation` en
+`kyo/*/domain/*.py`, incluso diferido dentro de una función. Por eso el dominio
+solo recibe un callable ya construido por la capa de presentación (Task 9), que
+sí puede importar `kyo.pricing.application.acceptance`.
 
-def _prob_for(profile: dict, offer: dict, bench: float, model_state) -> float:
-    """Probabilidad calibrada si hay model_state; si no, la heurística base.
-    Import diferido para no romper la pureza del dominio (evita ciclo)."""
-    if model_state:
-        try:
-            from kyo.pricing.application.acceptance import acceptance_probability
-            return acceptance_probability(profile, offer, bench, model_state)
-        except Exception:
-            pass
-    return calculate_acceptance_probability(profile, offer, bench)
+**Además:** este cambio rompe `tests/test_smoke.py::test_pricing_domain_is_bounded_and_builds_all_scenarios`,
+que fija `assertEqual(14, len(scenarios))` para la grilla vieja. Con la grilla
+por cliente ahora produce ~13. Actualizar esa aserción a un rango acotado (ver
+Step 3b).
+
+- [ ] **Step 3b: Actualizar el smoke test de conteo de escenarios**
+
+La grilla por cliente cambia el número de escenarios (antes 14 fijos). En
+`tests/test_smoke.py`, en `test_pricing_domain_is_bounded_and_builds_all_scenarios`,
+reemplazar `self.assertEqual(14, len(scenarios))` por una aserción de cota (la
+intención del test es "está acotado", no un número exacto):
+
+```python
+        self.assertGreaterEqual(len(scenarios), 5)
+        self.assertLessEqual(len(scenarios), 20)
 ```
 
 - [ ] **Step 4: Ejecutar para verlo pasar**
 
-Run: `python -m pytest tests/test_pricing_candidates.py -v`
-Expected: PASS (6 tests). El `model_state=None` mantiene el comportamiento base.
+Run: `python -m pytest tests/test_pricing_candidates.py tests/test_smoke.py tests/test_architecture.py -v`
+Expected: PASS. `prob_fn=None` mantiene el comportamiento base; el dominio no
+importa `application`, así que `test_architecture` sigue verde.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add kyo/pricing/domain/service.py tests/test_pricing_candidates.py
-git commit -m "feat(pricing): escenarios usan grilla por cliente y probabilidad opcionalmente calibrada"
+git add kyo/pricing/domain/service.py tests/test_pricing_candidates.py tests/test_smoke.py
+git commit -m "feat(pricing): escenarios usan grilla por cliente con prob_fn inyectable"
 ```
 
 ---
@@ -743,27 +760,28 @@ En `reset()` (tras la línea 60 `self.featured_model = self.featured_cache = Non
             self.acceptance_state = None
 ```
 
-- [ ] **Step 2: Test: recommend_spread propaga model_state**
+- [ ] **Step 2: Test: recommend_spread acepta e inyecta prob_fn**
 
 Añadir a `tests/test_acceptance_model.py`:
 
 ```python
-def test_recommend_spread_usa_model_state():
+def test_recommend_spread_usa_prob_fn():
     from kyo.pricing.domain.service import recommend_spread
     quotes = _labeled_quotes(10, 10)
     state = fit_acceptance_model(quotes, client_median_lookup={"0000001": 20.0},
                                  portfolio_median=20.0)
     prof = _profile(cu="0000001")
     offer = {"amount_usd": 1_000_000, "product": "Spot"}
-    rec = recommend_spread(prof, offer, benchmark_spread=20.0, model_state=state)
+    prob_fn = lambda p, o, b: acceptance_probability(p, o, b, state)
+    rec = recommend_spread(prof, offer, benchmark_spread=20.0, prob_fn=prob_fn)
     assert rec is not None
     assert "spread" in rec and "probability" in rec
 ```
 
 - [ ] **Step 3: Ejecutar para verlo fallar**
 
-Run: `python -m pytest tests/test_acceptance_model.py::test_recommend_spread_usa_model_state -v`
-Expected: FAIL con `TypeError: recommend_spread() got an unexpected keyword argument 'model_state'`
+Run: `python -m pytest tests/test_acceptance_model.py::test_recommend_spread_usa_prob_fn -v`
+Expected: FAIL con `TypeError: recommend_spread() got an unexpected keyword argument 'prob_fn'`
 
 - [ ] **Step 4: Modificar `recommend_spread`**
 
@@ -771,8 +789,8 @@ En `kyo/pricing/domain/service.py`, reemplazar `recommend_spread` (líneas 107-1
 
 ```python
 def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
-                     model_state=None) -> dict | None:
-    scenarios = generate_spread_scenarios(client_profile, offer, benchmark_spread, model_state)
+                     prob_fn=None) -> dict | None:
+    scenarios = generate_spread_scenarios(client_profile, offer, benchmark_spread, prob_fn)
     if not scenarios: return None
 
     rel      = _get(client_profile, "relationship_depth_score")
@@ -792,7 +810,8 @@ def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
     return best
 ```
 
-(Único cambio: firma con `model_state=None` y pasarlo a `generate_spread_scenarios`.)
+(Único cambio: firma con `prob_fn=None` y pasarlo a `generate_spread_scenarios`.
+El dominio NO importa `acceptance`; el callable lo inyecta la capa de presentación.)
 
 - [ ] **Step 5: Ejecutar para verlo pasar**
 
@@ -1032,9 +1051,10 @@ En `simulate`, reemplazar las líneas 98-115 (desde `prob = ...` hasta el `}))` 
 
 ```python
     model_state = app_state.acceptance_state
+    prob_fn   = _make_prob_fn(model_state)
     prob      = _prob(profile, offer, benchmark, model_state)
-    rec       = recommend_spread(profile, offer, benchmark, model_state)
-    scenarios = generate_spread_scenarios(profile, offer, benchmark, model_state)
+    rec       = recommend_spread(profile, offer, benchmark, prob_fn)
+    scenarios = generate_spread_scenarios(profile, offer, benchmark, prob_fn)
     result = _frontend_result(client, profile, offer, prob, rec, scenarios, benchmark)
     result["vol"] = vol
 
@@ -1062,9 +1082,19 @@ En `simulate`, reemplazar las líneas 98-115 (desde `prob = ...` hasta el `}))` 
     }))
 ```
 
-Añadir el helper `_prob` tras `_benchmark_source`:
+Añadir los helpers `_make_prob_fn` y `_prob` tras `_benchmark_source`. `_make_prob_fn`
+construye el callable inyectable para el dominio (la presentación SÍ puede importar
+`application`); `_prob` calcula la probabilidad de la oferta puntual:
 
 ```python
+def _make_prob_fn(model_state):
+    """Callable(profile, offer, bench) para inyectar en el dominio, o None."""
+    if not model_state:
+        return None
+    from kyo.pricing.application.acceptance import acceptance_probability
+    return lambda profile, offer, bench: acceptance_probability(profile, offer, bench, model_state)
+
+
 def _prob(profile, offer, benchmark, model_state):
     if model_state:
         try:
@@ -1078,7 +1108,7 @@ def _prob(profile, offer, benchmark, model_state):
 En `curve`, reemplazar la línea 133 (`scenarios = generate_spread_scenarios(profile, offer, benchmark)`) por:
 
 ```python
-    scenarios = generate_spread_scenarios(profile, offer, benchmark, app_state.acceptance_state)
+    scenarios = generate_spread_scenarios(profile, offer, benchmark, _make_prob_fn(app_state.acceptance_state))
 ```
 
 - [ ] **Step 4: Ejecutar para verlo pasar**
