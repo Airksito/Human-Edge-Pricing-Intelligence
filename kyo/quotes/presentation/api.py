@@ -15,6 +15,15 @@ from kyo.shared.infrastructure import upload_history_repository as history_db
 router = APIRouter()
 
 
+import threading
+
+
+def _refit_acceptance_bg() -> None:
+    """Lanza el refit de aceptación en hilo daemon (no bloquea la respuesta)."""
+    from kyo.operations.application.orchestrator import _refit_acceptance
+    threading.Thread(target=_refit_acceptance, daemon=True).start()
+
+
 @router.get("/api/quotes")
 async def get_quotes(request: Request):
     filters = dict(request.query_params)
@@ -94,6 +103,7 @@ async def import_rejected_quotes(file: UploadFile = File(...)):
         raise HTTPException(400, str(exc)) from exc
     with connection_scope() as conn:
         history_db.insert(conn, "rejected", filename, len(rows), status="processed")
+    _refit_acceptance_bg()
     return {"ok": True, "imported": len(rows)}
 
 

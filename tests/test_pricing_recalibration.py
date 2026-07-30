@@ -42,3 +42,28 @@ def test_refit_acceptance_con_quotes_etiquetadas():
     with connection_scope() as conn:
         conn.execute("DELETE FROM quotes WHERE source = 'test'")
         conn.commit()
+
+
+def test_import_rejected_dispara_refit(monkeypatch):
+    import kyo.quotes.presentation.api as quotes_api
+    called = {"n": 0}
+
+    def _fake_refit():
+        called["n"] += 1
+
+    monkeypatch.setattr(quotes_api, "_refit_acceptance_bg", _fake_refit)
+
+    import asyncio, io
+    from fastapi import UploadFile
+    csv = ("Fecha;CU;Nombre Cliente;Producto;Moneda;Tipo Ope;Spread Cotizado;Estado;"
+           "Motivo Rechazo;Spread Competidor;Contraoferta;Volumen USD;Trader;Notas\n"
+           "2026-07-20;0000001;ACME;Spot;USD;Compra;40;Rechazada;precio;35;;1000000;T1;\n")
+    up = UploadFile(filename="rechazos.csv", file=io.BytesIO(csv.encode("utf-8")))
+    resp = asyncio.run(quotes_api.import_rejected_quotes(up))
+    assert resp["ok"] is True
+    assert called["n"] == 1
+
+    from kyo.shared.infrastructure.database import connection_scope
+    with connection_scope() as conn:
+        conn.execute("DELETE FROM quotes WHERE source = 'upload_rechazos'")
+        conn.commit()
