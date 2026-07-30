@@ -115,6 +115,9 @@ def _background_phase(result: dict) -> None:
         logger.exception("[pipeline] ML training failed")
         app_state.model_status = ModelStatus.FAILED
 
+    # Recalibrar el modelo de aceptación con el estado ya actualizado.
+    _refit_acceptance()
+
     # NOTE: las operaciones ejecutadas del libro NO se vuelcan a la tabla `quotes`.
     # Esa tabla es solo para cotizaciones capturadas a mano / por IA. Volcar las 80k
     # filas en cada restore inflaba la BD a >1M registros duplicados (ticket nulo →
@@ -132,6 +135,30 @@ def _background_phase(result: dict) -> None:
         logger.info("[pipeline] featured done")
     except Exception:
         logger.exception("[pipeline] featured failed")
+
+
+def _refit_acceptance() -> None:
+    """Refita el modelo de aceptación desde la tabla `quotes` y el estado actual.
+    No bloquea ni lanza: cualquier fallo deja el estado previo intacto."""
+    try:
+        from kyo.shared.infrastructure.database import connection_scope
+        from kyo.quotes.infrastructure import repository as qdb
+        from kyo.pricing.application.acceptance import fit_acceptance_model
+
+        with connection_scope() as conn:
+            quotes = qdb.query(conn)
+        mr = app_state.model_results or {}
+        state = fit_acceptance_model(
+            quotes,
+            client_median_lookup=mr.get("client_median_lookup", {}),
+            portfolio_median=mr.get("portfolio_median_spread", 20.0),
+        )
+        app_state.acceptance_state = state
+        logger.info(f"[pipeline] acceptance refit mode={state.get('mode')} "
+                    f"n={state.get('n_labeled')}")
+    except Exception:
+        logger.exception("[pipeline] acceptance refit failed")
+
 
 def _persist_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
     try:
