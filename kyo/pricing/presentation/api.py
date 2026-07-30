@@ -63,6 +63,39 @@ def _get_benchmark(cu: str) -> float | None:
     return mr.get("client_median_lookup", {}).get(cu)
 
 
+def _benchmark_source(rf_bench, profile, portfolio) -> str:
+    """De cuál eslabón de la cascada de service._benchmark salió el número.
+    rf_bench = valor crudo de client_median_lookup (RandomForest) para el CU."""
+    if rf_bench is not None and float(rf_bench) > 0:
+        return "modelo_rf"
+    m = (profile or {}).get("median_spread")
+    if m and float(m) > 0:
+        return "cliente"
+    if portfolio and float(portfolio) > 0:
+        return "cartera"
+    return "fallback_default"
+
+
+def _make_prob_fn(model_state):
+    """Callable(profile, offer, bench) para inyectar en el dominio, o None."""
+    if not model_state:
+        return None
+    from kyo.pricing.application.acceptance import acceptance_probability
+    return lambda profile, offer, bench: acceptance_probability(
+        profile, offer, bench, model_state
+    )
+
+
+def _prob(profile, offer, benchmark, model_state):
+    if model_state:
+        try:
+            from kyo.pricing.application.acceptance import acceptance_probability
+            return acceptance_probability(profile, offer, benchmark, model_state)
+        except Exception:
+            pass
+    return calculate_acceptance_probability(profile, offer, benchmark)
+
+
 def _client_for(cu: str) -> dict:
     for client in (app_state.payload or {}).get("clients", []):
         if str(client.get("cu")) == str(cu):
@@ -95,11 +128,17 @@ async def simulate(request: Request):
         "portfolio_median": portfolio_median,
     }
 
-    prob     = calculate_acceptance_probability(profile, offer, benchmark)
-    rec      = recommend_spread(profile, offer, benchmark)
-    scenarios = generate_spread_scenarios(profile, offer, benchmark)
+    model_state = app_state.acceptance_state
+    prob_fn = _make_prob_fn(model_state)
+    prob = _prob(profile, offer, benchmark, model_state)
+    rec = recommend_spread(profile, offer, benchmark, prob_fn)
+    scenarios = generate_spread_scenarios(profile, offer, benchmark, prob_fn)
     result = _frontend_result(client, profile, offer, prob, rec, scenarios, benchmark)
     result["vol"] = vol
+
+    bench_source = _benchmark_source(_get_benchmark(cu), profile, portfolio_median)
+    accept_source = (model_state or {}).get("mode", "heuristica_base")
+    labeled = (model_state or {}).get("client_counts", {}).get(str(cu), 0)
 
     return JSONResponse(_sanitize({
         "ok": True,
@@ -112,6 +151,12 @@ async def simulate(request: Request):
         "vol":           vol,
         "marketContext": offer["market_context"],
         "profile_found": bool(profile),
+        "benchmark_source": bench_source,
+        "acceptance_source": accept_source,
+        "client_data_points": {
+            "transactions": int(profile.get("total_transactions") or 0),
+            "labeled_quotes": int(labeled),
+        },
     }))
 
 
@@ -130,7 +175,9 @@ async def curve(request: Request):
     offer     = {"amount_usd": data.get("amount", 100_000), "product": data.get("product", "Spot"),
                  "market_context": _market_context(data, vol),
                  "portfolio_median": portfolio_median}
-    scenarios = generate_spread_scenarios(profile, offer, benchmark)
+    scenarios = generate_spread_scenarios(
+        profile, offer, benchmark, _make_prob_fn(app_state.acceptance_state)
+    )
     return JSONResponse(_sanitize({"scenarios": scenarios, "benchmark": benchmark, "vol": vol}))
 
 
@@ -208,4 +255,3 @@ def _frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "threshold": round(float(stats.get("spreadThreshold") or aggressive), 1),
         "confidence": round(max(0.5, min(0.95, 0.56 + min(float(profile.get("total_transactions") or 0) / 500, 0.25) + abs(prob - 0.5) * 0.35)), 2),
     }
-
