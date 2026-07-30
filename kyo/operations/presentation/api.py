@@ -156,6 +156,29 @@ _TEMPLATE_COLUMNS = {
                            "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2",
                            "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM",
                            "Hora", "Tipo Transacción"],
+    "operations_empresa": [
+        "Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
+        "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread",
+        "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal",
+        "DOC / RUC", "Cód Murex", "Cód Told", "Ticket",
+        "Trader de la Cartera Actual", "Nivel 1", "Nivel 2", "Nivel 3",
+        "Ejecutivo", "Structure",
+    ],
+    "operations_corpo": [
+        "Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
+        "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread",
+        "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal",
+        "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Nivel 1",
+        "Nivel 2", "SECTORISTA", "STRUCTURE", "TYPOLOGY_GROUP",
+        "Trader Cartera Actual",
+    ],
+    "operations_institucional": [
+        "Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
+        "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread",
+        "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal",
+        "OFICINA", "Cód Murex", "Cód Told", "Ticket", "Nivel 1",
+        "Nivel 2", "Sectorista", "STRUCTURE",
+    ],
     "quotes": ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope",
                "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor",
                "Contraoferta", "Volumen USD", "Trader", "Notas"],
@@ -167,6 +190,11 @@ async def download_template(dataset: str = "operations"):
     key = dataset.lower()
     if key in {"banca_negocio", "operations_banca_negocio"}:
         key = "operations_negocio"
+    key = {
+        "banca_empresa": "operations_empresa",
+        "banca_corpo": "operations_corpo",
+        "banca_institucional": "operations_institucional",
+    }.get(key, key)
     cols = _TEMPLATE_COLUMNS.get(key)
     if not cols:
         raise HTTPException(400, f"Plantilla desconocida: {dataset}")
@@ -174,6 +202,9 @@ async def download_template(dataset: str = "operations"):
     fname_map = {
         "operations": "plantilla_operaciones.csv",
         "operations_negocio": "plantilla_banca_negocio.csv",
+        "operations_empresa": "plantilla_banca_empresa.csv",
+        "operations_corpo": "plantilla_banca_corpo.csv",
+        "operations_institucional": "plantilla_banca_institucional.csv",
         "quotes": "plantilla_rechazos.csv",
     }
     fname = fname_map.get(key, "plantilla.csv")
@@ -416,7 +447,12 @@ def _sanitize(obj):
 
 def _upload_history_message(meta: dict) -> str:
     schema = str(meta.get("effective_schema") or meta.get("detected_schema") or "auto")
-    schema_label = "Banca Negocio" if schema == "banca_negocio" else "Empresa / Corporativa"
+    schema_label = {
+        "banca_negocio": "Banca Negocio",
+        "banca_empresa": "Banca Empresa",
+        "banca_corpo": "Banca Corpo",
+        "banca_institucional": "Banca Institucional",
+    }.get(schema, "Empresa / Corporativa")
     dropped = int(meta.get("dropped_non_md_channel") or 0)
     clean_rows = int(meta.get("clean_rows") or 0)
     if dropped:
@@ -460,8 +496,8 @@ def _ops_from_df(df) -> list:
 
     def _s_first(cols, d=""):
         """First non-empty value across a list of candidate columns, per row.
-        Used for 'trader': this dataset has no standalone Trader column — the
-        desk owner lives in 'cartera' (Trader Cartera Actual), then 'ejecutivo'."""
+        Las cuatro bancas ya normalizan trader; cartera y ejecutivo quedan
+        únicamente como respaldo para archivos históricos."""
         lists = [_s(c, "") for c in cols if c in df.columns]
         if not lists:
             return [d] * n
@@ -491,8 +527,7 @@ def _ops_from_df(df) -> list:
     tipo_list    = _s("tipo_ope", "")
     vol_list     = _f("volumen_usd")
     spread_list  = _f("spread")
-    # No standalone Trader column in the operations detail: fall back to the
-    # portfolio owner (Trader Cartera Actual → cartera) then the executive.
+    # Trader es canónico; los respaldos solo cubren archivos históricos.
     trader_list  = _s_first(["trader", "cartera", "ejecutivo"], "")
     canal_list   = _s("canal", "")
     ticket_list  = _s_int("ticket", "")

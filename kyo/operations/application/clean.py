@@ -16,7 +16,17 @@ logger = logging.getLogger("kyo.clean")
 SCHEMA_AUTO = "auto"
 SCHEMA_EMPRESA = "empresa_corporativa"
 SCHEMA_NEGOCIO = "banca_negocio"
-VALID_SCHEMA_HINTS = {SCHEMA_AUTO, SCHEMA_EMPRESA, SCHEMA_NEGOCIO}
+SCHEMA_CORPO = "banca_corpo"
+SCHEMA_EMPRESA_DETALLE = "banca_empresa"
+SCHEMA_INSTITUCIONAL = "banca_institucional"
+VALID_SCHEMA_HINTS = {
+    SCHEMA_AUTO,
+    SCHEMA_EMPRESA,
+    SCHEMA_NEGOCIO,
+    SCHEMA_CORPO,
+    SCHEMA_EMPRESA_DETALLE,
+    SCHEMA_INSTITUCIONAL,
+}
 
 BANCA_NEGOCIO_SIGNATURE = {
     "fecha laboral", "nombre cliente", "doc / ruc", "cu", "moneda",
@@ -31,6 +41,12 @@ BANCA_NEGOCIO_MARKERS = {
     "fecha cam", "tipo transaccion", "nivel 1", "nivel 2", "nivel 3",
 }
 
+BANCA_INSTITUCIONAL_MARKERS = {"oficina", "sectorista", "structure"}
+BANCA_CORPO_MARKERS = {"typology_group", "sectorista", "trader cartera actual"}
+BANCA_EMPRESA_MARKERS = {
+    "nivel 3", "ejecutivo", "trader de la cartera actual",
+}
+
 
 def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> CleanResult:
     df = ingest.df.copy()
@@ -41,6 +57,7 @@ def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> Cl
     _validate_schema_hint(requested_schema, detected_schema, schema_confidence, df.columns)
 
     df, missing = _rename_columns(df, warnings)
+    df = _apply_schema_roles(df, detected_schema)
     df = _repair_mojibake(df)
     df = _coerce_types(df, warnings)
     df, channel_dropped = _filter_md_channel(df, warnings)
@@ -104,6 +121,18 @@ def _column_key(col: object) -> str:
 
 def _detect_schema(columns) -> tuple[str, float]:
     keys = {_column_key(c) for c in columns}
+    if len(keys & BANCA_INSTITUCIONAL_MARKERS) >= 3:
+        return SCHEMA_INSTITUCIONAL, 1.0
+    if (
+        "typology_group" in keys
+        and len(keys & BANCA_CORPO_MARKERS) >= 2
+    ):
+        return SCHEMA_CORPO, round(len(keys & BANCA_CORPO_MARKERS) / 3, 3)
+    if (
+        "trader de la cartera actual" in keys
+        and len(keys & BANCA_EMPRESA_MARKERS) >= 2
+    ):
+        return SCHEMA_EMPRESA_DETALLE, round(len(keys & BANCA_EMPRESA_MARKERS) / 3, 3)
     hits = len(keys & BANCA_NEGOCIO_SIGNATURE)
     confidence = hits / max(len(BANCA_NEGOCIO_SIGNATURE), 1)
     has_unique_markers = bool(keys & {"doc / ruc", "fecha cam", "cod murex", "num ope", "tipo transaccion"})
@@ -122,8 +151,13 @@ def _normalize_schema_hint(schema_hint: str | None) -> str:
         "empresa": SCHEMA_EMPRESA,
         "corporativa": SCHEMA_EMPRESA,
         "empresa_corporativa": SCHEMA_EMPRESA,
-        "banca_empresa": SCHEMA_EMPRESA,
+        "banca_empresa": SCHEMA_EMPRESA_DETALLE,
         "banca_corporativa": SCHEMA_EMPRESA,
+        "corpo": SCHEMA_CORPO,
+        "banca_corpo": SCHEMA_CORPO,
+        "empresa_detalle": SCHEMA_EMPRESA_DETALLE,
+        "institucional": SCHEMA_INSTITUCIONAL,
+        "banca_institucional": SCHEMA_INSTITUCIONAL,
         "negocio": SCHEMA_NEGOCIO,
         "banca_negocio": SCHEMA_NEGOCIO,
     }
@@ -148,6 +182,22 @@ def _validate_schema_hint(requested_schema: str, detected_schema: str, confidenc
             "El archivo parece ser Banca Negocio, pero se seleccionó Empresa / Corporativa. "
             "Cambia el formato a Auto o Banca Negocio."
         )
+    explicit = {SCHEMA_CORPO, SCHEMA_EMPRESA_DETALLE, SCHEMA_INSTITUCIONAL}
+    if requested_schema in explicit and detected_schema != requested_schema:
+        raise ValueError(
+            f"El archivo parece ser {detected_schema}, pero se seleccionó "
+            f"{requested_schema}. Usa Auto o revisa las columnas."
+        )
+
+
+def _apply_schema_roles(df: pd.DataFrame, schema: str) -> pd.DataFrame:
+    """Resuelve campos cuyo rol depende de la banca."""
+    if schema == SCHEMA_INSTITUCIONAL and "ejecutivo" in df.columns:
+        if "trader" not in df.columns:
+            df["trader"] = df["ejecutivo"]
+        else:
+            df["trader"] = df["trader"].where(df["trader"].notna(), df["ejecutivo"])
+    return df
 
 
 def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, list[str]]:
@@ -193,7 +243,10 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         if bad:
             warnings.append(f"{bad} filas con fecha inválida eliminadas")
 
-    for col in ("volumen_usd", "spread", "usd_pen", "usd_pen_tr"):
+    for col in (
+        "volumen_usd", "volumen_div", "spread", "rof", "usd_pen",
+        "usd_pen_tr", "div_usd", "div_usd_tr",
+    ):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -204,7 +257,7 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
     for col in str_cols:
         df[col] = df[col].astype(str).str.strip().replace({"nan": None, "None": None, "": None})
 
-    # Normalizar CU: strip .0, zero-pad a 7 dígitos (formato bancario peruano: "0060657")
+    # Estándar único del proyecto: CU de 10 dígitos.
     if "cu" in df.columns:
         def _fmt_cu(v):
             if v is None or str(v) in ("None", "nan", ""):
@@ -213,9 +266,8 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
             # Quitar decimales si es entero flotante ("60657.0" → "60657")
             if s.endswith(".0"):
                 s = s[:-2]
-            # Zero-pad a 7 dígitos si es numérico
-            if s.isdigit() and len(s) < 7:
-                s = s.zfill(7)
+            if s.isdigit():
+                s = s.zfill(10)[-10:]
             return s
         df["cu"] = df["cu"].apply(_fmt_cu)
     return df
@@ -262,12 +314,18 @@ def _normalize_products(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _filter_md_channel(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, int]:
-    if "canal" not in df.columns:
-        warnings.append("No se pudo filtrar por Canal = MD porque la columna Canal no existe")
+    channel_columns = [
+        column for column in ("canal", "canal_atencion") if column in df.columns
+    ]
+    if not channel_columns:
+        warnings.append(
+            "No se pudo filtrar por MD porque no existe Canal ni Canal de Atención"
+        )
         return df, 0
     before = len(df)
-    channel_key = df["canal"].apply(_channel_key)
-    keep = channel_key.apply(_is_md_channel)
+    keep = pd.Series(False, index=df.index)
+    for column in channel_columns:
+        keep |= df[column].apply(_channel_key).apply(_is_md_channel)
     dropped = int(before - keep.sum())
     if dropped:
         warnings.append(f"{dropped} filas descartadas por canal distinto de MD")

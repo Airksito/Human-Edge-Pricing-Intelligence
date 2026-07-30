@@ -94,10 +94,16 @@ COLUMN_MAP = {
     "canal de atencion": "canal_atencion",
     "ticket": "ticket",
     "trader": "trader",
+    "trader cartera actual": "trader",
+    "trader de la cartera actual": "trader",
     "cartera actual": "cartera",
     "cartera": "cartera",
     "ejecutivo": "ejecutivo",
     "sectorista": "ejecutivo",
+    "oficina": "oficina",
+    "structure": "structure",
+    "typology_group": "typology_group",
+    "typology group": "typology_group",
     "usd/pen": "usd_pen",
     "tc": "usd_pen",
     "tipo de cambio": "usd_pen",
@@ -125,12 +131,26 @@ POSITIONAL_LAYOUTS = {
         "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
         "tipo_ope", "volumen_usd", "spread", "canal", "ticket", "trader",
     ],
-    "empresa_corporativa_25": [
+    "banca_empresa_25": [
         "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
         "tipo_ope", "rof", "volumen_div", "volumen_usd", "spread",
         "usd_pen", "div_usd", "usd_pen_tr", "div_usd_tr", "canal",
         "doc_ruc", "cod_murex", "cod_told", "ticket", "trader", "cartera",
         "level2", "level3", "ejecutivo", "structure",
+    ],
+    "banca_corpo_25": [
+        "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
+        "tipo_ope", "rof", "volumen_div", "volumen_usd", "spread",
+        "usd_pen", "div_usd", "usd_pen_tr", "div_usd_tr", "canal",
+        "doc_ruc", "cod_murex", "cod_told", "ticket", "cartera",
+        "level2", "ejecutivo", "structure", "typology_group", "trader",
+    ],
+    "banca_institucional_23": [
+        "fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
+        "tipo_ope", "rof", "volumen_div", "volumen_usd", "spread",
+        "usd_pen", "div_usd", "usd_pen_tr", "div_usd_tr", "canal",
+        "oficina", "cod_murex", "cod_told", "ticket", "cartera",
+        "level2", "trader", "structure",
     ],
     "banca_negocio_27": [
         "fecha_laboral", "nombre_cliente", "doc_ruc", "cu", "moneda",
@@ -203,7 +223,9 @@ def _is_md_channel(value: object) -> bool:
     return key == "MD" or "MD" in tokens or "MESA DE DINERO" in key
 
 
-def _positional_layout(schema: str, column_count: int) -> str | None:
+def _positional_layout(
+    schema: str, column_count: int, columns=None
+) -> str | None:
     """Selecciona el layout usando únicamente el número/posición de columnas."""
     if schema == "banca_negocio":
         if column_count < 27:
@@ -212,21 +234,38 @@ def _positional_layout(schema: str, column_count: int) -> str | None:
                 f"se encontraron {column_count}."
             )
         return "banca_negocio_27"
-    if schema == "empresa_corporativa":
+    if schema in {"empresa_corporativa", "banca_empresa"}:
         if column_count >= 25:
-            return "empresa_corporativa_25"
+            return "banca_empresa_25"
         if column_count >= 11:
             return "empresa_corporativa_11"
         raise ValueError(
             "Empresa/Corporativa requiere al menos 11 columnas en el orden "
             f"oficial; se encontraron {column_count}."
         )
+    if schema == "banca_corpo":
+        if column_count < 25:
+            raise ValueError("Banca Corpo requiere las 25 columnas oficiales.")
+        return "banca_corpo_25"
+    if schema == "banca_institucional":
+        if column_count < 23:
+            raise ValueError("Banca Institucional requiere las 23 columnas oficiales.")
+        return "banca_institucional_23"
     if schema != "auto":
         raise ValueError(f"Esquema no soportado: {schema}")
+    keys = {_column_key(column) for column in ([] if columns is None else columns)}
+    if "canal de atencion" in keys or "tipo transaccion" in keys:
+        return "banca_negocio_27"
+    if "oficina" in keys and "sectorista" in keys:
+        return "banca_institucional_23"
+    if "typology_group" in keys or "typology group" in keys:
+        return "banca_corpo_25"
+    if "trader de la cartera actual" in keys:
+        return "banca_empresa_25"
     if column_count >= 27:
         return "banca_negocio_27"
     if column_count >= 25:
-        return "empresa_corporativa_25"
+        return "banca_empresa_25"
     if column_count >= 11:
         return "empresa_corporativa_11"
     return None
@@ -236,7 +275,7 @@ def map_columns_by_position(
     raw: pd.DataFrame, schema: str = "auto"
 ) -> tuple[pd.DataFrame, str]:
     """Renombra por índice físico, sin depender del texto del encabezado."""
-    layout_name = _positional_layout(schema, len(raw.columns))
+    layout_name = _positional_layout(schema, len(raw.columns), raw.columns)
     if layout_name is None:
         return raw.copy(), "encabezados_fallback"
     layout = POSITIONAL_LAYOUTS[layout_name]
@@ -292,11 +331,17 @@ def normalize_operations(raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         text = str(value).strip()
         if text.endswith(".0"):
             text = text[:-2]
-        return text.zfill(7) if text.isdigit() and len(text) < 7 else text
+        return text.zfill(10)[-10:] if text.isdigit() else text
 
     frame["cu"] = frame["cu"].map(format_cu)
-    if "canal" in frame:
-        frame = frame[frame["canal"].map(_is_md_channel)].copy()
+    channel_columns = [
+        column for column in ("canal", "canal_atencion") if column in frame
+    ]
+    if channel_columns:
+        keep_md = pd.Series(False, index=frame.index)
+        for column in channel_columns:
+            keep_md |= frame[column].map(_is_md_channel)
+        frame = frame[keep_md].copy()
         frame["canal"] = "Mesa de dinero"
 
     if "producto" not in frame:
@@ -723,7 +768,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--sheet", help="Hoja del Excel origen. Por defecto usa la primera.")
     parser.add_argument(
         "--schema", default="auto",
-        choices=["auto", "empresa_corporativa", "banca_negocio"],
+        choices=[
+            "auto", "empresa_corporativa", "banca_empresa", "banca_corpo",
+            "banca_negocio", "banca_institucional",
+        ],
     )
     parser.add_argument("--start", type=date.fromisoformat, help="Inicio YYYY-MM-DD.")
     parser.add_argument("--end", type=date.fromisoformat, help="Fin YYYY-MM-DD.")

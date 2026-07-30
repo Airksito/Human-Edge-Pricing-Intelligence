@@ -49,8 +49,8 @@ def _fmt_cu(v) -> str:
     s = str(v).strip()
     if s.endswith(".0"):
         s = s[:-2]
-    if s.isdigit() and len(s) < 7:
-        s = s.zfill(7)
+    if s.isdigit():
+        s = s.zfill(10)[-10:]
     return s
 
 

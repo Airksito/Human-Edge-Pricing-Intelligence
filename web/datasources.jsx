@@ -15,13 +15,17 @@ function historyRowToFile(row) {
 
 const TX_SCHEMA_OPTIONS = [
   { value: "auto", label: "Auto" },
-  { value: "empresa_corporativa", label: "Empresa / Corporativa" },
+  { value: "banca_empresa", label: "Banca Empresa" },
+  { value: "banca_corpo", label: "Banca Corpo" },
   { value: "banca_negocio", label: "Banca Negocio" },
+  { value: "banca_institucional", label: "Banca Institucional" },
+  { value: "empresa_corporativa", label: "Empresa / Corpo (genérico)" },
 ];
 
 const CONSOLIDATION_PORTFOLIOS = [
   { value: "empresa", label: "Empresa" },
   { value: "corpo", label: "Corpo" },
+  { value: "institucional", label: "Institucional" },
   { value: "vpc", label: "VPC" },
   { value: "banca_negocio", label: "Banca Negocio" },
   { value: "otra", label: "Otra" },
@@ -36,12 +40,16 @@ function inferPortfolioType(filename) {
   if (name.includes("vpc")) return "vpc";
   if (name.includes("corpo")) return "corpo";
   if (name.includes("negocio")) return "banca_negocio";
+  if (name.includes("institucional")) return "institucional";
   if (name.includes("empresa")) return "empresa";
   return "otra";
 }
 
 function txSchemaLabel(schema) {
   if (schema === "banca_negocio") return "Banca Negocio";
+  if (schema === "banca_empresa") return "Banca Empresa";
+  if (schema === "banca_corpo") return "Banca Corpo";
+  if (schema === "banca_institucional") return "Banca Institucional";
   if (schema === "empresa_corporativa") return "Empresa / Corporativa";
   return "Auto";
 }
@@ -410,7 +418,11 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         anchor.remove();
       }, 0);
       setConsolidationResult(result);
-      setUploadSuccess(`${filename} · ${result.rows.toLocaleString()} operaciones consolidadas`);
+      const hasVpc = consolidationFiles.some(entry => entry.portfolioType === "vpc");
+      setUploadSuccess(
+        `${filename} · ${result.rows.toLocaleString()} ` +
+        (hasVpc ? "clientes consolidados" : "operaciones consolidadas")
+      );
       setTimeout(() => setUploadSuccess(null), 5000);
     } catch (error) {
       setUploadError(error.message || "No se pudieron consolidar los archivos.");
@@ -466,9 +478,17 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   }, [calendarMonths, calendarRecentMonths]);
 
   // Expected columns
-  const txColumnsEmpresa = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Volumen USD", "Spread", "Canal", "Ticket", "Trader"];
+  const txCommon = ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread", "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal"];
+  const txColumnsEmpresa = [...txCommon, "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Trader de la Cartera Actual", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Structure"];
+  const txColumnsCorpo = [...txCommon, "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "SECTORISTA", "STRUCTURE", "TYPOLOGY_GROUP", "Trader Cartera Actual"];
+  const txColumnsInstitucional = [...txCommon, "OFICINA", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "Sectorista", "STRUCTURE"];
   const txColumnsNegocio = ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda", "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread", "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD", "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM", "Hora", "Tipo Transacción"];
-  const txColumns = uploadSchema === "banca_negocio" ? txColumnsNegocio : txColumnsEmpresa;
+  const txColumns = ({
+    banca_negocio: txColumnsNegocio,
+    banca_corpo: txColumnsCorpo,
+    banca_institucional: txColumnsInstitucional,
+    banca_empresa: txColumnsEmpresa,
+  })[uploadSchema] || txColumnsEmpresa;
   const rejColumns = ["Fecha", "Hora", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "Spread Cotizado", "Estado", "Motivo Rechazo", "Spread Competidor", "Contraoferta", "Volumen USD", "Trader", "Notas"];
   const intradayColumns = ["datetime (o DATE + TIME)", "close / PX_LAST / value", "open (opcional)", "high (opcional)", "low (opcional)"];
   const downloadTemplate = (kind) => {
@@ -865,7 +885,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               Columnas esperadas
             </h3>
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
-              {activeTab === "transactions" ? (uploadSchema === "auto" ? "Auto detecta el formato. Estas son las columnas base; Banca Negocio también acepta su layout oficial." : "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:")
+              {activeTab === "transactions" ? (uploadSchema === "auto" ? "Auto detecta Empresa, Corpo, Negocio o Institucional. Selecciona una banca para ver su layout oficial." : "El archivo debe contener el detalle de operaciones realizadas con las siguientes columnas:")
                 : activeTab === "rejected" ? "Registra las cotizaciones que el cliente rechazó para mejorar los modelos predictivos:"
                 : "CSV o Excel exportado desde BQuant con barras de 1 minuto del USD/PEN. El parser detecta las variantes típicas de encabezados:"}
             </p>
@@ -892,7 +912,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                   "Conserva solo operaciones de Canal = MD.",
                   "Agrega tipo_cartera y archivo_origen.",
                   "Elimina filas exactamente duplicadas.",
-                  "Entrega hojas Consolidado y Resumen.",
+                  "Con VPC entrega Consolidado, Operaciones_Unificadas, VPC_Limpia y Resumen.",
                 ].map((text, index) => (
                   <div key={text} style={{ display: "flex", gap: 9, marginBottom: index === 5 ? 0 : 10, fontSize: 12.3, color: "var(--ink-2)", lineHeight: 1.4 }}>
                     <span style={{ width: 20, height: 20, borderRadius: 99, display: "grid", placeItems: "center", flexShrink: 0, background: "var(--green-tint)", color: "var(--green-700)", fontSize: 10.5, fontWeight: 850 }}>{index + 1}</span>
@@ -996,11 +1016,17 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             <p style={{ margin: "0 0 14px", fontSize: 12.5, color: "var(--muted)", lineHeight: 1.5 }}>
               Descarga plantillas de carga o exporta los datasets procesados.
             </p>
-            <button onClick={() => downloadTemplate("operations")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
-              <Icon name="download" size={16} strokeWidth={2} />Plantilla Empresa / Corporativa
+            <button onClick={() => downloadTemplate("banca_empresa")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Empresa
+            </button>
+            <button onClick={() => downloadTemplate("banca_corpo")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Corpo
             </button>
             <button onClick={() => downloadTemplate("operations_negocio")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Negocio
+            </button>
+            <button onClick={() => downloadTemplate("banca_institucional")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Institucional
             </button>
             <button onClick={() => downloadTemplate("quotes")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 12 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla rechazos CSV

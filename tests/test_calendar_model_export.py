@@ -197,7 +197,7 @@ def test_standalone_export_maps_empresa_columns_by_position(tmp_path):
         source, None, "empresa_corporativa"
     )
     assert meta["positional_layout"] == "empresa_corporativa_11"
-    assert clean.loc[0, "cu"] == "0060657"
+    assert clean.loc[0, "cu"] == "0000060657"
     assert clean.loc[0, "nombre_cliente"] == "Cliente Posicional"
     assert clean.loc[0, "volumen_usd"] == 100_000
 
@@ -227,7 +227,7 @@ def test_standalone_export_maps_banca_negocio_columns_by_position(tmp_path):
 
     clean, meta = module._load_operations(source, None, "banca_negocio")
     assert meta["positional_layout"] == "banca_negocio_27"
-    assert clean.loc[0, "cu"] == "0076543"
+    assert clean.loc[0, "cu"] == "0000076543"
     assert clean.loc[0, "nombre_cliente"] == "Cliente Negocio"
     assert clean.loc[0, "volumen_usd"] == 250_000
     assert clean.loc[0, "producto"] == "Spot"

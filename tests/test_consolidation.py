@@ -61,8 +61,8 @@ def test_consolidates_multiple_portfolios_into_one_workbook():
         "tipo_cartera", "archivo_origen"
     ]
     assert set(consolidated["tipo_cartera"]) == {"Empresa", "Corpo"}
-    assert set(consolidated["cu"].astype(str).str.zfill(7)) == {
-        "0000123", "0000456", "0000789"
+    assert set(consolidated["cu"].astype(str).str.zfill(10)) == {
+        "0000000123", "0000000456", "0000000789"
     }
 
 
@@ -89,6 +89,6 @@ def test_consolidation_rejects_non_operation_file():
             (content, "Clientes-VPC.csv", "vpc", "auto"),
         ])
     except ValueError as exc:
-        assert "faltan columnas requeridas" in str(exc)
+        assert "Detalle de Operaciones" in str(exc)
     else:
         raise AssertionError("Expected a validation error")

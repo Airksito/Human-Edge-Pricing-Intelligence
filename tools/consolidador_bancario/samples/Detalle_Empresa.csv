@@ -1,0 +1,5 @@
+Fecha Laboral,CU,Nombre Cliente,Producto,Moneda,Tipo Ope,Volumen USD,Spread,Canal,Ticket,Trader,Cartera Actual,Ejecutivo
+2026-07-01,123,Alimentos del Pacifico SAC,Spot,USD,Compra,100000,12,MD,T-1001,Mesa FX,Empresa,Ana Torres
+2026-07-02,456,Transportes Andinos SA,Forward,USD,Venta,250000,15,Mesa de Dinero,T-1002,Mesa FX,Empresa,Carlos Diaz
+2026-07-03,789,Servicios del Norte SAC,Spot,USD,Compra,180000,11,MD,T-1003,Mesa FX,Empresa,Ana Torres
+2026-07-03,999,Operacion Fuera de Canal,Spot,USD,Compra,50000,9,Web,T-1004,Digital,Empresa,Ana Torres

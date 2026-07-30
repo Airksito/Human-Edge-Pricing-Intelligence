@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6fa">
+  <title>Consolidador Bancario</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Schibsted+Grotesk:wght@400;500;600;700;800&family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..24,400,0,0" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="page-shell">
+    <header class="page-header">
+      <div class="eyebrow">OPERACIONES FX</div>
+      <h1 id="page-title">Consolidador bancario</h1>
+      <p id="page-description">Carga detalles de operaciones de distintas bancas y descarga un solo archivo homologado y auditable.</p>
+    </header>
+
+    <div class="tool-switcher" role="tablist" aria-label="Herramientas disponibles">
+      <button class="tool-tab active" type="button" role="tab" aria-selected="true" data-mode="consolidate">
+        <span class="material-symbols-rounded">merge</span>
+        Consolidar operaciones
+      </button>
+      <button class="tool-tab" type="button" role="tab" aria-selected="false" data-mode="calendar">
+        <span class="material-symbols-rounded">calendar_month</span>
+        Calendario para HE
+      </button>
+    </div>
+
+    <nav class="steps" aria-label="Flujo de procesamiento">
+      <div class="step active" data-step="1">
+        <span class="step-number">1</span>
+        <span id="step-label-1">Cargar archivos</span>
+      </div>
+      <div class="step" data-step="2">
+        <span class="step-number">2</span>
+        <span id="step-label-2">Revisar carteras</span>
+      </div>
+      <div class="step" data-step="3">
+        <span class="step-number">3</span>
+        <span id="step-label-3">Descargar consolidado</span>
+      </div>
+      <div class="steps-rule" aria-hidden="true"></div>
+    </nav>
+
+    <div class="layout">
+      <section class="card upload-card" aria-labelledby="upload-title">
+        <div class="card-heading">
+          <div class="heading-icon"><span class="material-symbols-rounded">account_balance_wallet</span></div>
+          <div class="heading-copy">
+            <h2 id="upload-title">Detalles de operaciones</h2>
+            <p id="upload-description">Agrega uno o varios archivos y asigna la cartera correcta a cada uno.</p>
+          </div>
+          <span class="format-badge">Excel + CSV</span>
+        </div>
+
+        <div class="upload-body">
+          <input id="file-input" type="file" accept=".xlsx,.xls,.xlsm,.csv" multiple hidden>
+          <div id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Seleccionar detalles de operaciones">
+            <div class="drop-icon"><span class="material-symbols-rounded">upload_file</span></div>
+            <div>
+              <strong id="drop-title">Arrastra tus archivos aquí</strong>
+              <p>o haz clic para seleccionarlos desde tu equipo</p>
+            </div>
+            <button id="browse-button" type="button" class="secondary-button">Seleccionar archivos</button>
+            <small>.xlsx, .xls, .xlsm o .csv · máximo 60 MB por archivo</small>
+          </div>
+
+          <div id="calendar-options" class="calendar-options" hidden>
+            <div class="options-heading">
+              <div>
+                <span class="section-kicker">VENTANA DEL CALENDARIO</span>
+                <p>Si dejas las fechas vacías, inicia el siguiente día hábil y usa la cantidad de meses indicada.</p>
+              </div>
+              <span class="column-count">27 columnas HE</span>
+            </div>
+            <div class="options-grid">
+              <label>
+                <span>Fecha de inicio</span>
+                <input id="calendar-start" type="date">
+              </label>
+              <label>
+                <span>Fecha de fin</span>
+                <input id="calendar-end" type="date">
+              </label>
+              <label>
+                <span>Meses a proyectar</span>
+                <input id="calendar-months" type="number" min="1" max="12" value="2">
+              </label>
+              <label>
+                <span>Actividad reciente</span>
+                <select id="calendar-recent">
+                  <option value="3">Últimos 3 meses</option>
+                  <option value="6" selected>Últimos 6 meses</option>
+                  <option value="12">Últimos 12 meses</option>
+                  <option value="0">Todos los clientes</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div id="file-section" class="file-section" hidden>
+            <div class="file-list-heading">
+              <div>
+                <span class="section-kicker">ARCHIVOS AGREGADOS</span>
+                <span id="file-count" class="count-badge">0</span>
+              </div>
+              <button id="add-more" class="text-button" type="button">
+                <span class="material-symbols-rounded">add</span>Agregar más
+              </button>
+            </div>
+            <div id="file-list" class="file-list" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="card-footer">
+          <div id="selection-summary" class="selection-summary">
+            <span class="material-symbols-rounded">info</span>
+            Puedes consolidar hasta 30 archivos en una descarga.
+          </div>
+          <button id="consolidate-button" class="primary-button" type="button" disabled>
+            <span class="material-symbols-rounded">download</span>
+            <span id="primary-button-label">Descargar consolidado</span>
+          </button>
+        </div>
+      </section>
+
+      <aside class="side-column">
+        <section class="card guide-card" aria-labelledby="guide-title">
+          <h3 id="guide-title"><span class="material-symbols-rounded">info</span>Cómo consolida</h3>
+          <ol id="guide-list">
+            <li><span>1</span><p>Lee cada Excel o CSV por separado.</p></li>
+            <li><span>2</span><p>Detecta la hoja y fila de encabezados.</p></li>
+            <li><span>3</span><p>Homologa columnas y formatos.</p></li>
+            <li><span>4</span><p>Conserva operaciones de Mesa de Dinero.</p></li>
+            <li><span>5</span><p>Identifica cartera y archivo de origen.</p></li>
+            <li><span>6</span><p>Entrega hojas Consolidado y Resumen.</p></li>
+          </ol>
+        </section>
+
+        <section id="result-card" class="card result-card" hidden aria-labelledby="result-title">
+          <h3 id="result-title"><span class="material-symbols-rounded">check_circle</span>Último consolidado</h3>
+          <div class="result-row"><span>Archivos</span><strong id="result-files">—</strong></div>
+          <div class="result-row"><span>Filas de origen</span><strong id="result-source">—</strong></div>
+          <div class="result-row"><span>Operaciones finales</span><strong id="result-rows">—</strong></div>
+          <div class="result-row"><span>Clientes únicos</span><strong id="result-clients">—</strong></div>
+          <div class="result-row"><span>Duplicados retirados</span><strong id="result-duplicates">—</strong></div>
+        </section>
+
+        <section id="calendar-result-card" class="card result-card" hidden aria-labelledby="calendar-result-title">
+          <h3 id="calendar-result-title"><span class="material-symbols-rounded">check_circle</span>Último calendario</h3>
+          <div class="result-row"><span>Archivos</span><strong id="calendar-result-files">—</strong></div>
+          <div class="result-row"><span>Filas de origen</span><strong id="calendar-result-source">—</strong></div>
+          <div class="result-row"><span>Filas calendario</span><strong id="calendar-result-rows">—</strong></div>
+          <div class="result-row"><span>Clientes</span><strong id="calendar-result-clients">—</strong></div>
+          <div class="result-row"><span>Ventana</span><strong id="calendar-result-range">—</strong></div>
+        </section>
+
+        <section class="card columns-card" aria-labelledby="columns-title">
+          <h3 id="columns-title"><span class="material-symbols-rounded">view_column</span>Columnas base</h3>
+          <p id="columns-description">La detección acepta nombres equivalentes y acentos.</p>
+          <div id="columns-chips" class="chips">
+            <code>fecha_laboral</code><code>cu</code><code>volumen_usd</code><code>spread</code><code>canal</code>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <span id="toast-icon" class="material-symbols-rounded">check_circle</span>
+    <div><strong id="toast-title"></strong><p id="toast-message"></p></div>
+    <button id="toast-close" type="button" aria-label="Cerrar"><span class="material-symbols-rounded">close</span></button>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

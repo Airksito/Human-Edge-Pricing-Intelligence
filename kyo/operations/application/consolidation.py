@@ -19,11 +19,15 @@ from kyo.operations.application import clean, ingest
 PORTFOLIO_LABELS = {
     "empresa": "Empresa",
     "corpo": "Corpo",
+    "institucional": "Institucional",
     "vpc": "VPC",
     "banca_negocio": "Banca Negocio",
     "otra": "Otra",
 }
-VALID_SCHEMAS = {"auto", "empresa_corporativa", "banca_negocio"}
+VALID_SCHEMAS = {
+    "auto", "empresa_corporativa", "banca_empresa", "banca_corpo",
+    "banca_negocio", "banca_institucional",
+}
 CORE_COLUMNS = [
     "tipo_cartera",
     "archivo_origen",
@@ -40,6 +44,11 @@ CORE_COLUMNS = [
     "trader",
     "cartera",
     "ejecutivo",
+    "level2",
+    "level3",
+    "structure",
+    "typology_group",
+    "oficina",
 ]
 
 
@@ -67,6 +76,22 @@ def consolidate_operation_files(
     """Convierte N archivos heterogéneos en una tabla canónica y un Excel."""
     if not sources:
         raise ValueError("Agrega al menos un detalle de operaciones.")
+    if any(str(source[2]).strip().lower() == "vpc" for source in sources):
+        # El cruce VPC es el mismo motor que usa el tool independiente. Así el
+        # consolidado principal y el launcher bancario no divergen.
+        from tools.consolidador_bancario.consolidation import (
+            consolidate_operation_files as consolidate_with_vpc,
+        )
+
+        result = consolidate_with_vpc(sources)
+        return ConsolidationResult(
+            workbook=result.workbook,
+            rows=result.rows,
+            source_rows=result.source_rows,
+            files=result.files,
+            duplicates_removed=result.duplicates_removed,
+            clients=result.clients,
+        )
 
     frames: list[pd.DataFrame] = []
     summaries: list[dict] = []

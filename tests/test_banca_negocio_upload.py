@@ -92,10 +92,10 @@ class BancaNegocioUploadTest(unittest.TestCase):
         result = clean.normalize(IngestResult(shuffled, "negocio.csv", row_count=len(shuffled)))
 
         self.assertEqual("banca_negocio", result.meta["detected_schema"])
-        self.assertEqual(1, result.row_count)
-        self.assertEqual(1, result.meta["dropped_non_md_channel"])
-        self.assertEqual(["Mesa de dinero"], result.df["canal"].tolist())
-        self.assertEqual(["Spot"], result.df["producto"].tolist())
+        self.assertEqual(2, result.row_count)
+        self.assertEqual(0, result.meta["dropped_non_md_channel"])
+        self.assertEqual(["Mesa de dinero", "Mesa de dinero"], result.df["canal"].tolist())
+        self.assertEqual(["Spot", "Spot"], result.df["producto"].tolist())
         self.assertIn("canal_atencion", result.df.columns)
 
     def test_banca_negocio_csv_and_excel_ingest_share_clean_contract(self) -> None:
@@ -104,7 +104,7 @@ class BancaNegocioUploadTest(unittest.TestCase):
         csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
         csv_result = clean.normalize(ingest.load(csv_bytes, "negocio.csv"), schema_hint="banca_negocio")
         self.assertEqual(1, csv_result.row_count)
-        self.assertEqual("0060657", csv_result.df["cu"].iloc[0])
+        self.assertEqual("0000060657", csv_result.df["cu"].iloc[0])
 
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
@@ -121,7 +121,7 @@ class BancaNegocioUploadTest(unittest.TestCase):
         result = clean.normalize(IngestResult(df, "empresa.csv", row_count=len(df)), schema_hint="empresa_corporativa")
 
         self.assertEqual(1, result.row_count)
-        self.assertEqual("0000001", result.df["cu"].iloc[0])
+        self.assertEqual("0000000001", result.df["cu"].iloc[0])
         self.assertEqual("Mesa de dinero", result.df["canal"].iloc[0])
 
     def test_forced_wrong_schema_fails_clearly(self) -> None:
@@ -130,6 +130,41 @@ class BancaNegocioUploadTest(unittest.TestCase):
                 IngestResult(_banca_negocio_df(), "negocio.csv", row_count=2),
                 schema_hint="empresa_corporativa",
             )
+
+    def test_institucional_uses_sectorista_as_trader(self) -> None:
+        row = {
+            "Fecha Laboral": "2026-05-01",
+            "CU": 123,
+            "Nombre Cliente": "Institución A",
+            "Producto": "Spot",
+            "Moneda": "USD",
+            "Tipo Ope": "Compra",
+            "ROF": 100,
+            "Volumen DIV": 0,
+            "Volumen USD": 10_000,
+            "Spread": 10,
+            "USD/PEN": 3.5,
+            "DIV/USD": None,
+            "USD/PENTR": 3.501,
+            "DIV/USDTR": None,
+            "Canal": "MD",
+            "OFICINA": "Lima",
+            "Cód Murex": "M1",
+            "Cód Told": "T1",
+            "Ticket": "1",
+            "Nivel 1": "EDUCACIÓN",
+            "Nivel 2": "COLEGIOS",
+            "Sectorista": "ANGELLA PAMELA CARBAJAL CABALLER",
+            "STRUCTURE": "ESTRUCTURA",
+        }
+        result = clean.normalize(
+            IngestResult(pd.DataFrame([row]), "institucional.xlsx", row_count=1)
+        )
+        self.assertEqual("banca_institucional", result.meta["detected_schema"])
+        self.assertEqual("ANGELLA PAMELA CARBAJAL CABALLER", result.df["trader"].iloc[0])
+        self.assertEqual("EDUCACIÓN", result.df["cartera"].iloc[0])
+        self.assertEqual("COLEGIOS", result.df["level2"].iloc[0])
+        self.assertEqual("0000000123", result.df["cu"].iloc[0])
 
 
 if __name__ == "__main__":
