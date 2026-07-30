@@ -3,7 +3,7 @@ Migrado de src/pricing.py, dependencia de utils.clamp internalizada.
 """
 
 from __future__ import annotations
-from kyo.pricing.domain.constants import SPREAD_CANDIDATES
+from kyo.pricing.domain.constants import SPREAD_CANDIDATES, spread_candidates
 
 COMPLEX_TOKENS = ["forward", "swap", "opcion", "option", "ndf", "cobertura", "hedge"]
 
@@ -125,13 +125,19 @@ def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None) -
     return best
 
 
-def generate_spread_scenarios(client_profile: dict, offer: dict, benchmark_spread=None) -> list:
+def generate_spread_scenarios(client_profile: dict, offer: dict,
+                              benchmark_spread=None, prob_fn=None) -> list:
     amount = float(offer.get("amount_usd", 0.0))
     bench  = _benchmark(client_profile, benchmark_spread, offer.get("portfolio_median"))
+    # prob_fn: callable(profile, offer, bench) -> float, inyectado desde la capa
+    # de presentación (que conoce el modelo calibrado). El dominio NUNCA importa
+    # de application/ (lo prohíbe tests/test_architecture.py, escaneo AST léxico).
+    fn = prob_fn or calculate_acceptance_probability
+    candidates = spread_candidates(client_profile, bench)
     out = []
-    for spread in SPREAD_CANDIDATES:
+    for spread in candidates:
         trial = {**offer, "proposed_spread": spread, "benchmark_spread": bench}
-        prob  = calculate_acceptance_probability(client_profile, trial, bench)
+        prob  = fn(client_profile, trial, bench)
         rev   = calculate_expected_revenue(amount, spread, prob)
         out.append({
             "spread": spread, "probability": prob,

@@ -42,3 +42,16 @@ def test_grilla_ordenada_y_sin_duplicados():
     grid = spread_candidates(profile=profile, benchmark=20.0)
     assert list(grid) == sorted(grid)
     assert len(grid) == len(set(grid))
+
+
+from kyo.pricing.domain.service import generate_spread_scenarios
+
+
+def test_escenarios_cliente_rango_alto_incluyen_spread_alto():
+    profile = {"total_transactions": 40, "min_spread": 90.0,
+               "max_spread": 160.0, "spread_std": 20.0, "median_spread": 120.0}
+    offer = {"amount_usd": 1_000_000, "product": "Spot"}
+    scenarios = generate_spread_scenarios(profile, offer, benchmark_spread=120.0)
+    spreads = [s["spread"] for s in scenarios]
+    assert max(spreads) > 80
+    assert all(s["spread"] >= 3.0 for s in scenarios)
