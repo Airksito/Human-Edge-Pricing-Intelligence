@@ -104,8 +104,9 @@ def calculate_expected_revenue(amount_usd: float, spread_bps: float, prob: float
     return float(amount_usd) * (float(spread_bps) / 10000.0) * float(prob)
 
 
-def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None) -> dict | None:
-    scenarios = generate_spread_scenarios(client_profile, offer, benchmark_spread)
+def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
+                     prob_fn=None) -> dict | None:
+    scenarios = generate_spread_scenarios(client_profile, offer, benchmark_spread, prob_fn)
     if not scenarios: return None
 
     rel      = _get(client_profile, "relationship_depth_score")

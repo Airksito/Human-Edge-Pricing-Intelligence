@@ -117,3 +117,16 @@ def test_ml_degrada_a_base_si_falla_prediccion():
     offer = {"proposed_spread": 25.0, "amount_usd": 1_000_000, "product": "Spot"}
     p = acceptance_probability(prof, offer, 20.0, state)
     assert abs(p - calculate_acceptance_probability(prof, offer, 20.0)) < 1e-9
+
+
+def test_recommend_spread_usa_prob_fn():
+    from kyo.pricing.domain.service import recommend_spread
+    quotes = _labeled_quotes(10, 10)
+    state = fit_acceptance_model(quotes, client_median_lookup={"0000001": 20.0},
+                                 portfolio_median=20.0)
+    prof = _profile(cu="0000001")
+    offer = {"amount_usd": 1_000_000, "product": "Spot"}
+    prob_fn = lambda p, o, b: acceptance_probability(p, o, b, state)
+    rec = recommend_spread(prof, offer, benchmark_spread=20.0, prob_fn=prob_fn)
+    assert rec is not None
+    assert "spread" in rec and "probability" in rec
