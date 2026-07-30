@@ -37,3 +37,16 @@ GZIP_MIN_SIZE = 1_400
 ML_MIN_ROWS     = 50
 ML_MIN_CLIENTS  = 5
 ML_MIN_PRODUCTS = 3
+
+# --- Cotizador: calibración adaptativa ---
+# Grilla de spread por cliente
+SPREAD_HIST_MIN_TX = 8         # nº de transacciones para usar rango histórico propio
+SPREAD_FLOOR_BPS   = 3.0       # piso global de cordura
+SPREAD_CEIL_BPS    = 400.0     # techo global de cordura
+SPREAD_GRID_POINTS = 13        # nº de candidatos discretos en la grilla por cliente
+
+# Modelo de aceptación (P acepta)
+ACCEPT_ML_MIN_LABELED    = 60  # quotes etiquetadas (ambas clases) para modo ML
+ACCEPT_CALIB_MIN_LABELED = 15  # mínimo para calibrar la elasticidad global (1-D logístico)
+ACCEPT_CLIENT_MIN        = 20  # quotes propias para dar peso al ajuste por cliente
+ACCEPT_SHRINK_K          = 10.0  # constante de shrinkage por cliente
