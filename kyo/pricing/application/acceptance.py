@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import math
 
+import pandas as pd
+
 from kyo import settings as config
 
 _ACCEPT_STATES = {"aceptada", "ejecutado", "negociada"}
@@ -156,9 +158,54 @@ def _counts(rows) -> dict:
     return dict(Counter(r["cu"] for r in rows))
 
 
+_ML_NUM = ["gap", "log_volumen", "spread_competidor_gap"]
+_ML_CAT = ["producto", "tipo"]
+
+
+def _row_features(r, benchmark=None):
+    """Construye el dict de features de una fila cruda para el modelo ML."""
+    import numpy as np
+    vol = r.get("volumen_usd")
+    try:
+        vol = float(vol) if vol not in (None, "") else 0.0
+    except (TypeError, ValueError):
+        vol = 0.0
+    sc = r.get("spread_competidor")
+    try:
+        sc = float(sc) if sc not in (None, "") else None
+    except (TypeError, ValueError):
+        sc = None
+    gap = r.get("gap")
+    if gap is None:
+        gap = _gap(float(r.get("proposed_spread", 0.0)), benchmark or 0.0)
+    return {
+        "gap": float(gap),
+        "log_volumen": float(np.log1p(max(vol, 0.0))),
+        "spread_competidor_gap": float((sc - (benchmark or 0.0)) if sc is not None else 0.0),
+        "producto": str(r.get("producto") or r.get("product") or "N/A"),
+        "tipo": str(r.get("tipo") or "N/A"),
+    }
+
+
 def _fit_ml(rows):
-    """Placeholder — implementado en Task 5."""
-    return None
+    try:
+        from sklearn.compose import ColumnTransformer
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+        X = pd.DataFrame([_row_features(r) for r in rows])
+        y = [r["y"] for r in rows]
+        pre = ColumnTransformer([
+            ("num", StandardScaler(), _ML_NUM),
+            ("cat", OneHotEncoder(handle_unknown="ignore"), _ML_CAT),
+        ])
+        pipe = Pipeline([("pre", pre),
+                         ("clf", LogisticRegression(max_iter=1000, C=1.0))])
+        pipe.fit(X, y)
+        return {"pipe": pipe}
+    except Exception:
+        return None
 
 
 def acceptance_probability(profile: dict, offer: dict, benchmark: float,
@@ -183,5 +230,15 @@ def acceptance_probability(profile: dict, offer: dict, benchmark: float,
 
 
 def _predict_ml(profile, offer, benchmark, state):
-    """Placeholder — implementado en Task 5."""
-    raise NotImplementedError
+    ml = state.get("ml") or {}
+    pipe = ml.get("pipe")
+    if pipe is None:
+        raise ValueError("no pipe")
+    spread = float(offer.get("proposed_spread", 0.0))
+    row = {"gap": _gap(spread, benchmark), "volumen_usd": offer.get("volumen_usd") or offer.get("amount_usd"),
+           "spread_competidor": offer.get("spread_competidor"),
+           "producto": offer.get("producto") or offer.get("product"),
+           "tipo": offer.get("tipo")}
+    X = pd.DataFrame([_row_features(row, benchmark=benchmark)])
+    p = float(pipe.predict_proba(X)[0][1])
+    return _clamp(p)
