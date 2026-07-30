@@ -60,3 +60,33 @@ def test_calibrado_baja_prob_al_subir_spread():
     p_alto = acceptance_probability(prof, {"proposed_spread": 40.0}, 20.0, state)
     assert p_bajo > p_alto
     assert 0.05 <= p_alto <= 0.95 and 0.05 <= p_bajo <= 0.95
+
+
+def test_spread_nan_no_corrompe_el_modelo():
+    import math
+    quotes = _labeled_quotes(10, 10)
+    quotes.append({"cu": "0000001", "spread": float("nan"), "estado": "aceptada",
+                   "volumen_usd": 1_000_000, "producto": "Spot", "tipo": "Compra"})
+    state = fit_acceptance_model(quotes, client_median_lookup={"0000001": 20.0},
+                                 portfolio_median=20.0)
+    prof = _profile(cu="0000001")
+    p = acceptance_probability(prof, {"proposed_spread": 20.0}, 20.0, state)
+    assert math.isfinite(p) and 0.05 <= p <= 0.95
+
+
+def test_una_sola_clase_cae_a_base():
+    quotes = _labeled_quotes(20, 0)  # solo aceptadas
+    state = fit_acceptance_model(quotes, client_median_lookup={"0000001": 20.0},
+                                 portfolio_median=20.0)
+    assert state["mode"] == "heuristica_base"
+
+
+def test_offset_por_cliente_diverge_entre_clientes():
+    # Cliente A acepta caro; cliente B rechaza barato. Sus offsets deben divergir.
+    a = _labeled_quotes(20, 5, cu="A")     # mayormente acepta
+    b = _labeled_quotes(5, 20, cu="B")     # mayormente rechaza
+    state = fit_acceptance_model(a + b,
+                                 client_median_lookup={"A": 20.0, "B": 20.0},
+                                 portfolio_median=20.0)
+    offs = state.get("client_offsets", {})
+    assert offs.get("A", 0.0) > offs.get("B", 0.0)

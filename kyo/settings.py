@@ -50,3 +50,4 @@ ACCEPT_ML_MIN_LABELED    = 60  # quotes etiquetadas (ambas clases) para modo ML
 ACCEPT_CALIB_MIN_LABELED = 15  # mínimo para calibrar la elasticidad global (1-D logístico)
 ACCEPT_CLIENT_MIN        = 20  # quotes propias para dar peso al ajuste por cliente
 ACCEPT_SHRINK_K          = 10.0  # constante de shrinkage por cliente
+ACCEPT_LOGIT_SCALE       = 4.0  # escala residuo->logit en el offset por cliente

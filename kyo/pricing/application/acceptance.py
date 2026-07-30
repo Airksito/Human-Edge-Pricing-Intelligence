@@ -51,7 +51,10 @@ def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
     v = (lookup or {}).get(str(cu)) if cu is not None else None
     if v is None:
         v = (lookup or {}).get(cu)
-    return float(v) if v not in (None, "") else float(portfolio_median or 20.0)
+    try:
+        return float(v) if v not in (None, "") else float(portfolio_median or 20.0)
+    except (TypeError, ValueError):
+        return float(portfolio_median or 20.0)
 
 
 def _prepare_rows(quotes, lookup, portfolio_median):
@@ -68,6 +71,8 @@ def _prepare_rows(quotes, lookup, portfolio_median):
         try:
             spread = float(spread)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(spread):
             continue
         bench = _bench_for(q.get("cu"), lookup, portfolio_median)
         rows.append({
@@ -101,16 +106,20 @@ def _fit_1d_logistic(xs, ys, iters=200, lr=0.05):
 
 
 def _client_offsets(rows, a, b, k):
-    """Ajuste (offset de logit) por cliente con shrinkage hacia 0."""
+    """Ajuste (offset de logit) por cliente con shrinkage. Solo clientes con
+    >= ACCEPT_CLIENT_MIN quotes etiquetadas reciben ajuste propio; el resto
+    encoge al modelo global (offset 0)."""
     from collections import defaultdict
-    agg = defaultdict(lambda: [0.0, 0])  # cu -> [suma_residuo, n]
+    agg = defaultdict(lambda: [0.0, 0])
     for r in rows:
         p = _sigmoid(a + b * r["gap"])
         agg[r["cu"]][0] += (r["y"] - p)
         agg[r["cu"]][1] += 1
     offsets = {}
     for cu, (resid, n) in agg.items():
-        offsets[cu] = (resid / (n + k)) * 4.0  # residuo medio -> escala de logit
+        if n < config.ACCEPT_CLIENT_MIN:
+            continue
+        offsets[cu] = (resid / (n + k)) * config.ACCEPT_LOGIT_SCALE
     return offsets
 
 
@@ -132,6 +141,8 @@ def fit_acceptance_model(quotes, client_median_lookup, portfolio_median) -> dict
                         "client_counts": _counts(rows)}
 
         a, b = _fit_1d_logistic([r["gap"] for r in rows], [r["y"] for r in rows])
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return {**base, "n_labeled": n}
         offsets = _client_offsets(rows, a, b, config.ACCEPT_SHRINK_K)
         return {"mode": "heuristica_calibrada", "n_labeled": n,
                 "a": a, "b": b, "client_offsets": offsets,
