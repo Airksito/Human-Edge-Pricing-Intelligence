@@ -44,7 +44,7 @@ def test_grilla_ordenada_y_sin_duplicados():
     assert len(grid) == len(set(grid))
 
 
-from kyo.pricing.domain.service import generate_spread_scenarios
+from kyo.pricing.domain.service import generate_spread_scenarios, recommend_spread
 
 
 def test_escenarios_cliente_rango_alto_incluyen_spread_alto():
@@ -55,3 +55,13 @@ def test_escenarios_cliente_rango_alto_incluyen_spread_alto():
     spreads = [s["spread"] for s in scenarios]
     assert max(spreads) > 80
     assert all(s["spread"] >= 3.0 for s in scenarios)
+
+
+def test_cliente_rango_alto_no_recomienda_muy_por_debajo():
+    profile = {"total_transactions": 40, "min_spread": 90.0, "max_spread": 160.0,
+               "spread_std": 20.0, "median_spread": 120.0,
+               "relationship_depth_score": 3.0, "price_sensitivity_proxy": 3.0}
+    offer = {"amount_usd": 1_000_000, "product": "Spot"}
+    rec = recommend_spread(profile, offer, benchmark_spread=120.0)
+    # No debe recomendar por debajo de la mitad del benchmark del cliente.
+    assert rec["spread"] >= 60.0

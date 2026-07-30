@@ -117,10 +117,16 @@ def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
     best, best_score = None, -1e18
     for s in scenarios:
         score = s["expected_revenue"] * (0.5 + 0.5 * s["probability"])
+        # Los castigos se refieren al benchmark DEL CLIENTE, no a un valor
+        # absoluto: un cliente de rango alto no debe penalizarse por cotizar
+        # dentro de su rango normal.
         if rel  >= 3.8 and s["spread"] > bench * 1.3:  score *= 0.7
         if total_tx < 5 and s["spread"] > bench:        score *= 0.8
         if ps   >= 3.8 and s["spread"] <= bench:        score *= 1.1
         if s["probability"] < 0.25:                     score *= 0.5
+        # Penalizar spreads que sacrifican margen muy por debajo del benchmark
+        # del cliente sin ganar aceptación proporcional (evita el sesgo a la baja).
+        if bench > 0 and s["spread"] < bench * 0.5:     score *= 0.85
         if score > best_score:
             best_score, best = score, s
     return best
@@ -158,4 +164,3 @@ def _rel_risk(profile: dict, spread: float, bench: float) -> str:
     if rel >= 3.8 and over > 0.3: return "Alto"
     if over > 0.5: return "Medio"
     return "Bajo"
-
