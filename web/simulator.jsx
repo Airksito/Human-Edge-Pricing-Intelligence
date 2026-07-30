@@ -857,7 +857,12 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo cotizar con el modelo Python.");
-        r = data.result;
+        r = {
+          ...data.result,
+          benchmark_source: data.benchmark_source,
+          acceptance_source: data.acceptance_source,
+          client_data_points: data.client_data_points,
+        };
       } else {
         await new Promise(res => setTimeout(res, 350));
         r = engine.simulate(client, { spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, volatility: window.KYO.market.regimeScore, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" });
@@ -1102,6 +1107,22 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                   <div>
                     <DecisionChip decision={result.decision} size="lg" />
                     <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
+                    {result.acceptance_source && (
+                      <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                        {(() => {
+                          const bs = { cliente: "cliente", modelo_rf: "modelo", cartera: "cartera", fallback_default: "genérico" };
+                          const as = { ml: "datos (ML)", heuristica_calibrada: "datos (calibrada)", heuristica_base: "reglas" };
+                          const dp = result.client_data_points || {};
+                          const pocos = (dp.transactions || 0) < 5 || result.benchmark_source === "cartera" || result.benchmark_source === "fallback_default";
+                          return (
+                            <>
+                              Benchmark: {bs[result.benchmark_source] || result.benchmark_source} · Aceptación: {as[result.acceptance_source] || result.acceptance_source}
+                              {pocos && <span style={{ color: "var(--gold-600)" }}> · ⚠ poca data del cliente</span>}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </div>
                 </div>
 
