@@ -1,0 +1,321 @@
+# Cotizador: Guía de Lógica, Matemática y Diseño
+
+Este documento describe el Cotizador de KYO para diseño y evolución de producto.
+La herramienta ayuda a elegir un spread en puntos básicos (bps) para una oferta
+FX, equilibrando aceptación probable, ingreso esperado, relación comercial y
+condiciones de mercado.
+
+> No fija un precio ejecutable ni reemplaza el criterio de mesa. Produce una
+> recomendación explicable a partir de histórico, proxies de cliente y régimen
+> de volatilidad.
+
+## Qué resuelve
+
+Dados un cliente, volumen, producto y spread propuesto, el motor responde:
+
+1. ¿Qué probabilidad aproximada tiene el cliente de aceptar?
+2. ¿Cuál es el ingreso esperado de esa oferta?
+3. ¿Qué spreads candidatos ofrecen mejor balance entre ingreso y conversión?
+4. ¿Cuál es un nivel conservador, recomendado y agresivo?
+5. ¿Qué riesgo introduce para la relación y qué contrapropuesta podría surgir?
+
+```text
+Histórico de cotizaciones/operaciones ──┐
+Perfil del cliente ─────────────────────┼─ benchmark de spread
+Régimen de volatilidad ─────────────────┘          │
+                                                     ├─ probabilidad de aceptación
+Oferta: monto, producto, spread ────────────────────┤
+                                                     ├─ escenarios discretos
+                                                     └─ recomendación y drivers para UI
+```
+
+## Unidades fundamentales
+
+Un punto básico equivale a 0.01%:
+
+\[
+1\ \text{bp}=0.0001
+\]
+
+Por ello, si una operación de monto \(A\) tiene spread \(s\) bps, el ingreso
+bruto máximo teórico es:
+
+\[
+\text{Ingreso bruto}=A\cdot\frac{s}{10{,}000}
+\]
+
+Ejemplo: USD 1,000,000 a 20 bps equivale a USD 2,000 antes de considerar la
+probabilidad de que la operación sea aceptada.
+
+## Benchmark: el punto de referencia
+
+El motor selecciona un benchmark \(B\) en este orden:
+
+1. mediana histórica de spread del cliente, si existe;
+2. `median_spread` del perfil del cliente;
+3. mediana de la cartera;
+4. 20 bps como último fallback.
+
+Al benchmark del cliente y a la mediana de cartera se suma la prima de
+volatilidad `volPremiumBps`, si está disponible. El principio es que, bajo
+volatilidad elevada, el precio histórico puede ser demasiado estrecho para la
+mesa actual.
+
+\[
+B_{ajustado}=B_{histórico}+\text{prima de volatilidad (bps)}
+\]
+
+El spread propuesto \(S\) se compara con el benchmark mediante:
+
+\[
+\Delta=S-B_{ajustado}
+\]
+
+Un \(\Delta>0\) es una cotización más ancha para el cliente y tiende a reducir
+la aceptación. Uno negativo sacrifica margen pero puede elevarla.
+
+## Modelo de benchmark histórico (cuando hay datos suficientes)
+
+El benchmark puede provenir de un `RandomForestRegressor` entrenado sobre
+spreads históricos. La variable objetivo es el spread observado; no es una
+probabilidad de aceptación, porque los rechazos no están disponibles en la
+fuente.
+
+Variables categóricas:
+
+- producto, moneda, tipo de operación, canal y trader.
+
+Variables numéricas relevantes:
+
+- volumen y `log_volumen_usd`, USD/PEN y divisa;
+- mes, día de semana, fin de mes y complejidad del producto;
+- transacciones, spread y volumen promedio del cliente;
+- diversidad de producto, proxies de relación, sofisticación, negociación,
+  urgencia y sensibilidad al precio;
+- promedios móviles de spread/volumen, operaciones acumuladas y días desde la
+  transacción anterior.
+
+El pipeline aplica imputación (moda en categóricas, mediana en numéricas),
+one-hot encoding en categorías y un Random Forest de 100 árboles, profundidad
+máxima 12, mínimo dos muestras por hoja y 80% de variables por partición.
+
+Las operaciones de los últimos tres meses pesan tres veces más:
+
+\[
+w_i=\begin{cases}
+3 & \text{si la operación está en los últimos tres meses}\\
+1 & \text{en otro caso}
+\end{cases}
+\]
+
+La validación es temporal (último 20%) cuando hay fechas suficientes; si no,
+es aleatoria. Se reportan MAE y \(R^2\). Cuando el \(R^2\) es bajo, el
+pronóstico se ancla parcialmente a la mediana cliente/cartera:
+
+\[
+\hat{s}_{final}=w\hat{s}_{RF}+(1-w)s_{ancla}
+\]
+
+donde \(w\) sube con la calidad del \(R^2\): 1.00 si ≥0.5, 0.75 si ≥0.2,
+0.50 si ≥0, y 0.35 si es negativo. Si no hay suficientes filas, clientes o
+productos, el sistema usa directamente la mediana disponible.
+
+## Probabilidad de aceptación
+
+La aceptación parte de una función de negocio explícita. La heurística base
+comienza en 0.55 y suma o resta ajustes, acotados al rango 5%–95%.
+
+Cuando existen cotizaciones etiquetadas (aceptadas/ejecutadas y rechazadas),
+la probabilidad se calibra con datos: modo ML (regresión logística) con ≥60
+etiquetas, modo heurística-calibrada (elasticidad global + ajuste por cliente)
+con ≥15, y la heurística base sin datos suficientes. La calibración se dispara
+automáticamente al subir el detalle de operaciones o cotizaciones rechazadas.
+La respuesta de la API indica la procedencia en `acceptance_source` y
+`benchmark_source`.
+
+Definiciones:
+
+- \(P_s\): proxy de sensibilidad al precio;
+- \(U\): proxy de urgencia;
+- \(R\): profundidad de relación;
+- \(N\): proxy de negociación;
+- \(Q\): sofisticación;
+- \(T\): número de transacciones;
+- \(M\): mediana histórica propia, cuando existe;
+- \(\Delta_{mercado}\): ajuste por régimen de mercado.
+
+Para una oferta por encima del benchmark (\(\Delta>0\)):
+
+\[
+p=0.55
+-0.015\Delta\frac{P_s}{3}
+-0.025\max(N-3,0)
+-\mathbf{1}_{producto\ complejo}\cdot0.01Q
+\]
+
+Para una oferta al benchmark o más competitiva (\(\Delta\le0\)):
+
+\[
+p=0.55+\min(0.01|\Delta|,0.15)
+\]
+
+Si existe mediana propia y el precio la excede, se descuenta además:
+
+\[
+-0.008(S-M)\frac{P_s}{3}
+\]
+
+En ambos casos se incorporan los efectos positivos de urgencia y relación,
+penalidad por poca historia y el contexto de mercado:
+
+\[
+p\leftarrow p+0.014U+0.012R-0.05\mathbf{1}_{T<5}+\Delta_{mercado}
+\]
+
+\[
+\boxed{P(\text{aceptación})=\operatorname{clip}(p,0.05,0.95)}
+\]
+
+Los proxies usan una escala aproximada 1–5. Si un perfil no trae una variable,
+el motor emplea 3.0 por defecto (valor neutral), excepto transacciones cuyo
+default es 0.
+
+### Ajuste por contexto de mercado
+
+El contexto se toma de la volatilidad realizada y pronosticada cuando existe;
+un valor enviado explícitamente por la interfaz tiene prioridad. Las reglas son:
+
+| Contexto | Ajuste |
+| --- | --- |
+| Estable | 0 |
+| Alta volatilidad | −0.06 si sofisticación o sensibilidad ≥3.5; +0.03 si relación ≥3.5 |
+| Volátil | −0.03 si sensibilidad ≥3.5; +0.02 si urgencia ≥3.5 |
+| Especulativo | −0.08 si el segmento es oportunista y el spread supera el benchmark |
+
+Producto complejo incluye tokens como forward, swap, opción, NDF, cobertura o
+hedge. La complejidad solo añade penalidad cuando el spread está por encima del
+benchmark.
+
+La banda de lectura visual es:
+
+- Alta: \(p\ge0.70\)
+- Media: \(0.40\le p<0.70\)
+- Baja: \(p<0.40\)
+
+## Ingreso esperado y curva de escenarios
+
+Para cada spread candidato \(s\), el motor calcula:
+
+\[
+\boxed{ER(s)=A\cdot\frac{s}{10{,}000}\cdot p(s)}
+\]
+
+El ingreso esperado reconoce que subir el spread aumenta ingreso unitario, pero
+normalmente reduce aceptación. La interfaz no debe optimizar solo margen ni
+solo conversión: la curva expresa precisamente ese trade-off.
+
+La grilla de spreads candidatos ya no es fija: se adapta al cliente. Con
+suficiente historial (≥8 transacciones) se deriva de su rango observado
+(min/max/desviación); con poco historial usa múltiplos del benchmark
+(0.5×–2.5×). Todo candidato se acota a un piso/techo global de cordura
+[3, 400] bps. Sin perfil ni benchmark se usa la grilla por defecto
+5, 10, …, 80 bps.
+
+Cada fila trae spread, probabilidad, banda de probabilidad, ingreso esperado,
+riesgo de rechazo (`1 - p`), riesgo relacional y si excede el máximo histórico
+del cliente.
+
+## Cómo se elige el spread recomendado
+
+No se escoge necesariamente el máximo `ER`. Para cada escenario se calcula:
+
+\[
+\text{Score}(s)=ER(s)\cdot(0.5+0.5p(s))
+\]
+
+Después se aplican ajustes de prudencia:
+
+- relación ≥3.8 y spread >130% del benchmark: multiplicar por 0.7;
+- menos de cinco transacciones y spread > benchmark: multiplicar por 0.8;
+- sensibilidad al precio ≥3.8 y spread ≤ benchmark: multiplicar por 1.1;
+- probabilidad <25%: multiplicar por 0.5.
+
+El escenario con mayor score ajustado es el **recomendado**. Este diseño
+favorece una decisión sostenible: no perseguir una aparente ganancia máxima a
+costa de una aceptación extremadamente baja o una relación valiosa.
+
+Las alternativas de UI se extraen de la curva:
+
+- **Conservador:** escenario cuya probabilidad se aproxime a 85%, limitado a no
+  ser mayor que el recomendado.
+- **Agresivo:** escenario cercano a 50%, limitado a no ser menor que el
+  recomendado.
+- **Recomendado:** mayor score ajustado.
+
+## Riesgo relacional, decisión y contrapropuesta
+
+Riesgo relacional para un escenario:
+
+- Bajo si `spread ≤ benchmark`.
+- Alto si relación ≥3.8 y el exceso sobre benchmark es >30%.
+- Medio si el exceso es >50%.
+- Bajo en los demás casos.
+
+La decisión resumida de la interfaz es:
+
+| Probabilidad | Estado |
+| --- | --- |
+| ≥0.66 | Acepta |
+| 0.40–0.659 | Negocia |
+| <0.40 | Rechaza |
+
+La contrapropuesta es una heurística de conversación, no una predicción
+estadística: si el estado es Negocia, se muestra probabilidad 0.55; en otros
+casos 0.22. El precio sugerido descuenta una concesión limitada a 0.5–5 bps,
+dependiente de cuánto excede la oferta al benchmark y del proxy de negociación.
+
+## Campos relevantes para interfaz
+
+La respuesta de `/api/pricing/simulate` incluye, entre otros:
+
+- `probability`, `likelihood` y `marketContext`;
+- `benchmark`, `recommendation` y `scenarios`;
+- `result.recommended`, `conservative`, `aggressive`;
+- `result.expRevenue`, `maxRevenue` y `recRevenue`;
+- `result.decision`, `counteroffer`, `relationshipRisk`, `confidence`;
+- `result.drivers`: historial, sensibilidad al precio, relación y benchmark;
+- `vol`: régimen, volatilidad, prima en bps y, si existe, pronóstico quant.
+
+El endpoint `/api/pricing/curve` devuelve los escenarios y benchmark sin
+necesidad de simular una oferta concreta.
+
+## Recomendaciones de diseño
+
+1. Mostrar **benchmark**, spread propuesto y recomendado en la misma escala
+   (bps), claramente diferenciados.
+2. Visualizar la curva `spread → probabilidad` y `spread → ingreso esperado`;
+   sus máximos pueden no coincidir.
+3. Separar “probabilidad de aceptación” de “benchmark histórico”. Son modelos
+   conceptualmente distintos.
+4. Mostrar contexto de volatilidad y prima aplicada para que el usuario
+   entienda por qué cambió el precio de referencia.
+5. Señalar cuando hay poco historial (`total_transactions < 5`) y cuando el
+   benchmark viene de cartera/fallback en vez de historia propia.
+6. Tratar la recomendación como apoyo de decisión, no como precio automático.
+
+## Límites y mensajes responsables
+
+- El Random Forest predice un benchmark histórico de spread, no aceptación.
+- La aceptación se calibra con las cotizaciones rechazadas capturadas cuando
+  hay suficientes; sin ellas, cae a reglas transparentes.
+- Los proxies de relación, urgencia o sensibilidad dependen de la calidad del
+  perfil del cliente; faltantes se tratan como neutralidad, no como evidencia.
+- La volatilidad ajusta benchmark y probabilidad, pero no sustituye límites de
+  riesgo ni aprobación humana.
+- Ingreso esperado no equivale a P&L realizado ni considera todos los costos.
+
+## Referencias de implementación
+
+- Reglas de aceptación y escenarios: `kyo/pricing/domain/service.py`
+- Benchmark Random Forest: `kyo/pricing/application/model.py`
+- API, volatilidad y adaptación para UI: `kyo/pricing/presentation/api.py`
