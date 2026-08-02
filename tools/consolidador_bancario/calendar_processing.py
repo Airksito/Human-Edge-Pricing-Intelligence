@@ -410,7 +410,11 @@ def predict_featured_calendar_detailed_fast(
     )
 
 
-def build_calendar_workbook_fast(detail: pd.DataFrame) -> bytes:
+def build_calendar_workbook_fast(
+    detail: pd.DataFrame,
+    *,
+    blank_client_names: bool = False,
+) -> bytes:
     """Escribe el Calendario una sola vez y con uso de memoria constante."""
     output = BytesIO()
     workbook = Workbook(write_only=True)
@@ -463,6 +467,7 @@ def build_calendar_workbook_fast(detail: pd.DataFrame) -> bytes:
         "diferencia_gb_logreg",
     }
     date_index = EXPORT_COLUMNS.index("fecha")
+    client_name_index = EXPORT_COLUMNS.index("nombre_cliente")
     amount_index = EXPORT_COLUMNS.index("monto_estimado_usd")
     percent_indexes = {
         EXPORT_COLUMNS.index(column) for column in percent_columns
@@ -470,6 +475,8 @@ def build_calendar_workbook_fast(detail: pd.DataFrame) -> bytes:
     for values in detail.itertuples(index=False, name=None):
         row = []
         for index, value in enumerate(values):
+            if blank_client_names and index == client_name_index:
+                value = None
             if value is pd.NA or value is pd.NaT:
                 value = None
             elif hasattr(value, "to_pydatetime"):
@@ -527,6 +534,7 @@ def process_calendar_file(
     end: str | date | None = None,
     months: int = 2,
     recent_months: int = 6,
+    blank_client_names: bool = False,
     progress: Callable[[str, int], None] | None = None,
 ) -> CalendarResult:
     """Normaliza un detalle y devuelve su propio Excel de 27 columnas."""
@@ -570,7 +578,10 @@ def process_calendar_file(
     predictions = predictions.reindex(columns=EXPORT_COLUMNS)
 
     report("Creando Excel", 82)
-    workbook = build_calendar_workbook_fast(predictions)
+    workbook = build_calendar_workbook_fast(
+        predictions,
+        blank_client_names=blank_client_names,
+    )
     report("Calendario listo", 100)
 
     return CalendarResult(

@@ -16,6 +16,7 @@ class SmokeTest(unittest.TestCase):
             "/api/health",
             "/api/data/state",
             "/api/pricing/simulate",
+            "/api/pricing/export",
             "/api/quotes",
             "/api/market/context",
             "/api/tradesense/refresh",

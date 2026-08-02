@@ -738,6 +738,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const [urgency, setUrgency] = useStateSim("Normal");
   const [tcManual, setTcManual] = useStateSim("");
   const [result, setResult] = useStateSim(null);
+  const [exporting, setExporting] = useStateSim(false);
   const [animating, setAnimating] = useStateSim(false);
   const [simError, setSimError] = useStateSim(null);
   const [quotesTick, setQuotesTick] = useStateSim(0);
@@ -882,6 +883,39 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const tcOf = (bps) => fx.impliedTc(bps, tipo, spotUsed);
   // ROF (revenue on face): spread_bps × volume / 10_000
   const rof = volumeUSD > 0 && spread > 0 ? Math.round((spread * volumeUSD) / 10000) : 0;
+
+  const exportCurrentPricing = useCbSim(async () => {
+    if (!client || !result || !window.KYO.exportPricing) return;
+    setExporting(true);
+    setSimError(null);
+    try {
+      const effectiveSpot = spotUsed || window.KYO.liveSpot || window.KYO.market?.spot || null;
+      await window.KYO.exportPricing({
+        client,
+        params: {
+          product, tipo, pair: client.pair, volumeUSD, spread, urgency,
+          spot: effectiveSpot,
+          impliedTc: fx.impliedTc(spread, tipo, spotUsed),
+          channel: "Mesa de dinero",
+          tenor: product === "Spot" ? "Spot" : product,
+          rof,
+        },
+        result,
+        rangeTcs: {
+          conservative: fx.impliedTc(result.conservative, tipo, spotUsed),
+          recommended: fx.impliedTc(result.recommended, tipo, spotUsed),
+          aggressive: fx.impliedTc(result.aggressive, tipo, spotUsed),
+        },
+        market: window.KYO.market || {},
+        lastQuotes: simLastQuotes(client, 10),
+        notes: client.notes || [],
+      });
+    } catch (error) {
+      setSimError(error.message || "No se pudo exportar el Cotizador.");
+    } finally {
+      setExporting(false);
+    }
+  }, [client, result, product, tipo, volumeUSD, spread, urgency, spotUsed, rof]);
 
   return (
     <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
@@ -1102,13 +1136,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
             <>
               {/* CENTRO: rangos de spread y TC (visual, prominente) */}
               <div className="card fade-up" style={{ padding: 24 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 12, minHeight: 66 }}>
-                  <ProbGauge value={result.probability} size={86} label="Prob." />
-                  <div>
-                    <DecisionChip decision={result.decision} size="lg" />
-                    <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
-                    {result.acceptance_source && (
-                      <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, marginBottom: 12, minHeight: 66, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                    <ProbGauge value={result.probability} size={86} label="Prob." />
+                    <div>
+                      <DecisionChip decision={result.decision} size="lg" />
+                      <div className="mono" style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 8 }}>Confianza {Math.round((result.confidence || 0) * 100)}%</div>
+                      {result.acceptance_source && (
+                        <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
                         {(() => {
                           const bs = { cliente: "cliente", modelo_rf: "modelo", cartera: "cartera", fallback_default: "genérico" };
                           const as = { ml: "datos (ML)", heuristica_calibrada: "datos (calibrada)", heuristica_base: "reglas" };
@@ -1121,9 +1156,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                             </>
                           );
                         })()}
-                      </div>
-                    )}
+                        </div>
+                      )}
+                    </div>
                   </div>
+                  <button onClick={exportCurrentPricing} disabled={exporting} style={{ height: 38, padding: "0 14px", borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, color: "var(--green-700)", background: "var(--green-tint)", border: "1px solid var(--green-soft)", fontSize: 12.5, fontWeight: 800, opacity: exporting ? .65 : 1 }}>
+                    {exporting ? <span className="spin"><Icon name="refresh" size={15} /></span> : <Icon name="download" size={15} strokeWidth={2.2} />}
+                    {exporting ? "Exportando…" : "Exportar Excel"}
+                  </button>
                 </div>
 
                 {/* Insights de volatilidad quant (pronóstico GARCH/EWMA del backend) */}

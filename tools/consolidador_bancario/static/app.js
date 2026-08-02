@@ -1,6 +1,7 @@
 const state = {
   filesByMode: { consolidate: [], calendar: [] },
   busy: false,
+  busyAction: null,
   mode: "consolidate",
 };
 Object.defineProperty(state, "files", {
@@ -26,6 +27,7 @@ const elements = {
   calendarEnd: document.querySelector("#calendar-end"),
   calendarMonths: document.querySelector("#calendar-months"),
   calendarRecent: document.querySelector("#calendar-recent"),
+  blankClientNames: document.querySelector("#blank-client-names-button"),
   toast: document.querySelector("#toast"),
 };
 
@@ -191,10 +193,16 @@ function renderMode() {
 
 function setPrimaryButton() {
   const copy = modeCopy[state.mode];
-  const icon = state.busy ? "progress_activity" : (state.mode === "calendar" ? "calendar_month" : "download");
-  elements.consolidate.classList.toggle("loading", state.busy);
+  const normalBusy = state.busy && state.busyAction === "normal";
+  const blankBusy = state.busy && state.busyAction === "blank";
+  const icon = normalBusy ? "progress_activity" : (state.mode === "calendar" ? "calendar_month" : "download");
+  elements.consolidate.classList.toggle("loading", normalBusy);
   elements.consolidate.innerHTML =
-    `<span class="material-symbols-rounded">${icon}</span><span>${state.busy ? copy.busy : copy.button}</span>`;
+    `<span class="material-symbols-rounded">${icon}</span><span>${normalBusy ? copy.busy : copy.button}</span>`;
+  elements.blankClientNames.classList.toggle("loading", blankBusy);
+  elements.blankClientNames.innerHTML = blankBusy
+    ? `<span class="material-symbols-rounded">progress_activity</span><span>${copy.busy}</span>`
+    : `<span class="material-symbols-rounded">visibility_off</span><span>${state.mode === "calendar" ? "Procesar sin nombres" : "Descargar sin nombres"}</span>`;
 }
 
 function render() {
@@ -232,6 +240,7 @@ function render() {
   ).length;
   const ready = state.files.length > 0 && valid === state.files.length && !state.busy;
   elements.consolidate.disabled = !ready;
+  elements.blankClientNames.disabled = !ready;
   elements.summary.classList.toggle("error", invalid > 0);
   if (invalid) {
     elements.summary.innerHTML = `<span class="material-symbols-rounded">error</span>${invalid} archivo${invalid === 1 ? " necesita" : "s necesitan"} atención antes de procesar.`;
@@ -329,9 +338,10 @@ function addFiles(fileList) {
   render();
 }
 
-async function consolidate() {
+async function consolidate(blankClientNames = false) {
   if (elements.consolidate.disabled) return;
   state.busy = true;
+  state.busyAction = blankClientNames ? "blank" : "normal";
   const startedAt = Date.now();
   render();
   state.files.forEach(entry => {
@@ -354,6 +364,7 @@ async function consolidate() {
   state.files.forEach(entry => form.append("files", entry.file, entry.file.name));
   form.append("portfolios", JSON.stringify(state.files.map(entry => entry.portfolio)));
   form.append("schemas", JSON.stringify(state.files.map(entry => entry.schema)));
+  form.append("blank_client_names", String(blankClientNames));
   try {
     const createResponse = await fetch("/api/consolidate/jobs", { method: "POST", body: form });
     const created = await createResponse.json().catch(() => ({}));
@@ -409,6 +420,7 @@ async function consolidate() {
   } finally {
     clearInterval(progressTimer);
     state.busy = false;
+    state.busyAction = null;
     render();
   }
 }
@@ -429,9 +441,10 @@ function showResult(headers) {
 }
 
 let calendarProgressTimer;
-async function processCalendar() {
+async function processCalendar(blankClientNames = false) {
   if (elements.consolidate.disabled) return;
   state.busy = true;
+  state.busyAction = blankClientNames ? "blank" : "normal";
   const startedAt = Date.now();
   render();
   calendarProgressTimer = setInterval(() => {
@@ -457,6 +470,7 @@ async function processCalendar() {
   form.append("end", elements.calendarEnd.value);
   form.append("months", elements.calendarMonths.value || "2");
   form.append("recent_months", elements.calendarRecent.value);
+  form.append("blank_client_names", String(blankClientNames));
   try {
     const createResponse = await fetch("/api/calendar/jobs", { method: "POST", body: form });
     const created = await createResponse.json().catch(() => ({}));
@@ -518,6 +532,7 @@ async function processCalendar() {
   } finally {
     clearInterval(calendarProgressTimer);
     state.busy = false;
+    state.busyAction = null;
     render();
   }
 }
@@ -598,8 +613,12 @@ elements.list.addEventListener("change", event => {
   render();
 });
 elements.consolidate.addEventListener("click", () => {
-  if (state.mode === "calendar") processCalendar();
-  else consolidate();
+  if (state.mode === "calendar") processCalendar(false);
+  else consolidate(false);
+});
+elements.blankClientNames.addEventListener("click", () => {
+  if (state.mode === "calendar") processCalendar(true);
+  else consolidate(true);
 });
 document.querySelectorAll(".tool-tab").forEach(tab => {
   tab.addEventListener("click", () => {

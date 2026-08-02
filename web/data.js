@@ -1313,6 +1313,34 @@
     return filename;
   }
 
+  /* ---- Export del estado actual del Cotizador (una sola hoja, backend) ---- */
+  async function exportPricing(payload) {
+    const resp = await fetch("/api/pricing/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(payload || {}),
+        generatedAt: new Date().toISOString(),
+        generatedBy: (window.KYO.user && window.KYO.user.name) || "",
+      }),
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new Error(detail || "No se pudo exportar el Cotizador.");
+    }
+    const blob = await resp.blob();
+    const encoded = resp.headers.get("X-Download-Filename");
+    const filename = encoded ? decodeURIComponent(encoded) : "cotizador.xlsx";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 0);
+    return filename;
+  }
+
   /* ---- Unified leads (Accionables de TradeSense) ---- */
   async function loadUnifiedLeads(filters = {}) {
     const qs = new URLSearchParams();
@@ -1457,7 +1485,7 @@
     tradeSenseLeads, tradeSenseMeta,
     localAiState,
     generateTracker, generateAINotesSummary,
-    setQuoteAutofill, getQuoteAutofill, exportClientProfile,
+    setQuoteAutofill, getQuoteAutofill, exportClientProfile, exportPricing,
     generateClientReminders,
     saveUserProfile, hasUserProfile, logoutUser, initials,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,

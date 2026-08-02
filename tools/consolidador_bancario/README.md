@@ -10,6 +10,11 @@ separados:
   Un detalle genera un `.xlsx`; varios detalles generan un `.zip` con un Excel
   distinto por cada archivo de origen.
 
+Ambos módulos incluyen un segundo botón **Procesar/Descargar sin nombres** al
+lado de la acción principal. Los nombres se usan para procesar los datos, pero
+se vacían únicamente en ese Excel final; la columna conserva su encabezado,
+posición y estructura.
+
 ## Inicio rápido
 
 En Windows, ejecuta `run.bat` o `python launcher.py`. El launcher abre

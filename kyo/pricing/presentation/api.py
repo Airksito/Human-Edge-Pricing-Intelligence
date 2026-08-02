@@ -1,9 +1,12 @@
 """api/pricing.py — /api/pricing/*"""
 
 from __future__ import annotations
+from io import BytesIO
 import math
+import re
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from kyo.shared.application.state import app_state
 from kyo.market.infrastructure.volatility_provider import get_vol_context
@@ -13,6 +16,30 @@ from kyo.pricing.domain.service import (
 )
 
 router = APIRouter()
+
+
+@router.post("/api/pricing/export")
+async def export_pricing(request: Request):
+    """Exporta el estado visible del Cotizador en una única hoja Excel."""
+    data = await request.json()
+    client = data.get("client") or {}
+    result = data.get("result") or {}
+    if not client or not result:
+        raise HTTPException(400, "Selecciona un cliente y genera una cotización antes de exportar.")
+    from kyo.pricing.application.export import build_pricing_workbook
+
+    body = build_pricing_workbook(data)
+    base = str(client.get("name") or client.get("cu") or "cliente")
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", base).strip("_")[:48] or "cliente"
+    filename = f"cotizador_{slug}.xlsx"
+    return StreamingResponse(
+        BytesIO(body),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+            "X-Download-Filename": quote(filename),
+        },
+    )
 
 # El régimen de volatilidad realizada (USD/PEN, 30d) alimenta el pricing en dos
 # canales: una prima aditiva en bps sobre el benchmark (volPremiumBps) y el

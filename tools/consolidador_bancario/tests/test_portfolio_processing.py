@@ -48,6 +48,7 @@ def vpc_bytes() -> bytes:
     frame = pd.DataFrame([{
         "CODUNICOCLI": "123",
         "RUC": "20123456789",
+        "NOMBRE COMPLETO": "Cliente Uno",
         "BANCA": "EMPRESA",
         "BANCA_MARKET": "MARKET A",
         "NOMBRE_JEFE": "Jefe A",
@@ -113,6 +114,24 @@ class PortfolioProcessingTests(unittest.TestCase):
             ["Consolidado", "Operaciones_Unificadas", "VPC_Limpia", "Resumen"],
             workbook.sheet_names,
         )
+
+    def test_blanks_client_names_in_vpc_workbook_without_removing_columns(self):
+        result = consolidate_operation_files(
+            [
+                (detail_bytes(), "Detalle_Empresa.csv", "empresa", "auto"),
+                (vpc_bytes(), "VPC_Mayo.xlsx", "vpc", "auto"),
+            ],
+            blank_client_names=True,
+        )
+
+        expected = {
+            "Operaciones_Unificadas": "nombre_cliente",
+            "VPC_Limpia": "NOMBRE COMPLETO",
+        }
+        for sheet, column in expected.items():
+            exported = pd.read_excel(BytesIO(result.workbook), sheet_name=sheet)
+            self.assertIn(column, exported.columns)
+            self.assertTrue(exported[column].isna().all())
 
 
 if __name__ == "__main__":

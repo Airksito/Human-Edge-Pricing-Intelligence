@@ -91,6 +91,7 @@ class AppIntegrationTests(unittest.TestCase):
             data={
                 "portfolios": '["empresa"]',
                 "schemas": '["auto"]',
+                "blank_client_names": "true",
             },
         )
         self.assertEqual(created.status_code, 200)
@@ -111,6 +112,11 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(download.status_code, 200)
         workbook = pd.ExcelFile(BytesIO(download.content))
         self.assertEqual(["Consolidado", "Resumen"], workbook.sheet_names)
+        exported = pd.read_excel(
+            BytesIO(download.content), sheet_name="Consolidado"
+        )
+        self.assertIn("nombre_cliente", exported.columns)
+        self.assertTrue(exported["nombre_cliente"].isna().all())
 
     def test_calendar_single_detail_returns_xlsx(self):
         empresa = (ROOT / "samples" / "Detalle_Empresa.csv").read_bytes()
@@ -144,6 +150,7 @@ class AppIntegrationTests(unittest.TestCase):
                 "end": "2026-07-08",
                 "months": "2",
                 "recent_months": "6",
+                "blank_client_names": "true",
             },
         )
         self.assertEqual(created.status_code, 200)
@@ -168,6 +175,8 @@ class AppIntegrationTests(unittest.TestCase):
             BytesIO(download.content), sheet_name="Calendario"
         )
         self.assertEqual(exported.columns.tolist(), list(EXPORT_COLUMNS))
+        self.assertGreater(len(exported), 0)
+        self.assertTrue(exported["nombre_cliente"].isna().all())
 
 
 if __name__ == "__main__":

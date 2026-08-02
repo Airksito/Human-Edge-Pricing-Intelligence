@@ -205,6 +205,8 @@ def inspect_operation_file(
 def consolidate_operation_files(
     sources: list[tuple[bytes, str, str, str]],
     progress_callback: Callable[[int | None, str, int], None] | None = None,
+    *,
+    blank_client_names: bool = False,
 ) -> ConsolidationResult:
     if not sources:
         raise ValueError("Agrega al menos un detalle de operaciones.")
@@ -293,9 +295,15 @@ def consolidate_operation_files(
         totals["data_as_of_base"] = data_as_of_base
         totals["filas_consolidado_clientes"] = len(client_consolidated)
         workbook = build_portfolio_workbook(
-            client_consolidated,
-            consolidated,
-            vpc,
+            (
+                _with_blank_client_names(client_consolidated)
+                if blank_client_names else client_consolidated
+            ),
+            (
+                _with_blank_client_names(consolidated)
+                if blank_client_names else consolidated
+            ),
+            _with_blank_client_names(vpc) if blank_client_names else vpc,
             summaries,
             totals,
             progress_callback=(
@@ -307,7 +315,11 @@ def consolidate_operation_files(
     else:
         if progress_callback:
             progress_callback(None, "Escribiendo Excel", 60)
-        workbook = build_workbook(consolidated, summaries, totals)
+        workbook_frame = (
+            _with_blank_client_names(consolidated)
+            if blank_client_names else consolidated
+        )
+        workbook = build_workbook(workbook_frame, summaries, totals)
         result_rows = len(consolidated)
     if progress_callback:
         progress_callback(None, "Listo para descargar", 100)
@@ -319,6 +331,26 @@ def consolidate_operation_files(
         clients=clients,
         duplicates_removed=duplicates_removed,
     )
+
+
+def _with_blank_client_names(frame: pd.DataFrame) -> pd.DataFrame:
+    """Vacía nombres de clientes al exportar sin retirar sus columnas."""
+    client_name_keys = {
+        "cliente",
+        "nombre cliente",
+        "nombre del cliente",
+        "nombre completo",
+    }
+    matching = [
+        column for column in frame.columns
+        if column_key(column) in client_name_keys
+    ]
+    if not matching:
+        return frame
+    output = frame.copy()
+    for column in matching:
+        output[column] = None
+    return output
 
 
 def normalize_source(content: bytes, filename: str, schema: str = "auto") -> NormalizedSource:

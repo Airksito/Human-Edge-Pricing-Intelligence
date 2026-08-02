@@ -385,11 +385,13 @@ button { color: inherit; }
   border-top: 1px solid var(--line);
   background: #fbfcfe;
 }
-.selection-summary { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+.selection-summary { display: flex; flex: 1 1 150px; min-width: 0; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
 .selection-summary .material-symbols-rounded { flex: 0 0 auto; color: var(--blue); font-size: 15px; }
 .selection-summary .progress-icon { animation: spin .8s linear infinite; }
 .selection-summary.error { color: var(--red); }
 .selection-summary.error .material-symbols-rounded { color: var(--red); }
+.footer-actions { display: flex; flex: 1 1 430px; min-width: 0; align-items: center; gap: 8px; flex-direction: row !important; }
+.footer-actions .primary-button { flex: 1 1 0; min-width: 0; }
 .primary-button {
   display: inline-flex;
   min-width: 207px;
@@ -403,6 +405,7 @@ button { color: inherit; }
   color: white;
   font-size: 12.5px;
   font-weight: 800;
+  white-space: nowrap;
   cursor: pointer;
   box-shadow: 0 2px 5px rgba(3, 133, 57, .16);
 }
@@ -509,6 +512,8 @@ button { color: inherit; }
   .remove-button { grid-column: 2; grid-row: 1; }
   .calendar-file-item .select-wrap { grid-column: 1 / -1; grid-row: 2; }
   .card-footer { align-items: stretch; flex-direction: column; }
+  .footer-actions { width: 100%; flex-direction: row; }
+  .footer-actions .primary-button { min-width: 0; width: auto; padding: 0 8px; font-size: clamp(10px, 2.6vw, 12.5px); }
   .primary-button { width: 100%; }
   .side-column { display: flex; }
 }

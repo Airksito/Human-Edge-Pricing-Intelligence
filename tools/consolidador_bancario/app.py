@@ -74,6 +74,7 @@ async def consolidate(
     files: list[UploadFile] = File(...),
     portfolios: str = Form(...),
     schemas: str = Form(...),
+    blank_client_names: bool = Form(False),
 ):
     try:
         portfolio_values = json.loads(portfolios)
@@ -88,7 +89,9 @@ async def consolidate(
         sources.append((await upload.read(), upload.filename or "archivo", portfolio, schema))
     try:
         result = await run_in_threadpool(
-            consolidate_operation_files, sources
+            consolidate_operation_files,
+            sources,
+            blank_client_names=blank_client_names,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -116,6 +119,7 @@ async def create_consolidation_job(
     files: list[UploadFile] = File(...),
     portfolios: str = Form(...),
     schemas: str = Form(...),
+    blank_client_names: bool = Form(False),
 ):
     try:
         portfolio_values = json.loads(portfolios)
@@ -167,6 +171,7 @@ async def create_consolidation_job(
     task = Thread(
         target=_run_consolidation_job,
         args=(job_id, sources),
+        kwargs={"blank_client_names": blank_client_names},
         daemon=True,
         name=f"consolidation-{job_id[:8]}",
     )
@@ -211,7 +216,12 @@ def download_consolidation_job(job_id: str):
     )
 
 
-def _run_consolidation_job(job_id: str, sources) -> None:
+def _run_consolidation_job(
+    job_id: str,
+    sources,
+    *,
+    blank_client_names: bool = False,
+) -> None:
     def progress(index: int | None, phase: str, percent: int) -> None:
         with CONSOLIDATION_JOB_LOCK:
             job = CONSOLIDATION_JOBS.get(job_id)
@@ -233,7 +243,11 @@ def _run_consolidation_job(job_id: str, sources) -> None:
                 item["percent"] = max(item["percent"], int(percent))
 
     try:
-        result = consolidate_operation_files(sources, progress)
+        result = consolidate_operation_files(
+            sources,
+            progress,
+            blank_client_names=blank_client_names,
+        )
         headers = {
             "Content-Disposition": (
                 "attachment; filename*=UTF-8''Consolidado_Operaciones.xlsx"
@@ -303,6 +317,7 @@ async def process_calendar(
     end: str | None = Form(None),
     months: int = Form(2),
     recent_months: int = Form(6),
+    blank_client_names: bool = Form(False),
 ):
     try:
         schema_values = json.loads(schemas)
@@ -328,6 +343,7 @@ async def process_calendar(
                     end=end,
                     months=months,
                     recent_months=recent_months,
+                    blank_client_names=blank_client_names,
                 )
             )
     except ValueError as exc:
@@ -354,6 +370,7 @@ async def create_calendar_job(
     end: str | None = Form(None),
     months: int = Form(2),
     recent_months: int = Form(6),
+    blank_client_names: bool = Form(False),
 ):
     try:
         schema_values = json.loads(schemas)
@@ -412,6 +429,7 @@ async def create_calendar_job(
             "end": end,
             "months": months,
             "recent_months": recent_months,
+            "blank_client_names": blank_client_names,
         },
         daemon=True,
     )
@@ -475,6 +493,7 @@ def _run_calendar_job(
     end: str | None,
     months: int,
     recent_months: int,
+    blank_client_names: bool = False,
 ) -> None:
     results = []
     try:
@@ -503,6 +522,7 @@ def _run_calendar_job(
                 end=end,
                 months=months,
                 recent_months=recent_months,
+                blank_client_names=blank_client_names,
                 progress=report,
             )
             results.append(result)

@@ -43,6 +43,20 @@ class ConsolidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "faltan columnas requeridas"):
             inspect_operation_file(b"Cliente,VPC,Segmento\nUno,Ana,Empresa\n", "clientes.csv")
 
+    def test_blanks_client_names_but_keeps_the_column(self):
+        content = detail_bytes([["2026-07-01", "123", "Cliente Uno", "Spot", "USD", "Compra", 100000, 12, "MD", "T-1", "Mesa A"]])
+        result = consolidate_operation_files(
+            [(content, "Empresa.csv", "empresa", "auto")],
+            blank_client_names=True,
+        )
+
+        exported = pd.read_excel(
+            BytesIO(result.workbook), sheet_name="Consolidado"
+        )
+        self.assertIn("nombre_cliente", exported.columns)
+        self.assertTrue(exported["nombre_cliente"].isna().all())
+        self.assertEqual("0000000123", str(exported.loc[0, "cu"]).zfill(10))
+
 
 if __name__ == "__main__":
     unittest.main()
