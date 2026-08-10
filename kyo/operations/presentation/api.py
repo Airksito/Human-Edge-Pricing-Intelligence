@@ -58,6 +58,7 @@ async def consolidate_operations(
     files: list[UploadFile] = File(...),
     portfolio_types: list[str] = Form(...),
     schemas: list[str] = Form(...),
+    activate: bool = Form(False),
 ):
     """Normaliza varios detalles y devuelve un solo Excel consolidado."""
     if not 1 <= len(files) <= MAX_CONSOLIDATION_FILES:
@@ -69,6 +70,15 @@ async def consolidate_operations(
         raise HTTPException(
             400,
             "Cada archivo debe tener un tipo de cartera y un formato.",
+        )
+    if activate and any(
+        str(portfolio_type).strip().lower() == "vpc"
+        for portfolio_type in portfolio_types
+    ):
+        raise HTTPException(
+            400,
+            "Los consolidados con VPC se pueden descargar, pero no activar "
+            "como detalle de operaciones.",
         )
 
     sources: list[tuple[bytes, str, str, str]] = []
@@ -113,6 +123,31 @@ async def consolidate_operations(
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M")
     filename = f"detalle_operaciones_consolidado_{stamp}.xlsx"
+    if activate:
+        if app_state.data_status == DataStatus.PROCESSING:
+            raise HTTPException(409, "Ya existe una carga en proceso.")
+        try:
+            await run_in_threadpool(
+                run_upload, result.workbook, filename, "auto"
+            )
+            meta = (app_state.payload or {}).get("meta") or {}
+            with connection_scope() as conn:
+                history_db.insert(
+                    conn,
+                    "transactions",
+                    filename,
+                    result.rows,
+                    status="processed",
+                    message=(
+                        f"Consolidado · {result.files} archivos · "
+                        f"{result.clients} clientes"
+                    ),
+                )
+        except Exception as exc:
+            logger.exception("consolidated dataset activation failed")
+            raise HTTPException(
+                500, f"Se consolidó, pero no se pudo activar: {exc}"
+            ) from exc
     return Response(
         content=result.workbook,
         media_type=(
@@ -126,6 +161,7 @@ async def consolidate_operations(
             "X-Source-Files": str(result.files),
             "X-Duplicates-Removed": str(result.duplicates_removed),
             "X-Unique-Clients": str(result.clients),
+            "X-Dataset-Activated": "true" if activate else "false",
         },
     )
 
@@ -156,6 +192,13 @@ _TEMPLATE_COLUMNS = {
                            "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2",
                            "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM",
                            "Hora", "Tipo Transacción"],
+    "operations_negocio_real_estate": [
+        "FECLABORAL", "Dia", "Año", "Mes", "AñoMes", "Semana",
+        "Día de sem", "SECTORISTA", "CLIENTE", "GRUPO ECONOMICO",
+        "CODUNICO", "NUM_DOC", "TICKET", "CANGEN", "CANAL", "TIPO_OP",
+        "UTILIDAD", "MONTO_USD", "MONEDA", "CODOPERACION", "NUM_OP",
+        "PRODUCTO", "SPREAD", "FLAG",
+    ],
     "operations_empresa": [
         "Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda",
         "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread",
@@ -190,6 +233,10 @@ async def download_template(dataset: str = "operations"):
     key = dataset.lower()
     if key in {"banca_negocio", "operations_banca_negocio"}:
         key = "operations_negocio"
+    if key in {
+        "banca_negocio_real_estate", "operations_banca_negocio_real_estate"
+    }:
+        key = "operations_negocio_real_estate"
     key = {
         "banca_empresa": "operations_empresa",
         "banca_corpo": "operations_corpo",
@@ -202,6 +249,7 @@ async def download_template(dataset: str = "operations"):
     fname_map = {
         "operations": "plantilla_operaciones.csv",
         "operations_negocio": "plantilla_banca_negocio.csv",
+        "operations_negocio_real_estate": "plantilla_banca_negocio_real_estate.csv",
         "operations_empresa": "plantilla_banca_empresa.csv",
         "operations_corpo": "plantilla_banca_corpo.csv",
         "operations_institucional": "plantilla_banca_institucional.csv",
@@ -319,6 +367,14 @@ async def get_operations(
     producto: str = "",
     trader: str = "",
     cartera: str = "",
+    level2: str = "",
+    level3: str = "",
+    ejecutivo: str = "",
+    oficina: str = "",
+    structure: str = "",
+    typology_group: str = "",
+    grupo_economico: str = "",
+    cliente_legal: str = "",
     search: str = "",
 ):
     if not app_state.is_ready:
@@ -334,10 +390,21 @@ async def get_operations(
         df = df[df["cu"].astype(str) == cu]
     if producto and "producto" in df.columns:
         df = df[df["producto"].astype(str) == producto]
-    if trader and "trader" in df.columns:
-        df = df[df["trader"].astype(str) == trader]
-    if cartera and "cartera" in df.columns:
-        df = df[df["cartera"].astype(str) == cartera]
+    hierarchy_filters = {
+        "trader": trader,
+        "cartera": cartera,
+        "level2": level2,
+        "level3": level3,
+        "ejecutivo": ejecutivo,
+        "oficina": oficina,
+        "structure": structure,
+        "typology_group": typology_group,
+        "grupo_economico": grupo_economico,
+        "cliente_legal": cliente_legal,
+    }
+    for column, value in hierarchy_filters.items():
+        if value and column in df.columns:
+            df = df[df[column].astype(str) == value]
     if search:
         s_low = search.lower()
         search_cols = [c for c in ("nombre_cliente", "cu", "ticket", "producto") if c in df.columns]
@@ -449,6 +516,7 @@ def _upload_history_message(meta: dict) -> str:
     schema = str(meta.get("effective_schema") or meta.get("detected_schema") or "auto")
     schema_label = {
         "banca_negocio": "Banca Negocio",
+        "banca_negocio_real_estate": "Real Estate",
         "banca_empresa": "Banca Empresa",
         "banca_corpo": "Banca Corpo",
         "banca_institucional": "Banca Institucional",
@@ -542,6 +610,13 @@ def _ops_from_df(df) -> list:
     tc_mkt       = _f4("usd_pen")
     usd_pen_list = [tc_tr[i] if tc_tr[i] else tc_mkt[i] for i in range(n)]
     rof_list     = _f("rof") if "rof" in df.columns else [0.0] * n
+    hierarchy = {
+        column: _s(column, "")
+        for column in (
+            "cartera", "level2", "level3", "ejecutivo", "oficina",
+            "structure", "typology_group", "grupo_economico", "cliente_legal",
+        )
+    }
 
     return [
         {
@@ -560,6 +635,7 @@ def _ops_from_df(df) -> list:
             "usd_pen": usd_pen_list[i],
             "tc_mercado": tc_mkt[i],
             "rof": rof_list[i],
+            **{column: values[i] for column, values in hierarchy.items()},
         }
         for i in range(n)
     ]

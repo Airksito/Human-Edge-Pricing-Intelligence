@@ -8,6 +8,7 @@ import unittest
 import pandas as pd
 
 from kyo.operations.application import clean, ingest
+from kyo.operations.application.payload import _portfolio_maps
 from kyo.operations.domain.models import IngestResult
 
 
@@ -85,6 +86,35 @@ def _banca_negocio_df() -> pd.DataFrame:
     return pd.DataFrame(rows, columns=BN_COLUMNS)
 
 
+def _real_estate_df() -> pd.DataFrame:
+    return pd.DataFrame([{
+        "FECLABORAL": "2026-07-01",
+        "Dia": 1,
+        "Año": 2026,
+        "Mes": 7,
+        "AñoMes": 202607,
+        "Semana": 27,
+        "Día de sem": "Miércoles",
+        "SECTORISTA": "Sectorista Inmobiliario",
+        "CLIENTE": "Proyecto Inmobiliario Uno S.A.C.",
+        "GRUPO ECONOMICO": "Grupo Inmobiliario Demo",
+        "CODUNICO": 60657,
+        "NUM_DOC": "20999993001",
+        "TICKET": "RE-1",
+        "CANGEN": "BANCA NEGOCIO",
+        "CANAL": "MD",
+        "TIPO_OP": "Compra",
+        "UTILIDAD": 350,
+        "MONTO_USD": 125_000,
+        "MONEDA": "USD",
+        "CODOPERACION": "OP-RE-1",
+        "NUM_OP": "10001",
+        "PRODUCTO": "Forward",
+        "SPREAD": 18,
+        "FLAG": "REAL ESTATE",
+    }])
+
+
 class BancaNegocioUploadTest(unittest.TestCase):
     def test_banca_negocio_detects_schema_and_filters_canal_md_only(self) -> None:
         df = _banca_negocio_df()
@@ -112,6 +142,27 @@ class BancaNegocioUploadTest(unittest.TestCase):
         excel_result = clean.normalize(ingest.load(buf.getvalue(), "negocio.xlsx"), schema_hint="banca_negocio")
         self.assertEqual(1, excel_result.row_count)
         self.assertEqual("Mesa de dinero", excel_result.df["canal"].iloc[0])
+
+    def test_real_estate_uses_group_as_client_and_sectorista_as_trader(self) -> None:
+        source = _real_estate_df()
+        result = clean.normalize(
+            IngestResult(source, "real_estate.csv", row_count=len(source))
+        )
+
+        self.assertEqual(
+            "banca_negocio_real_estate", result.meta["detected_schema"]
+        )
+        row = result.df.iloc[0]
+        self.assertEqual("0000060657", row["cu"])
+        self.assertEqual("Grupo Inmobiliario Demo", row["nombre_cliente"])
+        self.assertEqual("Grupo Inmobiliario Demo", row["grupo_economico"])
+        self.assertEqual("Proyecto Inmobiliario Uno S.A.C.", row["cliente_legal"])
+        self.assertEqual("Sectorista Inmobiliario", row["trader"])
+        self.assertEqual("Sectorista Inmobiliario", row["ejecutivo"])
+        self.assertEqual("REAL ESTATE", row["cartera"])
+        self.assertEqual(350, row["rof"])
+        self.assertEqual(125_000, row["volumen_usd"])
+        self.assertEqual("OP-RE-1", row["cod_operacion"])
 
     def test_empresa_corporativa_keeps_md_and_drops_other_channels(self) -> None:
         df = pd.DataFrame([
@@ -165,6 +216,29 @@ class BancaNegocioUploadTest(unittest.TestCase):
         self.assertEqual("EDUCACIÓN", result.df["cartera"].iloc[0])
         self.assertEqual("COLEGIOS", result.df["level2"].iloc[0])
         self.assertEqual("0000000123", result.df["cu"].iloc[0])
+
+    def test_hierarchy_fields_survive_client_payload_mapping(self) -> None:
+        frame = pd.DataFrame([{
+            "fecha_laboral": "2026-05-01", "cu": "0000000123",
+            "nombre_cliente": "Institución A", "producto": "Spot",
+            "moneda": "USD/PEN", "tipo_ope": "Compra", "volumen_usd": 10_000,
+            "spread": 10, "canal": "Mesa de dinero", "trader": "Sectorista A",
+            "cartera": "EDUCACIÓN", "level2": "COLEGIOS", "level3": "PRIVADOS",
+            "ejecutivo": "Sectorista A", "oficina": "Lima",
+            "structure": "INSTITUCIONAL", "typology_group": "EDUCACIÓN",
+            "grupo_economico": "Grupo Educativo A",
+            "cliente_legal": "Colegio Operativo A",
+        }])
+
+        client_map, _ = _portfolio_maps(frame)
+        hierarchy = client_map["0000000123"]
+        self.assertEqual("COLEGIOS", hierarchy["level2"])
+        self.assertEqual("PRIVADOS", hierarchy["level3"])
+        self.assertEqual("Lima", hierarchy["oficina"])
+        self.assertEqual("INSTITUCIONAL", hierarchy["structure"])
+        self.assertEqual("Grupo Educativo A", hierarchy["grupo_economico"])
+        self.assertEqual("Colegio Operativo A", hierarchy["cliente_legal"])
+
 
 
 if __name__ == "__main__":

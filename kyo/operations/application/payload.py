@@ -13,6 +13,13 @@ from kyo.pricing.domain.service import calculate_acceptance_probability
 from kyo.clients.domain.activity import build_client_activity
 
 
+HIERARCHY_FIELDS = (
+    "cartera", "level2", "level3", "ejecutivo", "trader",
+    "oficina", "structure", "typology_group", "grupo_economico",
+    "cliente_legal",
+)
+
+
 def build(
     filename: str,
     clean: CleanResult,
@@ -34,7 +41,8 @@ def build(
     for c in clients:
         pm = portfolio_map.get(c["cu"]) or {}
         c["cartera"]   = pm.get("cartera") or c.get("trader") or ""
-        c["ejecutivo"] = pm.get("ejecutivo") or ""
+        for field in HIERARCHY_FIELDS[1:]:
+            c[field] = pm.get(field) or (c.get(field) if field == "trader" else "") or ""
         c["activity"]  = activity.get(c["cu"])
 
     all_quotes = _build_all_quotes(tx_features, {c["cu"]: c["name"] for c in clients})
@@ -79,14 +87,20 @@ def _portfolio_maps(df: pd.DataFrame) -> tuple[dict, list]:
     if df is None or len(df) == 0:
         return client_map, []
 
-    has_cart = "cartera"   in df.columns
-    has_eje  = "ejecutivo" in df.columns
-    cart_map = _mode_map(df, "cu", "cartera")   if has_cart else {}
-    eje_map  = _mode_map(df, "cu", "ejecutivo") if has_eje  else {}
+    has_cart = "cartera" in df.columns
+    has_eje = "ejecutivo" in df.columns
+    dimension_maps = {
+        field: _mode_map(df, "cu", field)
+        for field in HIERARCHY_FIELDS
+        if field in df.columns
+    }
 
     for cu in df["cu"].dropna().unique():
         s = str(cu)
-        client_map[s] = {"cartera": cart_map.get(s, ""), "ejecutivo": eje_map.get(s, "")}
+        client_map[s] = {
+            field: values.get(s, "")
+            for field, values in dimension_maps.items()
+        }
 
     if has_cart:
         sub = df[["cartera"] + (["ejecutivo"] if has_eje else [])].dropna(subset=["cartera"])
@@ -300,4 +314,3 @@ def _product_mix(g: pd.DataFrame) -> dict:
     if mix:
         mix[max(mix, key=mix.get)] += diff
     return mix
-

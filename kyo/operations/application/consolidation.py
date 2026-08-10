@@ -22,11 +22,13 @@ PORTFOLIO_LABELS = {
     "institucional": "Institucional",
     "vpc": "VPC",
     "banca_negocio": "Banca Negocio",
+    "real_estate": "Real Estate",
     "otra": "Otra",
 }
 VALID_SCHEMAS = {
     "auto", "empresa_corporativa", "banca_empresa", "banca_corpo",
     "banca_negocio", "banca_institucional",
+    "banca_negocio_real_estate",
 }
 CORE_COLUMNS = [
     "tipo_cartera",
@@ -34,6 +36,8 @@ CORE_COLUMNS = [
     "fecha_laboral",
     "cu",
     "nombre_cliente",
+    "grupo_economico",
+    "cliente_legal",
     "producto",
     "moneda",
     "tipo_ope",
@@ -77,6 +81,10 @@ def consolidate_operation_files(
     if not sources:
         raise ValueError("Agrega al menos un detalle de operaciones.")
     if any(str(source[2]).strip().lower() == "vpc" for source in sources):
+        if all(str(source[2]).strip().lower() == "vpc" for source in sources):
+            raise ValueError(
+                "Agrega al menos un Detalle de Operaciones junto al archivo VPC."
+            )
         # El cruce VPC es el mismo motor que usa el tool independiente. Así el
         # consolidado principal y el launcher bancario no divergen.
         from tools.consolidador_bancario.consolidation import (

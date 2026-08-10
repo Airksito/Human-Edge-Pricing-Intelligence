@@ -182,7 +182,10 @@ async def export_calendar(request: Request):
     headers = data.get("headers") or []
     rows = data.get("rows") or []
     cell_types = data.get("cellTypes") or []
-    view = (data.get("view") or "day").lower()
+    raw_view = str(data.get("view") or "month").lower()
+    # `day` fue una vista de UI legada. Los exports actuales solo distinguen
+    # Semana y Mes; cualquier valor viejo/desconocido se restaura como Mes.
+    view = "week" if raw_view == "week" else "month"
     title = str(data.get("title") or "Calendario de operaciones")
     filters = [str(f) for f in (data.get("filters") or [])]
     kpis = data.get("kpis") or []
@@ -191,7 +194,7 @@ async def export_calendar(request: Request):
 
     wb = Workbook()
     ws = wb.active
-    ws.title = {"day": "Calendario_Dia", "week": "Calendario_Semana", "month": "Calendario_Mes"}.get(view, "Calendario")
+    ws.title = "Calendario_Semana" if view == "week" else "Calendario_Mes"
     ws.sheet_view.showGridLines = False
     n_cols = max(len(headers), 1)
     last_col = get_column_letter(n_cols)
@@ -380,4 +383,3 @@ async def retrain(request: Request):
         return {"ok": True, **result}
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
-
