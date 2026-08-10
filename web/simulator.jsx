@@ -12,6 +12,38 @@ function SimField({ label, children, hint }) {
   );
 }
 
+/* Tendencia del cliente, ya descontado el efecto del tamaño de ticket.
+   Es una señal de lectura para la mesa: nunca entra al cálculo del precio.
+   Siempre viaja con su nivel de confianza para que no se lea como proyección. */
+function TrendChip({ trend }) {
+  if (!trend || !trend.direction || trend.direction === "sin_datos") return null;
+  const visual = {
+    "abriéndose": { arrow: "↗", color: "var(--green-700)", bg: "var(--green-tint)" },
+    "cerrándose": { arrow: "↘", color: "var(--reject)", bg: "var(--reject-soft)" },
+    "estable":    { arrow: "→", color: "var(--muted)", bg: "var(--surface-2)" },
+  }[trend.direction] || { arrow: "→", color: "var(--muted)", bg: "var(--surface-2)" };
+
+  const bps = trend.bps_per_month;
+  const rate = trend.direction === "estable" || bps == null
+    ? null
+    : `${bps > 0 ? "+" : ""}${bps.toFixed(1)} bps/mes`;
+  const months = trend.months != null ? `${Math.round(trend.months)} meses` : null;
+  const parts = [rate, months, trend.confidence ? `confianza ${trend.confidence}` : null].filter(Boolean);
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: -4 }}
+         title={`Tendencia del spread del cliente descontado el tamaño de ticket · ${trend.n_ops || 0} operaciones`}>
+      <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>Tendencia</span>
+      <span className="mono" style={{
+        fontSize: 12, fontWeight: 800, color: visual.color, background: visual.bg,
+        padding: "3px 10px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6,
+      }}>
+        {visual.arrow} {trend.direction}{parts.length ? ` · ${parts.join(" · ")}` : ""}
+      </span>
+    </div>
+  );
+}
+
 function SimSelect({ value, onChange, options, placeholder }) {
   return (
     <select value={value} onChange={e => onChange(e.target.value)} style={{
@@ -287,14 +319,16 @@ function SpreadSlider({ value, onChange, min, max, step, client, tipo, spot }) {
 /* ---- Precision spread input: stepper + valor editable por teclado ---- */
 function PrecisionSpreadInput({ value, onChange, min, max, client }) {
   const step = 1;
-  const clampBps = (n) => Math.min(max, Math.max(min, Math.round(n * 10) / 10));
+  // La mesa cotiza en bps enteros: no se aceptan medios puntos.
+  const clampBps = (n) => Math.min(max, Math.max(min, Math.round(n)));
   const bump = (d) => onChange(clampBps(value + d));
   const zone = getSpreadZone(value, client);
 
   // El valor grande es un input: el trader puede escribir el spread directamente
   // (además de los botones ±). Se confirma con Enter o al salir del campo; las
   // flechas ↑/↓ también ajustan de a 1 bp. El texto local permite tipeos
-  // intermedios ("1", "12.", "12.5") sin pelearse con el estado del padre.
+  // intermedios ("1", "12") sin pelearse con el estado del padre; al confirmar
+  // se redondea al entero más cercano.
   const [text, setText] = useStateSim(String(value));
   useEffectSim(() => { setText(String(value)); }, [value]);
   const commit = () => {
@@ -926,6 +960,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
           benchmark_source: data.benchmark_source,
           acceptance_source: data.acceptance_source,
           client_data_points: data.client_data_points,
+          trend: data.trend,
         };
       } else {
         await new Promise(res => setTimeout(res, 350));
@@ -1065,6 +1100,11 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
             <SimField label="Spread propuesto" hint={client ? `Rango observado ${spreadRange.min}–${spreadRange.max} bps · ${spreadRange.source === "3m" ? "últimos 3 meses" : "histórico/reciente"}` : "Selecciona un cliente"}>
               <PrecisionSpreadInput value={spread} onChange={value => routeSimulator({ spread: value })} min={spreadRange.min} max={spreadRange.max} client={client} />
             </SimField>
+
+            {/* Tendencia: señal de display, descontado el efecto del ticket.
+                Nunca entra al cálculo del precio. */}
+            <TrendChip trend={result && result.trend} />
+
 
             {/* TC implícito: debajo del spread, no dentro del box */}
             {spotUsed || window.KYO.fx ? (() => {
@@ -1239,7 +1279,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                       {result.acceptance_source && (
                         <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
                         {(() => {
-                          const bs = { cliente: "cliente", modelo_rf: "modelo", cartera: "cartera", fallback_default: "genérico" };
+                          const bs = { cliente_ajustado: "cliente (por ticket)", cliente_pool: "cliente (elasticidad típica)", cliente_mediana: "cliente (mediana)", cartera: "cartera", fallback_default: "genérico" };
                           const as = { ml: "datos (ML)", heuristica_calibrada: "datos (calibrada)", heuristica_base: "reglas" };
                           const dp = result.client_data_points || {};
                           const pocos = (dp.transactions || 0) < 5 || result.benchmark_source === "cartera" || result.benchmark_source === "fallback_default";
@@ -1314,4 +1354,4 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo, simClientSelectionDefaults, simIsLatestRequest });
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, TrendChip, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo, simClientSelectionDefaults, simIsLatestRequest });

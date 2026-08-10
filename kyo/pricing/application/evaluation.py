@@ -12,6 +12,7 @@ import math
 from typing import Any
 
 from kyo.pricing.application.acceptance import acceptance_probabilities
+from kyo.pricing.application.benchmark import benchmark_for, benchmark_source_for
 from kyo.pricing.domain.constants import spread_candidates
 from kyo.pricing.domain.profile import (
     PROFILE_HISTORY_FIELDS,
@@ -49,13 +50,18 @@ def _normalise_profile(profile: dict | None) -> dict:
 
 
 def benchmark_source(rf_bench, profile, portfolio) -> str:
-    """Identifica el eslabon efectivo de la cascada de benchmark."""
+    """Cascada historica, sin el indice condicionado por ticket.
+
+    Se conserva para los consumidores del helper antiguo. La etiqueta
+    ``modelo_rf`` desaparecio: el RandomForest nunca fijo el precio, el valor
+    provenia de ``client_median_lookup``, una mediana plana por cliente.
+    """
     rf = optional_finite(rf_bench)
     if rf is not None and rf > 0:
-        return "modelo_rf"
+        return "cliente_mediana"
     median = optional_finite((profile or {}).get("median_spread"))
     if median is not None and median > 0:
-        return "cliente"
+        return "cliente_mediana"
     portfolio_value = optional_finite(portfolio)
     if portfolio_value is not None and portfolio_value > 0:
         return "cartera"
@@ -72,11 +78,13 @@ class PricingContext:
     volatility: dict
     volatility_premium: float
     market_context: str
+    benchmark_index: dict
 
 
 def build_pricing_context(*, profiles, payload, model_results, acceptance_state,
                           volatility: dict, volatility_premium: float,
-                          market_context: str) -> PricingContext:
+                          market_context: str,
+                          benchmark_index: dict | None = None) -> PricingContext:
     """Toma un snapshot inmutable de los indices usados por una evaluacion."""
     profile_index: dict[str, dict] = {}
     if profiles is not None and hasattr(profiles, "columns") and "cu" in profiles.columns:
@@ -93,7 +101,7 @@ def build_pricing_context(*, profiles, payload, model_results, acceptance_state,
             client_index.setdefault(cu, client)
 
     results = model_results or {}
-    benchmark_index = {
+    median_lookup = {
         _text(key): value
         for key, value in (results.get("client_median_lookup") or {}).items()
         if _text(key)
@@ -105,12 +113,13 @@ def build_pricing_context(*, profiles, payload, model_results, acceptance_state,
     return PricingContext(
         profiles_by_cu=profile_index,
         clients_by_cu=client_index,
-        benchmarks_by_cu=benchmark_index,
+        benchmarks_by_cu=median_lookup,
         portfolio_median=portfolio,
         acceptance_state=acceptance_state or {},
         volatility=volatility or {},
         volatility_premium=premium,
         market_context=_text(market_context, "Estable"),
+        benchmark_index=benchmark_index if isinstance(benchmark_index, dict) else {},
     )
 
 
@@ -168,10 +177,23 @@ def _profile_fingerprint(profile: dict) -> tuple:
 
 
 def _effective_benchmark(item: dict, profile: dict, context: PricingContext):
+    """Cascada de degradacion del benchmark.
+
+    | Escalon | Fuente                                   | Etiqueta           |
+    | 1       | indice con elasticidad propia            | cliente_ajustado   |
+    | 2       | indice con elasticidad pooled            | cliente_pool       |
+    | 3       | client_median_lookup (mediana plana)     | cliente_mediana    |
+    | 4       | mediana de cartera                       | cartera            |
+    | 5       | 20.0 bps                                 | fallback_default   |
+
+    La prima de volatilidad se aplica una sola vez y de forma uniforme sobre el
+    escalon que gane. Antes se sumaba al lookup y a la cartera pero no a
+    ``profile.median_spread``, de modo que ese escalon quedaba sin prima.
+    """
     raw_rf = context.benchmarks_by_cu.get(item["cu"])
     rf = optional_finite(raw_rf)
-    # La validez se decide sobre la salida cruda del RF. Un cero, negativo o
-    # NaN no puede convertirse en benchmark valido al sumarle volatilidad.
+    # La validez se decide sobre la salida cruda. Un cero, negativo o NaN no
+    # puede convertirse en benchmark valido al sumarle volatilidad.
     valid_rf = rf if rf is not None and rf > 0 else None
     benchmark_arg = (
         valid_rf + context.volatility_premium if valid_rf is not None else None
@@ -180,8 +202,18 @@ def _effective_benchmark(item: dict, profile: dict, context: PricingContext):
     adjusted_portfolio = (
         portfolio + context.volatility_premium if portfolio is not None and portfolio > 0 else portfolio
     )
+
+    conditioned = benchmark_for(
+        context.benchmark_index, item["cu"], item["amount_usd"],
+    )
+    if conditioned is not None:
+        effective = conditioned + context.volatility_premium
+        source = benchmark_source_for(context.benchmark_index, item["cu"])
+        return effective, raw_rf, benchmark_arg, adjusted_portfolio, source
+
     effective = resolve_benchmark(profile, benchmark_arg, adjusted_portfolio)
-    return effective, raw_rf, benchmark_arg, adjusted_portfolio
+    source = benchmark_source(benchmark_arg, profile, adjusted_portfolio)
+    return effective, raw_rf, benchmark_arg, adjusted_portfolio, source
 
 
 def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
@@ -203,7 +235,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
     for signature, (item, profile) in unique.items():
         cu = item["cu"]
         client = context.clients_by_cu.get(cu) or {}
-        benchmark, raw_rf, model_benchmark, portfolio = _effective_benchmark(
+        benchmark, raw_rf, model_benchmark, portfolio, bench_source = _effective_benchmark(
             item, profile, context,
         )
         offer = {
@@ -233,6 +265,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "raw_rf": raw_rf,
             "model_benchmark": model_benchmark,
             "portfolio": portfolio,
+            "benchmark_source": bench_source,
             "offer": offer,
             "candidates": candidates,
             "positions": probability_positions,
@@ -280,7 +313,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "legacy_benchmark": row["model_benchmark"],
             "marketContext": row["offer"]["market_context"],
             "profile_found": bool(row["profile"]),
-            "benchmark_source": benchmark_source(row["raw_rf"], row["profile"], row["portfolio"]),
+            "benchmark_source": row["benchmark_source"],
             "acceptance_source": acceptance_source,
             "recommended_probability": recommended_probability,
             "client_data_points": {
@@ -324,9 +357,9 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
 
     def closest(target: float, default: float) -> float:
         if not scenarios:
-            return round(default, 1)
+            return float(round(default))
         scenario = min(scenarios, key=lambda candidate: abs(float(candidate.get("probability", 0)) - target))
-        return round(_finite(scenario.get("spread") or default, default), 1)
+        return float(round(_finite(scenario.get("spread") or default, default)))
 
     conservative = min(closest(0.85, recommended), recommended)
     aggressive = max(closest(0.50, recommended), recommended)
@@ -336,7 +369,9 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
     stats = client.get("stats") or {}
     spread_reference = _finite(benchmark or stats.get("medianAccepted") or recommended, recommended)
     spread_gap = proposed - spread_reference
-    concession = max(0.5, min(5.0, max(0, spread_gap) * 0.35 + _finite(scores.get("neg"), 50) / 45))
+    # Piso de 1 bp: la mesa cotiza en enteros, una concesión de medio punto no
+    # es representable y se mostraría como 0.
+    concession = max(1.0, min(5.0, max(0, spread_gap) * 0.35 + _finite(scores.get("neg"), 50) / 45))
     relationship = _finite(scores.get("rel"), 50)
     price = _finite(scores.get("price"), 50)
     risk_score = int(max(0, min(96, max(0, proposed - aggressive) * 12 + price * 0.28 - relationship * 0.10)))
@@ -351,13 +386,13 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "probability": round(prob, 3),
         "recommendedProbability": round(rec_prob, 3),
         "decision": decision,
-        "recommended": round(recommended, 1),
-        "conservative": round(conservative, 1),
-        "aggressive": round(aggressive, 1),
+        "recommended": float(round(recommended)),
+        "conservative": float(round(conservative)),
+        "aggressive": float(round(aggressive)),
         "counteroffer": {
             "prob": 0.55 if decision == "Negocia" else 0.22,
-            "counter": round(max(1.0, proposed - concession), 1),
-            "concession": round(concession, 1),
+            "counter": float(round(max(1.0, proposed - concession))),
+            "concession": float(round(concession)),
         },
         "relationshipRisk": {
             "score": risk_score,
@@ -367,6 +402,8 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "maxRevenue": amount * proposed / 10000.0,
         "recRevenue": calculate_expected_revenue(amount, recommended, rec_prob),
         "drivers": sorted(drivers, key=lambda driver: abs(driver["val"]), reverse=True),
+        # El benchmark es una referencia analítica, no un spread cotizable:
+        # conserva su precisión (la prima de volatilidad es fraccionaria).
         "benchmark": round(float(benchmark or recommended), 1),
         "threshold": round(_finite(stats.get("spreadThreshold") or aggressive, aggressive), 1),
         "confidence": round(max(0.5, min(0.95, 0.56 + min(total_transactions / 500, 0.25) + abs(prob - 0.5) * 0.35)), 2),

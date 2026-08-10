@@ -105,27 +105,10 @@ def train_spread_benchmark_model(tx_features: pd.DataFrame, profiles: pd.DataFra
     }
 
 
-def predict_spread(model_results: dict, offer: dict) -> float:
-    pm = model_results.get("portfolio_median_spread", 0.0)
-    cu = offer.get("cu")
-    cm = model_results.get("client_median_lookup", {}).get(cu)
-
-    if not model_results.get("trained"):
-        return float(cm if cm is not None else pm)
-    try:
-        row = {c: str(offer.get(c, "N/A") or "N/A") for c in CAT_FEATURES}
-        row.update({c: float(offer.get(c, 0.0) or 0.0) for c in NUM_FEATURES})
-        pred = float(model_results["model"].predict(pd.DataFrame([row]))[0])
-        if not np.isfinite(pred) or pred <= 0:
-            raise ValueError("invalid")
-        r2_ = model_results.get("r2")
-        anchor = float(cm if cm is not None else pm)
-        if r2_ is not None and anchor > 0:
-            w = 1.0 if r2_ >= 0.5 else 0.75 if r2_ >= 0.2 else 0.5 if r2_ >= 0.0 else 0.35
-            pred = w * pred + (1.0 - w) * anchor
-        return pred
-    except Exception:
-        return float(cm if cm is not None else pm)
+# `predict_spread()` vivía aquí: nunca se invocaba y contenía un anclaje por R²
+# que jamás corría. El RandomForest queda como diagnóstico; el precio lo fija
+# `pricing/application/benchmark.py`. `client_median_lookup` se conserva como
+# escalón 3 de la cascada.
 
 
 def _make_pipeline():

@@ -42,6 +42,7 @@ class AppState:
     featured_model: Any | None = None
     featured_cache: dict | None = None
     acceptance_state: dict | None = None
+    benchmark_index: dict | None = None
 
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -60,6 +61,7 @@ class AppState:
             self.model = self.model_results = None
             self.featured_model = self.featured_cache = None
             self.acceptance_state = None
+            self.benchmark_index = None
 
     def to_status_dict(self) -> dict:
         meta = {}

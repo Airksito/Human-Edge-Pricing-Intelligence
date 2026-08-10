@@ -49,17 +49,44 @@ probabilidad de que la operación sea aceptada.
 
 ## Benchmark: el punto de referencia
 
-El motor selecciona un benchmark \(B\) en este orden:
+El benchmark no es un número por cliente: es una **función del monto cotizado**.
+El mismo cliente tiene un precio de referencia más ancho para un ticket de
+5,000 USD que para uno de 500,000. La correlación entre log-spread y log-volumen
+en el libro es −0.61, así que ignorar el monto era el error más grande del
+cálculo anterior.
 
-1. mediana histórica de spread del cliente, si existe;
-2. `median_spread` del perfil del cliente;
-3. mediana de la cartera;
-4. 20 bps como último fallback.
+\[
+B(\text{monto}) = \exp\!\big(\text{base} + b \cdot (\ln \text{monto} - \ln \text{ref})\big)
+\]
 
-Al benchmark del cliente y a la mediana de cartera se suma la prima de
-volatilidad `volPremiumBps`, si está disponible. El principio es que, bajo
-volatilidad elevada, el precio histórico puede ser demasiado estrecho para la
-mesa actual.
+donde `base` es la **mediana ponderada** del log-spread del cliente y `b` su
+elasticidad al tamaño de ticket. La ponderación aplica un decay exponencial con
+vida media de 6 meses medido contra la última operación del propio cliente: la
+historia reciente pesa más, pero la antigua no se descarta (una operación de
+hace 18 meses conserva peso 0.125, no cero).
+
+La elasticidad `b` se encoge hacia el valor del libro (−0.229) según cuántos
+datos tenga el cliente: `b = (n·b_propia + 10·b_pool) / (n + 10)`. Un cliente
+necesita ≥8 operaciones y ≥4 volúmenes distintos para que su propia pendiente
+sea estimable; sin eso no hay variación de la cual estimarla.
+
+La cascada de degradación, en orden:
+
+| Escalón | Condición | `benchmark_source` |
+| --- | --- | --- |
+| 1 | Índice con elasticidad propia | `cliente_ajustado` |
+| 2 | Índice con elasticidad del libro (≥3 operaciones) | `cliente_pool` |
+| 3 | Mediana plana del cliente | `cliente_mediana` |
+| 4 | Mediana de la cartera | `cartera` |
+| 5 | 20 bps | `fallback_default` |
+
+La etiqueta `modelo_rf` ya no existe. Nunca fue cierta: el `RandomForest` jamás
+fijó el precio, el número salía de una mediana plana por cliente. El bosque se
+conserva solo como diagnóstico.
+
+La prima de volatilidad `volPremiumBps` se suma **una vez** al escalón que gane.
+El principio es que, bajo volatilidad elevada, el precio histórico puede ser
+demasiado estrecho para la mesa actual.
 
 \[
 B_{ajustado}=B_{histórico}+\text{prima de volatilidad (bps)}
@@ -217,9 +244,20 @@ solo conversión: la curva expresa precisamente ese trade-off.
 La grilla de spreads candidatos ya no es fija: se adapta al cliente. Con
 suficiente historial (≥8 transacciones) se deriva de su rango observado
 (min/max/desviación); con poco historial usa múltiplos del benchmark
-(0.5×–2.5×). Todo candidato se acota a un piso/techo global de cordura
-[3, 400] bps. Sin perfil ni benchmark se usa la grilla por defecto
+(0.5×–2.5×). Sin perfil ni benchmark se usa la grilla por defecto
 5, 10, …, 80 bps.
+
+El paso de la grilla es adaptativo: se elige el mayor paso redondo
+(0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000) que no supere la separación
+disponible entre los 13 candidatos. Redondear siempre a 0.5 bps producía
+valores como 3487.5 —precisión que los datos no respaldan— y un cliente de
+rango 3,480–7,250 bps colapsaba a un único candidato pegado al techo, dejando
+al recomendador mudo. El piso y el techo de cordura se aplican **después** de
+redondear, no antes.
+
+El techo global pasó de 400 a 10,000 bps: es un control de errores de captura
+(el p99 real del libro es 6,830), no una política de precio. El techo efectivo
+lo fija cada cliente vía `max_spread + σ`.
 
 Cada fila trae spread, probabilidad, banda de probabilidad, ingreso esperado,
 riesgo de rechazo (`1 - p`), riesgo relacional y si excede el máximo histórico
@@ -251,6 +289,27 @@ Las alternativas de UI se extraen de la curva:
 - **Agresivo:** escenario cercano a 50%, limitado a no ser menor que el
   recomendado.
 - **Recomendado:** mayor score ajustado.
+
+## Tendencia del cliente (solo lectura)
+
+La respuesta incluye `trend`: hacia dónde se mueve el precio del cliente. Se
+mide sobre el residuo ya limpio del efecto ticket, porque sin residualizar un
+cliente que empezó a operar montos más chicos parecería estar abriéndose cuando
+en realidad no movió su precio.
+
+La dirección solo se declara si supera una puerta de significancia
+(\(|t|\ge2\)); en otro caso se reporta `estable`. Sin esa puerta prácticamente
+ningún cliente saldría estable (solo el 2.9% en la prueba cruda). Con menos de
+8 operaciones o menos de 3 meses de historia se reporta `sin_datos`.
+
+La conversión a bps por mes usa la forma exacta
+\(\exp(\text{base})\cdot(\exp(\text{pendiente})-1)\), no la linealización de
+primer orden: en el p99 de las pendientes observadas la aproximación se
+equivoca un 17.4%.
+
+**La tendencia nunca entra al cálculo del precio.** Es una señal de lectura
+para la mesa, y siempre se muestra junto a su nivel de confianza (alta ≥20
+operaciones, media ≥8, baja en otro caso) para que no se lea como proyección.
 
 ## Riesgo relacional, decisión y contrapropuesta
 

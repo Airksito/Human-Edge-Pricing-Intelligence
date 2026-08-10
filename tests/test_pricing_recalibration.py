@@ -72,7 +72,7 @@ def test_import_rejected_dispara_refit(monkeypatch):
 def test_benchmark_source_helper():
     from kyo.pricing.presentation.api import _benchmark_source
     # Refleja la cascada de service._benchmark: RF lookup -> mediana cliente -> cartera -> default.
-    assert _benchmark_source(rf_bench=12.0, profile={}, portfolio=20.0) == "modelo_rf"
-    assert _benchmark_source(rf_bench=None, profile={"median_spread": 15.0}, portfolio=20.0) == "cliente"
+    assert _benchmark_source(rf_bench=12.0, profile={}, portfolio=20.0) == "cliente_mediana"
+    assert _benchmark_source(rf_bench=None, profile={"median_spread": 15.0}, portfolio=20.0) == "cliente_mediana"
     assert _benchmark_source(rf_bench=None, profile={}, portfolio=20.0) == "cartera"
     assert _benchmark_source(rf_bench=None, profile={}, portfolio=None) == "fallback_default"

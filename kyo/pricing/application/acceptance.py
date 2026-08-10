@@ -54,7 +54,21 @@ def _gap(spread: float, benchmark: float) -> float:
     return float(spread) - float(benchmark or 0.0)
 
 
-def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
+def _bench_for(cu, lookup: dict, portfolio_median: float,
+               benchmark_index: dict | None = None,
+               amount_usd=None) -> float:
+    """Benchmark de referencia para el gap de una quote.
+
+    Cuando existe el índice condicionado, cada quote se valora contra el
+    benchmark de SU propio volumen: comparar una operación de 5,000 USD contra
+    la mediana plana del cliente inflaba el gap y sesgaba la calibración.
+    """
+    if benchmark_index and amount_usd is not None:
+        from kyo.pricing.application.benchmark import benchmark_for
+        conditioned = benchmark_for(benchmark_index, canonical_cu(cu) or cu, amount_usd)
+        if conditioned is not None:
+            return conditioned
+
     canonical = canonical_cu(cu)
     v = (lookup or {}).get(canonical) if canonical else None
     if v is None:
@@ -65,7 +79,7 @@ def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
         return float(portfolio_median or 20.0)
 
 
-def _prepare_rows(quotes, lookup, portfolio_median):
+def _prepare_rows(quotes, lookup, portfolio_median, benchmark_index=None):
     """Filas etiquetadas con (label, gap, spread, cu, features crudas)."""
     lookup = {
         canonical_cu(key): value for key, value in (lookup or {}).items()
@@ -86,7 +100,8 @@ def _prepare_rows(quotes, lookup, portfolio_median):
             continue
         if not math.isfinite(spread):
             continue
-        bench = _bench_for(q.get("cu"), lookup, portfolio_median)
+        bench = _bench_for(q.get("cu"), lookup, portfolio_median,
+                           benchmark_index, q.get("volumen_usd"))
         rows.append({
             "y": y, "cu": canonical_cu(q.get("cu")), "spread": spread,
             "gap": _gap(spread, bench),
@@ -135,11 +150,13 @@ def _client_offsets(rows, a, b, k):
     return offsets
 
 
-def fit_acceptance_model(quotes, client_median_lookup, portfolio_median) -> dict:
+def fit_acceptance_model(quotes, client_median_lookup, portfolio_median,
+                         benchmark_index=None) -> dict:
     """Devuelve model_state. Nunca lanza."""
     base = {"mode": "heuristica_base", "n_labeled": 0}
     try:
-        rows = _prepare_rows(quotes, client_median_lookup, portfolio_median)
+        rows = _prepare_rows(quotes, client_median_lookup, portfolio_median,
+                             benchmark_index)
         n = len(rows)
         n_pos = sum(r["y"] for r in rows)
         n_neg = n - n_pos

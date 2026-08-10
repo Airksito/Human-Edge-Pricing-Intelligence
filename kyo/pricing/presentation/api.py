@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from kyo.shared.application.state import app_state
 from kyo.market.infrastructure.volatility_provider import get_vol_context
+from kyo.pricing.application.benchmark import client_trend
 from kyo.pricing.application.evaluation import (
     benchmark_source,
     build_pricing_context,
@@ -130,11 +131,15 @@ async def simulate(request: Request):
         volatility=vol,
         volatility_premium=premium,
         market_context=_market_context(data, vol),
+        benchmark_index=app_state.benchmark_index,
     )
     evaluation = evaluate_pricing_items([data], context)[0]
     evaluation["result"]["vol"] = vol
     response = {
         "ok": True,
+        # Señal de display: la dirección en que se mueve el cliente una vez
+        # descontado el efecto del ticket. NUNCA entra al cálculo del precio.
+        "trend": client_trend(app_state.benchmark_index, evaluation.get("cu")),
         **{
             key: value for key, value in evaluation.items()
             if key not in {"id", "legacy_benchmark"}
@@ -173,6 +178,7 @@ async def simulate_batch(request: Request):
         volatility=vol,
         volatility_premium=premium,
         market_context=_market_context(data, vol),
+        benchmark_index=app_state.benchmark_index,
     )
     evaluations = await run_in_threadpool(evaluate_pricing_items, items, context)
     results = [compact_result(item) for item in evaluations]

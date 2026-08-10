@@ -155,8 +155,8 @@ def test_batch_deduplica_firmas_y_vectoriza_una_sola_inferencia(monkeypatch):
 @pytest.mark.parametrize(
     "profile,lookup,portfolio,expected_source,expected_benchmark",
     [
-        ({"median_spread": 14.0}, {"X": 12.0}, 18.0, "modelo_rf", 13.5),
-        ({"median_spread": 14.0}, {}, 18.0, "cliente", 14.0),
+        ({"median_spread": 14.0}, {"X": 12.0}, 18.0, "cliente_mediana", 13.5),
+        ({"median_spread": 14.0}, {}, 18.0, "cliente_mediana", 14.0),
         ({}, {}, 18.0, "cartera", 19.5),
         ({}, {}, None, "fallback_default", 20.0),
     ],
@@ -217,9 +217,9 @@ def test_rf_invalido_cae_al_cliente_antes_de_aplicar_prima(raw_rf):
 
     assert individual["benchmark"] is None
     assert individual["result"]["benchmark"] == 14.0
-    assert individual["benchmark_source"] == "cliente"
+    assert individual["benchmark_source"] == "cliente_mediana"
     assert batch["benchmark"] == 14.0
-    assert batch["benchmarkSource"] == "cliente"
+    assert batch["benchmarkSource"] == "cliente_mediana"
 
 
 def test_rf_invalido_sigue_hasta_cartera_si_no_hay_perfil():

@@ -331,15 +331,16 @@
       const p = acceptanceProbability(client, { ...q, spread: mid });
       if (p > target) lo = mid; else hi = mid;
     }
-    return +((lo + hi) / 2).toFixed(1);
+    // La mesa cotiza en bps enteros: la búsqueda binaria se cierra al entero.
+    return Math.round((lo + hi) / 2);
   }
 
   function counteroffer(client, q) {
     const s = client.scores, st = client.stats;
     const willCounter = clamp((s.neg / 100) * 0.9 + Math.max(0, (q.spread - st.medianAccepted)) * 0.05, 0.04, 0.95);
-    const concession = clamp((s.neg / 100) * 2.6 + Math.max(0, q.spread - st.medianAccepted) * 0.25, 0.4, 5.5);
-    const counter = +clamp(q.spread - concession, st.medianAccepted * 0.85, q.spread).toFixed(1);
-    return { prob: willCounter, counter, concession: +concession.toFixed(1) };
+    const concession = clamp((s.neg / 100) * 2.6 + Math.max(0, q.spread - st.medianAccepted) * 0.25, 1, 5.5);
+    const counter = Math.round(clamp(q.spread - concession, st.medianAccepted * 0.85, q.spread));
+    return { prob: willCounter, counter, concession: Math.round(concession) };
   }
 
   function relationshipRisk(client, q) {
@@ -381,7 +382,7 @@
       probability: p, decision, recommended, conservative, aggressive,
       counteroffer: co, relationshipRisk: rr,
       expRevenue, maxRevenue, recRevenue, drivers,
-      benchmark: st.medianAccepted, threshold: st.spreadThreshold,
+      benchmark: Math.round(st.medianAccepted), threshold: Math.round(st.spreadThreshold),
       confidence: clamp(0.55 + client.stats.totalTransactions / 600 + (Math.abs(p - 0.5)) * 0.4, 0.5, 0.95),
     };
   }

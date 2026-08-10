@@ -1,0 +1,329 @@
+"""Benchmark condicionado por ticket y ponderado por recencia.
+
+El benchmark deja de ser un escalar por cliente y pasa a ser una función del
+monto cotizado:
+
+    antes:  client_median_lookup[cu]        -> 412.0
+    ahora:  benchmark_for(index, cu, monto) -> 380.0  (monto = 50,000)
+                                            -> 610.0  (monto =  5,000)
+
+Vive en la capa de aplicación —igual que ``model.py`` y ``acceptance.py``—
+porque ajusta parámetros sobre DataFrames. El índice resultante es un dict
+serializable, sin objetos sklearn, de modo que cabe en ``app_state`` y en el
+export.
+
+``client_trend`` comparte la residualización por ticket con el benchmark, así
+que vive en el mismo módulo: separarlos duplicaría esa lógica.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+
+import numpy as np
+import pandas as pd
+
+from kyo import settings as config
+
+logger = logging.getLogger("kyo.pricing.benchmark")
+
+# Un mes comercial promedio. Se usa tanto para la antigüedad del decay como
+# para el span de la tendencia, de modo que ambos hablen la misma unidad.
+DAYS_PER_MONTH = 30.4
+
+REQUIRED_COLUMNS = ("cu", "spread", "volumen_usd", "fecha_laboral")
+
+
+def weighted_median(values, weights) -> float | None:
+    """Mediana ponderada sin interpolación.
+
+    El peso no es una frecuencia, así que la convención hay que fijarla: se
+    ordenan los valores ascendentemente, se acumulan los pesos normalizados y
+    se devuelve el primer valor cuyo acumulado alcanza 0.5. El resultado es
+    siempre un valor observado, nunca un punto intermedio.
+    """
+    pairs = [
+        (float(value), float(weight))
+        for value, weight in zip(values, weights)
+        if weight is not None and float(weight) > 0
+        and value is not None and math.isfinite(float(value))
+    ]
+    if not pairs:
+        return None
+    pairs.sort(key=lambda pair: pair[0])
+    total = sum(weight for _, weight in pairs)
+    if total <= 0:
+        return None
+    acc = 0.0
+    for value, weight in pairs:
+        acc += weight
+        if acc >= 0.5 * total:
+            return value
+    return pairs[-1][0]
+
+
+def _ols_slope(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> tuple[float, float] | None:
+    """Pendiente OLS ponderada y su error estándar. ``None`` si no es estimable."""
+    if x.size < 2:
+        return None
+    w_sum = float(w.sum())
+    if w_sum <= 0:
+        return None
+    x_mean = float((w * x).sum() / w_sum)
+    y_mean = float((w * y).sum() / w_sum)
+    dx = x - x_mean
+    sxx = float((w * dx * dx).sum())
+    if sxx <= 1e-12:
+        return None
+    slope = float((w * dx * (y - y_mean)).sum() / sxx)
+    resid = y - y_mean - slope * dx
+    dof = x.size - 2
+    if dof <= 0:
+        return slope, float("inf")
+    sigma2 = float((w * resid * resid).sum() / (w_sum * dof / x.size))
+    se = math.sqrt(max(sigma2, 0.0) / sxx) if sxx > 0 else float("inf")
+    return slope, se
+
+
+def _clean_frame(clean_df) -> pd.DataFrame | None:
+    if not isinstance(clean_df, pd.DataFrame) or clean_df.empty:
+        return None
+    if any(column not in clean_df.columns for column in REQUIRED_COLUMNS):
+        return None
+
+    columns = list(REQUIRED_COLUMNS)
+    if "moneda" in clean_df.columns:
+        columns.append("moneda")
+    df = clean_df.loc[:, columns].copy()
+    # Mismo universo que la UI lista (payload._build_all_quotes) y que usa
+    # clients/domain/activity.py. Agregar sobre otro universo mezclaría
+    # escalas: EUR/PEN y spreads de 0 bps no son cotizaciones comparables.
+    df["spread"] = pd.to_numeric(df["spread"], errors="coerce")
+    df["volumen_usd"] = pd.to_numeric(df["volumen_usd"], errors="coerce")
+    df["fecha_laboral"] = pd.to_datetime(df["fecha_laboral"], errors="coerce")
+    mask = (
+        (df["moneda"].astype(str) == "USD/PEN")
+        if "moneda" in df.columns else pd.Series(True, index=df.index)
+    )
+    df = df[
+        mask
+        & df["spread"].notna() & (df["spread"] > 0)
+        & df["volumen_usd"].notna() & (df["volumen_usd"] > 0)
+        & df["fecha_laboral"].notna()
+    ]
+    return df if not df.empty else None
+
+
+def build_benchmark_index(clean_df) -> dict:
+    """Índice por cliente: base, elasticidad, referencia de volumen y tendencia.
+
+    Ante cualquier fallo devuelve ``{}`` y la cascada existente de
+    ``service.resolve_benchmark`` toma el control: el peor caso es exactamente
+    el comportamiento anterior.
+    """
+    try:
+        return _build_benchmark_index(clean_df)
+    except Exception:
+        logger.exception("build_benchmark_index failed; falling back to empty index")
+        return {}
+
+
+def _build_benchmark_index(clean_df) -> dict:
+    df = _clean_frame(clean_df)
+    if df is None:
+        return {}
+
+    if "moneda" in df.columns:
+        df = df.drop(columns=["moneda"])
+    df["_log_spread"] = np.log(df["spread"].to_numpy(dtype=float))
+    df["_log_volume"] = np.log(df["volumen_usd"].to_numpy(dtype=float))
+
+    index: dict[str, dict] = {}
+    for cu, group in df.groupby("cu", sort=False):
+        entry = _client_entry(group)
+        if entry is not None:
+            index[str(cu)] = entry
+    if not index:
+        return {}
+
+    _apply_pooled_elasticity(index)
+    return index
+
+
+def _client_entry(group: pd.DataFrame) -> dict | None:
+    n = len(group)
+    if n < config.BENCH_MIN_TX_INDEX:
+        return None
+
+    dates = group["fecha_laboral"]
+    last = dates.max()
+    # La antigüedad se mide contra la última operación *del cliente*, de modo
+    # que su cotización más reciente pese 1.0 aunque lleve meses inactivo.
+    age_months = ((last - dates).dt.total_seconds() / (86400.0 * DAYS_PER_MONTH)).to_numpy()
+    weights = np.power(0.5, age_months / float(config.BENCH_HALFLIFE_MONTHS))
+
+    log_spread = group["_log_spread"].to_numpy(dtype=float)
+    log_volume = group["_log_volume"].to_numpy(dtype=float)
+
+    base = weighted_median(log_spread, weights)
+    ref_log_vol = weighted_median(log_volume, weights)
+    if base is None or ref_log_vol is None:
+        return None
+
+    own_elasticity = None
+    distinct_volumes = int(np.unique(np.round(log_volume, 9)).size)
+    if (n >= config.BENCH_MIN_TX_ELASTICITY
+            and distinct_volumes >= config.BENCH_MIN_DISTINCT_VOL):
+        fit = _ols_slope(log_volume, log_spread, weights)
+        if fit is not None and math.isfinite(fit[0]):
+            own_elasticity = fit[0]
+
+    span_months = float(
+        (last - dates.min()).total_seconds() / (86400.0 * DAYS_PER_MONTH)
+    )
+    months_relative = -age_months  # crece hacia el presente
+
+    return {
+        "base": float(base),
+        "ref_log_vol": float(ref_log_vol),
+        "n": int(n),
+        "span_months": round(span_months, 2),
+        "distinct_volumes": distinct_volumes,
+        "_own_elasticity": own_elasticity,
+        "_log_spread": log_spread,
+        "_log_volume": log_volume,
+        "_weights": weights,
+        "_months": months_relative,
+    }
+
+
+def _apply_pooled_elasticity(index: dict) -> None:
+    """Encoge la elasticidad propia hacia el pool y calcula la tendencia."""
+    pool = float(config.BENCH_ELASTICITY_POOL)
+    k = float(config.BENCH_SHRINK_K)
+
+    for entry in index.values():
+        own = entry.pop("_own_elasticity", None)
+        n = entry["n"]
+        if own is None:
+            entry["elasticity"] = pool
+            entry["elasticity_source"] = "pool"
+        else:
+            entry["elasticity"] = (n * own + k * pool) / (n + k)
+            entry["elasticity_source"] = "own"
+
+        # La tendencia residualiza con la elasticidad PROPIA cuando existe, no
+        # con la encogida. El encogimiento sirve para predecir (paga sesgo por
+        # varianza), pero al residualizar una elasticidad mal especificada
+        # inyecta una tendencia falsa proporcional a la deriva del ticket del
+        # cliente: un cliente de spread plano cuyo ticket encoge aparecería
+        # "cerrándose" sin haber movido su precio. Es justo el artefacto que la
+        # residualización existe para prevenir.
+        entry["trend"] = _trend_block(entry, pool if own is None else own)
+        for key in ("_log_spread", "_log_volume", "_weights", "_months"):
+            entry.pop(key, None)
+
+
+def _trend_block(entry: dict, elasticity: float) -> dict:
+    """Tendencia sobre el residuo ya limpio del efecto ticket.
+
+    Sin residualizar, un cliente que empezó a operar tickets más chicos
+    parecería estar abriéndose cuando su precio no se movió.
+    """
+    empty = {
+        "direction": "sin_datos", "slope": None, "bps_per_month": None,
+        "months": entry.get("span_months"), "n_ops": entry.get("n"),
+        "confidence": _confidence(entry.get("n") or 0),
+    }
+    n = entry["n"]
+    if n < config.TREND_MIN_TX or entry["span_months"] < config.TREND_MIN_SPAN_MONTHS:
+        return empty
+
+    resid = entry["_log_spread"] - float(elasticity) * (
+        entry["_log_volume"] - entry["ref_log_vol"]
+    )
+    fit = _ols_slope(entry["_months"], resid, entry["_weights"])
+    if fit is None:
+        return empty
+    slope, se = fit
+    if not math.isfinite(slope):
+        return empty
+
+    tstat = abs(slope) / se if se and math.isfinite(se) and se > 0 else float("inf")
+    if tstat < config.TREND_MIN_TSTAT:
+        direction = "estable"
+    else:
+        direction = "abriéndose" if slope > 0 else "cerrándose"
+
+    # Conversión exacta a bps por mes. La linealización exp(base)*slope no es
+    # aceptable: en p99 (slope = 0.313) se equivoca un 17.4%, y la forma exacta
+    # cuesta lo mismo de calcular.
+    bps_per_month = math.exp(entry["base"]) * (math.exp(slope) - 1.0)
+
+    return {
+        "direction": direction,
+        "slope": round(float(slope), 6),
+        "bps_per_month": round(float(bps_per_month), 1),
+        "months": entry["span_months"],
+        "n_ops": n,
+        "confidence": _confidence(n),
+    }
+
+
+def _confidence(n: int) -> str:
+    if n >= 20:
+        return "alta"
+    if n >= 8:
+        return "media"
+    return "baja"
+
+
+def benchmark_for(index, cu, amount_usd) -> float | None:
+    """Benchmark del cliente para el monto cotizado, o ``None`` ante duda."""
+    if not isinstance(index, dict) or not index:
+        return None
+    entry = index.get(str(cu))
+    if not isinstance(entry, dict):
+        return None
+    try:
+        amount = float(amount_usd)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(amount) or amount <= 0:
+        return None
+    try:
+        value = math.exp(
+            entry["base"]
+            + float(entry["elasticity"]) * (math.log(amount) - entry["ref_log_vol"])
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
+
+
+def benchmark_source_for(index, cu) -> str | None:
+    """Escalón de la cascada que aportaría este índice, o ``None``."""
+    if not isinstance(index, dict):
+        return None
+    entry = index.get(str(cu))
+    if not isinstance(entry, dict):
+        return None
+    return "cliente_ajustado" if entry.get("elasticity_source") == "own" else "cliente_pool"
+
+
+def client_trend(index, cu) -> dict:
+    """Señal de display. NUNCA entra al cálculo del precio."""
+    default = {
+        "direction": "sin_datos", "slope": None, "bps_per_month": None,
+        "months": None, "n_ops": None, "confidence": "baja",
+    }
+    if not isinstance(index, dict):
+        return default
+    entry = index.get(str(cu))
+    if not isinstance(entry, dict):
+        return default
+    trend = entry.get("trend")
+    return dict(trend) if isinstance(trend, dict) else default
