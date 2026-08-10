@@ -6,13 +6,19 @@ import math
 import re
 from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from kyo.shared.application.state import app_state
 from kyo.market.infrastructure.volatility_provider import get_vol_context
+from kyo.pricing.application.evaluation import (
+    benchmark_source,
+    build_pricing_context,
+    compact_result,
+    evaluate_pricing_items,
+)
 from kyo.pricing.domain.service import (
-    calculate_acceptance_probability, recommend_spread,
-    generate_spread_scenarios, calculate_expected_revenue,
+    generate_spread_scenarios,
 )
 
 router = APIRouter()
@@ -91,16 +97,8 @@ def _get_benchmark(cu: str) -> float | None:
 
 
 def _benchmark_source(rf_bench, profile, portfolio) -> str:
-    """De cuál eslabón de la cascada de service._benchmark salió el número.
-    rf_bench = valor crudo de client_median_lookup (RandomForest) para el CU."""
-    if rf_bench is not None and float(rf_bench) > 0:
-        return "modelo_rf"
-    m = (profile or {}).get("median_spread")
-    if m and float(m) > 0:
-        return "cliente"
-    if portfolio and float(portfolio) > 0:
-        return "cartera"
-    return "fallback_default"
+    """Compatibilidad para tests/consumidores del helper historico."""
+    return benchmark_source(rf_bench, profile, portfolio)
 
 
 def _make_prob_fn(model_state):
@@ -113,16 +111,6 @@ def _make_prob_fn(model_state):
     )
 
 
-def _prob(profile, offer, benchmark, model_state):
-    if model_state:
-        try:
-            from kyo.pricing.application.acceptance import acceptance_probability
-            return acceptance_probability(profile, offer, benchmark, model_state)
-        except Exception:
-            pass
-    return calculate_acceptance_probability(profile, offer, benchmark)
-
-
 def _client_for(cu: str) -> dict:
     for client in (app_state.payload or {}).get("clients", []):
         if str(client.get("cu")) == str(cu):
@@ -133,58 +121,62 @@ def _client_for(cu: str) -> dict:
 @router.post("/api/pricing/simulate")
 async def simulate(request: Request):
     data = await request.json()
-    cu   = data.get("cu", "")
-    profile   = _get_profile(cu) or data.get("clientProfile", {})
-    client = _client_for(cu)
     vol, premium = _vol_snapshot()
-
-    # La prima de volatilidad sube el benchmark de referencia: en régimen volátil
-    # el "precio justo" histórico queda corto y la mesa debe cotizar más ancho.
-    benchmark = _get_benchmark(cu)
-    if benchmark is not None:
-        benchmark += premium
-    portfolio_median = (app_state.model_results or {}).get("portfolio_median_spread")
-    if portfolio_median:
-        portfolio_median += premium
-
-    offer = {
-        "proposed_spread": data.get("proposedSpread") or data.get("spread", 20),
-        "amount_usd":      data.get("amount") or data.get("volumeUSD") or data.get("volumen_usd", 100_000),
-        "product":         data.get("product") or data.get("producto") or "Spot",
-        "market_context":  _market_context(data, vol),
-        "portfolio_median": portfolio_median,
-    }
-
-    model_state = app_state.acceptance_state
-    prob_fn = _make_prob_fn(model_state)
-    prob = _prob(profile, offer, benchmark, model_state)
-    rec = recommend_spread(profile, offer, benchmark, prob_fn)
-    scenarios = generate_spread_scenarios(profile, offer, benchmark, prob_fn)
-    result = _frontend_result(client, profile, offer, prob, rec, scenarios, benchmark)
-    result["vol"] = vol
-
-    bench_source = _benchmark_source(_get_benchmark(cu), profile, portfolio_median)
-    accept_source = (model_state or {}).get("mode", "heuristica_base")
-    labeled = (model_state or {}).get("client_counts", {}).get(str(cu), 0)
-
-    return JSONResponse(_sanitize({
+    context = build_pricing_context(
+        profiles=app_state.profiles,
+        payload=app_state.payload,
+        model_results=app_state.model_results,
+        acceptance_state=app_state.acceptance_state,
+        volatility=vol,
+        volatility_premium=premium,
+        market_context=_market_context(data, vol),
+    )
+    evaluation = evaluate_pricing_items([data], context)[0]
+    evaluation["result"]["vol"] = vol
+    response = {
         "ok": True,
-        "result": result,
-        "probability":   round(prob, 3),
-        "likelihood":    "Alta" if prob >= 0.7 else "Media" if prob >= 0.4 else "Baja",
-        "recommendation": rec,
-        "scenarios":     scenarios,
-        "benchmark":     benchmark,
-        "vol":           vol,
-        "marketContext": offer["market_context"],
-        "profile_found": bool(profile),
-        "benchmark_source": bench_source,
-        "acceptance_source": accept_source,
-        "client_data_points": {
-            "transactions": int(profile.get("total_transactions") or 0),
-            "labeled_quotes": int(labeled),
+        **{
+            key: value for key, value in evaluation.items()
+            if key not in {"id", "legacy_benchmark"}
         },
-    }))
+        # Compatibilidad: este campo historicamente exponia solo el benchmark
+        # proveniente del RF (con prima), no la cascada efectiva del resultado.
+        "benchmark": evaluation.get("legacy_benchmark"),
+        "vol": vol,
+    }
+    return JSONResponse(_sanitize(response))
+
+
+@router.post("/api/pricing/simulate-batch")
+async def simulate_batch(request: Request):
+    try:
+        data = await request.json()
+    except Exception as exc:
+        raise HTTPException(400, "El cuerpo debe ser JSON valido.") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(400, "El cuerpo debe ser un objeto JSON.")
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise HTTPException(400, "items debe ser una lista de ofertas.")
+    if len(items) > 500:
+        raise HTTPException(400, "items admite como maximo 500 ofertas.")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise HTTPException(400, f"items[{index}] debe ser un objeto.")
+
+    vol, premium = _vol_snapshot()
+    context = build_pricing_context(
+        profiles=app_state.profiles,
+        payload=app_state.payload,
+        model_results=app_state.model_results,
+        acceptance_state=app_state.acceptance_state,
+        volatility=vol,
+        volatility_premium=premium,
+        market_context=_market_context(data, vol),
+    )
+    evaluations = await run_in_threadpool(evaluate_pricing_items, items, context)
+    results = [compact_result(item) for item in evaluations]
+    return JSONResponse(_sanitize({"ok": True, "results": results}))
 
 
 @router.post("/api/pricing/curve")
@@ -222,63 +214,3 @@ def _sanitize(obj):
     if isinstance(obj, list):
         return [_sanitize(v) for v in obj]
     return obj
-
-
-def _frontend_result(client: dict, profile: dict, offer: dict, prob: float,
-                     rec: dict | None, scenarios: list[dict], benchmark: float | None) -> dict:
-    amount = float(offer.get("amount_usd") or 0)
-    proposed = float(offer.get("proposed_spread") or 0)
-    scenarios = sorted(scenarios or [], key=lambda s: s.get("spread", 0))
-    if rec:
-        recommended = float(rec.get("spread") or proposed or benchmark or 20)
-    else:
-        recommended = float(benchmark or proposed or 20)
-
-    def closest(target: float, default: float) -> float:
-        if not scenarios:
-            return round(default, 1)
-        row = min(scenarios, key=lambda s: abs(float(s.get("probability", 0)) - target))
-        return round(float(row.get("spread") or default), 1)
-
-    conservative = min(closest(0.85, recommended), recommended)
-    aggressive = max(closest(0.50, recommended), recommended)
-    decision = "Acepta" if prob >= 0.66 else "Negocia" if prob >= 0.40 else "Rechaza"
-    rec_prob = calculate_acceptance_probability(
-        profile, {**offer, "proposed_spread": recommended}, benchmark
-    )
-    scores = client.get("scores") or {}
-    stats = client.get("stats") or {}
-    spread_gap = proposed - float(benchmark or stats.get("medianAccepted") or recommended)
-    concession = max(0.5, min(5.0, max(0, spread_gap) * 0.35 + float(scores.get("neg") or 50) / 45))
-    rel = float(scores.get("rel") or 50)
-    price = float(scores.get("price") or 50)
-    risk_score = int(max(0, min(96, max(0, proposed - aggressive) * 12 + price * 0.28 - rel * 0.10)))
-    drivers = [
-        {"label": "Historial reciente del cliente", "val": round(-(spread_gap / max(recommended, 1)), 2)},
-        {"label": "Sensibilidad al precio", "val": round(-(price / 100) * max(0, spread_gap) / 10, 2)},
-        {"label": "Profundidad de relacion", "val": round((rel / 100) * 0.6, 2)},
-        {"label": "Benchmark Python", "val": round((float(benchmark or recommended) - proposed) / max(proposed, 1), 2)},
-    ]
-    return {
-        "probability": round(prob, 3),
-        "decision": decision,
-        "recommended": round(recommended, 1),
-        "conservative": round(conservative, 1),
-        "aggressive": round(aggressive, 1),
-        "counteroffer": {
-            "prob": 0.55 if decision == "Negocia" else 0.22,
-            "counter": round(max(1.0, proposed - concession), 1),
-            "concession": round(concession, 1),
-        },
-        "relationshipRisk": {
-            "score": risk_score,
-            "level": "Alto" if risk_score >= 60 else "Medio" if risk_score >= 32 else "Bajo",
-        },
-        "expRevenue": calculate_expected_revenue(amount, proposed, prob),
-        "maxRevenue": amount * proposed / 10000.0,
-        "recRevenue": calculate_expected_revenue(amount, recommended, rec_prob),
-        "drivers": sorted(drivers, key=lambda d: abs(d["val"]), reverse=True),
-        "benchmark": round(float(benchmark or recommended), 1),
-        "threshold": round(float(stats.get("spreadThreshold") or aggressive), 1),
-        "confidence": round(max(0.5, min(0.95, 0.56 + min(float(profile.get("total_transactions") or 0) / 500, 0.25) + abs(prob - 0.5) * 0.35)), 2),
-    }

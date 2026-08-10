@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from kyo import settings as config
+from kyo.pricing.domain.profile import normalise_profile
 
 SPREAD_CANDIDATES = (5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80)
 
@@ -32,7 +33,7 @@ def spread_candidates(profile: dict, benchmark: float | None) -> tuple[float, ..
     - Menos transacciones: múltiplos del benchmark (0.5x..2.5x).
     - Sin perfil ni benchmark: SPREAD_CANDIDATES por defecto.
     """
-    profile = profile or {}
+    profile = normalise_profile(profile)
     n = config.SPREAD_GRID_POINTS
     try:
         total_tx = float(profile.get("total_transactions") or 0)
