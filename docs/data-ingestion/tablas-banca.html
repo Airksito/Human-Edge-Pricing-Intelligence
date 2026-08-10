@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tablas de entrada por banca</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --green: #006b3c;
+      --green-dark: #064e3b;
+      --green-soft: #eaf7f0;
+      --ink: #17211c;
+      --muted: #66736c;
+      --line: #dce5df;
+      --surface: #ffffff;
+      --canvas: #f4f7f5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main { max-width: 1500px; margin: 0 auto; padding: 32px 24px 48px; }
+    header { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+    h1 { margin: 0 0 6px; font-size: clamp(24px, 4vw, 36px); letter-spacing: -.035em; }
+    p { margin: 0; color: var(--muted); font-size: 14px; }
+    .badge { padding: 7px 11px; border-radius: 999px; background: var(--green-soft); color: var(--green-dark); font-size: 12px; font-weight: 750; white-space: nowrap; }
+    .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; margin-bottom: 14px; }
+    .tab {
+      appearance: none;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      border-radius: 10px;
+      padding: 10px 15px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 750;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab:hover { border-color: #9ebaaa; color: var(--green-dark); }
+    .tab[aria-selected="true"] { background: var(--green); border-color: var(--green); color: white; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(26, 55, 38, .06); }
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+    .table-name { font-size: 14px; font-weight: 800; }
+    .table-meta { margin-top: 3px; font-size: 12px; color: var(--muted); }
+    input {
+      width: min(330px, 45vw);
+      height: 38px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 0 12px;
+      color: var(--ink);
+      background: #fbfdfc;
+      font: inherit;
+      font-size: 13px;
+      outline: none;
+    }
+    input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(0, 107, 60, .10); }
+    .scroll { max-height: calc(100vh - 245px); min-height: 250px; overflow: auto; }
+    table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: 12.5px; }
+    th, td { padding: 11px 13px; border-right: 1px solid #e8eeea; border-bottom: 1px solid #e8eeea; white-space: nowrap; text-align: left; }
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--green-dark);
+      color: white;
+      font-size: 11px;
+      letter-spacing: .025em;
+      text-transform: uppercase;
+    }
+    tbody tr:nth-child(even) td { background: #f8fbf9; }
+    tbody tr:hover td { background: #eef8f2; }
+    th:first-child, td:first-child { position: sticky; left: 0; z-index: 1; }
+    th:first-child { z-index: 3; background: var(--green-dark); }
+    td:first-child { background: white; font-weight: 700; }
+    tbody tr:nth-child(even) td:first-child { background: #f8fbf9; }
+    tbody tr:hover td:first-child { background: #eef8f2; }
+    .empty { padding: 42px 20px; text-align: center; color: var(--muted); }
+    footer { margin-top: 12px; color: var(--muted); font-size: 11.5px; }
+    @media (max-width: 700px) {
+      main { padding: 22px 14px 36px; }
+      header, .toolbar { align-items: flex-start; flex-direction: column; }
+      input { width: 100%; }
+      .scroll { max-height: calc(100vh - 310px); }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Tablas de entrada por banca</h1>
+        <p>Datos sintéticos con la estructura exacta esperada por la aplicación.</p>
+      </div>
+      <span class="badge">5 formatos oficiales</span>
+    </header>
+
+    <nav class="tabs" aria-label="Seleccionar banca" id="tabs"></nav>
+
+    <section class="card">
+      <div class="toolbar">
+        <div>
+          <div class="table-name" id="tableName"></div>
+          <div class="table-meta" id="tableMeta"></div>
+        </div>
+        <input id="search" type="search" placeholder="Buscar en la tabla…" aria-label="Buscar en la tabla">
+      </div>
+      <div class="scroll" id="tableHost"></div>
+    </section>
+    <footer>Desplázate horizontalmente para revisar todas las columnas. La primera columna y los encabezados permanecen visibles.</footer>
+  </main>
+
+  <script>
+    const datasets = {
+      empresa: {
+        label: "Banca Empresa",
+        columns: ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread", "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal", "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Trader de la Cartera Actual", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Structure"],
+        rows: [
+          ["2026-07-01", "0000010001", "EMPRESA DEMO ANDINA S.A.C.", "Spot", "USD", "Compra", 425.50, 150000, 150000, 12.50, 3.7450, 1, 3.7462, 1, "MD", "20999990001", "MX-DEMO-E-001", "TD-DEMO-E-001", "TKT-E-001", "TRADER EMPRESA DEMO", "EMPRESA", "LIMA", "MEDIANA EMPRESA", "EJECUTIVO EMPRESA DEMO", "EMPRESA-LIMA"],
+          ["2026-07-02", "0000010002", "INDUSTRIAS DEMO DEL PACÍFICO S.A.", "Forward", "EUR", "Venta", 780, 200000, 216000, 18, 3.7520, 1.08, 3.7502, 1.0815, "MESA DE DINERO", "20999990002", "MX-DEMO-E-002", "TD-DEMO-E-002", "TKT-E-002", "TRADER EMPRESA DEMO", "EMPRESA", "NORTE", "GRAN EMPRESA", "EJECUTIVO EMPRESA DEMO", "EMPRESA-NORTE"]
+        ]
+      },
+      corpo: {
+        label: "Banca Corpo",
+        columns: ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread", "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal", "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "SECTORISTA", "STRUCTURE", "TYPOLOGY_GROUP", "Trader Cartera Actual"],
+        rows: [
+          ["2026-07-01", "0000020001", "CORPORACIÓN DEMO MINERA S.A.", "Spot", "USD", "Venta", 2150, 750000, 750000, 9.50, 3.7480, 1, 3.7471, 1, "MD", "20999991001", "MX-DEMO-C-001", "TD-DEMO-C-001", "TKT-C-001", "CORPORATIVA", "MINERÍA", "SECTORISTA CORPO DEMO", "CORPO-MINERÍA", "ESTRATÉGICO", "TRADER CORPO DEMO"],
+          ["2026-07-03", "0000020002", "HOLDING DEMO ENERGÍA S.A.", "Swap", "USD", "Compra", 3400, 1250000, 1250000, 11, 3.7550, 1, 3.7561, 1, "MESA DE DINERO", "20999991002", "MX-DEMO-C-002", "TD-DEMO-C-002", "TKT-C-002", "CORPORATIVA", "ENERGÍA", "SECTORISTA CORPO DEMO", "CORPO-ENERGÍA", "MULTINACIONAL", "TRADER CORPO DEMO"]
+        ]
+      },
+      institucional: {
+        label: "Banca Institucional",
+        columns: ["Fecha Laboral", "CU", "Nombre Cliente", "Producto", "Moneda", "Tipo Ope", "ROF", "Volumen DIV", "Volumen USD", "Spread", "USD/PEN", "DIV/USD", "USD/PENTR", "DIV/USDTR", "Canal", "OFICINA", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "Sectorista", "STRUCTURE"],
+        rows: [
+          ["2026-07-01", "0000030001", "UNIVERSIDAD DEMO DEL SUR", "Spot", "USD", "Compra", 310, 100000, 100000, 10, 3.7440, 1, 3.7450, 1, "MD", "LIMA", "MX-DEMO-I-001", "TD-DEMO-I-001", "TKT-I-001", "EDUCACIÓN", "UNIVERSIDADES", "SECTORISTA INSTITUCIONAL DEMO", "INSTITUCIONAL-EDUCACIÓN"],
+          ["2026-07-04", "0000030002", "ASOCIACIÓN DEMO DE SALUD", "Forward", "EUR", "Venta", 625, 150000, 162000, 16.50, 3.7600, 1.08, 3.7584, 1.081, "MESA DE DINERO", "AREQUIPA", "MX-DEMO-I-002", "TD-DEMO-I-002", "TKT-I-002", "SALUD", "ASOCIACIONES", "SECTORISTA INSTITUCIONAL DEMO", "INSTITUCIONAL-SALUD"]
+        ]
+      },
+      negocio: {
+        label: "Banca Negocio",
+        columns: ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda", "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread", "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD", "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM", "Hora", "Tipo Transacción"],
+        rows: [
+          ["2026-07-01", "COMERCIAL DEMO LIMA E.I.R.L.", "20999992001", "0000040001", "USD", "Compra", "MD", "MESA DE DINERO", "TKT-N-001", 14, 25000, 105, 3.7430, 3.7444, 1, 1, 25000, "TRADER NEGOCIO DEMO", "BANCA NEGOCIO", "LIMA CENTRO", "AGENCIA DEMO 01", "EJECUTIVO NEGOCIO DEMO", "MX-DEMO-N-001", "OP-DEMO-N-001", "2026-07-01", "10:15:00", "TRADING"],
+          ["2026-07-02", "SERVICIOS DEMO NORTE S.A.C.", "20999992002", "0000040002", "EUR", "Venta", "CE", "MESA DE DINERO", "TKT-N-002", 19.50, 54000, 260, 3.7510, 3.7491, 1.08, 1.0812, 50000, "TRADER NEGOCIO DEMO", "BANCA NEGOCIO", "NORTE", "AGENCIA DEMO 02", "EJECUTIVO NEGOCIO DEMO", "MX-DEMO-N-002", "OP-DEMO-N-002", "2026-07-02", "11:30:00", "FORWARD"]
+        ]
+      },
+      negocioRealEstate: {
+        label: "Real Estate",
+        columns: ["FECLABORAL", "Dia", "Año", "Mes", "AñoMes", "Semana", "Día de sem", "SECTORISTA", "CLIENTE", "GRUPO ECONOMICO", "CODUNICO", "NUM_DOC", "TICKET", "CANGEN", "CANAL", "TIPO_OP", "UTILIDAD", "MONTO_USD", "MONEDA", "CODOPERACION", "NUM_OP", "PRODUCTO", "SPREAD", "FLAG"],
+        rows: [
+          ["2026-07-01", 1, 2026, 7, 202607, 27, "Miércoles", "SECTORISTA REAL ESTATE DEMO", "PROYECTO INMOBILIARIO DEMO I S.A.C.", "GRUPO INMOBILIARIO DEMO", "0000040001", "20999993001", "RE-DEMO-001", "BANCA NEGOCIO", "MD", "Compra", 425.50, 150000, "USD", "OP-RE-DEMO-001", "100001", "Forward", 18, "REAL ESTATE"],
+          ["2026-07-02", 2, 2026, 7, 202607, 27, "Jueves", "SECTORISTA REAL ESTATE DEMO", "PROYECTO INMOBILIARIO DEMO II S.A.C.", "GRUPO INMOBILIARIO DEMO", "0000040001", "20999993002", "RE-DEMO-002", "BANCA NEGOCIO", "MESA DE DINERO", "Venta", 390, 125000, "USD", "OP-RE-DEMO-002", "100002", "Spot", 16.5, "REAL ESTATE"]
+        ]
+      }
+    };
+
+    const tabs = document.querySelector("#tabs");
+    const host = document.querySelector("#tableHost");
+    const search = document.querySelector("#search");
+    const tableName = document.querySelector("#tableName");
+    const tableMeta = document.querySelector("#tableMeta");
+    let active = "empresa";
+
+    function renderTabs() {
+      tabs.replaceChildren(...Object.entries(datasets).map(([key, dataset]) => {
+        const button = document.createElement("button");
+        button.className = "tab";
+        button.type = "button";
+        button.textContent = dataset.label;
+        button.setAttribute("aria-selected", String(key === active));
+        button.addEventListener("click", () => {
+          active = key;
+          search.value = "";
+          renderTabs();
+          renderTable();
+        });
+        return button;
+      }));
+    }
+
+    function renderTable() {
+      const dataset = datasets[active];
+      const query = search.value.trim().toLocaleLowerCase("es");
+      const rows = dataset.rows.filter(row => row.some(value => String(value).toLocaleLowerCase("es").includes(query)));
+      tableName.textContent = dataset.label;
+      tableMeta.textContent = `${dataset.columns.length} columnas · ${rows.length} filas sintéticas visibles`;
+
+      if (!rows.length) {
+        host.innerHTML = '<div class="empty">No hay filas que coincidan con la búsqueda.</div>';
+        return;
+      }
+
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      dataset.columns.forEach(column => {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = column;
+        headerRow.appendChild(th);
+      });
+      thead.appendChild(headerRow);
+
+      const tbody = document.createElement("tbody");
+      rows.forEach(row => {
+        const tr = document.createElement("tr");
+        row.forEach(value => {
+          const td = document.createElement("td");
+          td.textContent = String(value);
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.append(thead, tbody);
+      host.replaceChildren(table);
+    }
+
+    search.addEventListener("input", renderTable);
+    renderTabs();
+    renderTable();
+  </script>
+</body>
+</html>

@@ -1,0 +1,145 @@
+# Human Edge (HE) — Visión general del proyecto
+
+**Human Edge (HE)** es una aplicación de escritorio/web para una mesa de
+trading FX (USD/PEN). El nombre del repositorio de trabajo es `KYO2`, pero el
+producto —marca, archivos de entrada (`HE.html`, `HE.spec`), documentación—
+se llama **Human Edge**. Su objetivo no es reemplazar el criterio del
+trader, sino dejar de depender de que ese criterio viva solo en la cabeza de
+dos o tres personas: consolida el historial de clientes, calibra
+recomendaciones de precio con datos reales y prioriza a quién atender cada
+día.
+
+## El problema que resuelve
+
+Antes de HE, el conocimiento de la cartera —qué cliente opera cuándo, a qué
+precio se le puede cotizar, por qué se perdió tal cotización frente a la
+competencia— vivía disperso: en la memoria de los traders senior, en hojas
+sueltas, en reuniones para poner al día a alguien nuevo. Un trader que se
+incorpora, o uno que necesita información de un cliente que no es el suyo, no
+tenía dónde consultarlo. Cada cotización rechazada se perdía sin dejar
+aprendizaje.
+
+HE ataca esto con tres capacidades de cara al usuario —**Cotizador**,
+**Calendario** y **Reporte FX**— sostenidas por una capa de datos e ingesta
+que la mesa ya alimenta con su operar diario.
+
+## Arquitectura
+
+El backend sigue **DDD por contextos delimitados**: cada carpeta bajo `kyo/`
+es un contexto de negocio, y dentro de cada uno el código se separa en
+`domain` → `application` → `infrastructure` → `presentation` (solo cuando esa
+capa existe). El detalle completo de la regla de dependencias está en
+[`ARCHITECTURE.md`](ARCHITECTURE.md); aquí el resumen de qué hace cada
+contexto:
+
+| Contexto | Qué hace |
+| --- | --- |
+| `pricing` | Motor del Cotizador: benchmark de spread, probabilidad de aceptación, recomendación. |
+| `forecasting` | Motor del Calendario: probabilidad de que un cliente opere un día dado. |
+| `quotes` | Ciclo de vida de cotizaciones (capturadas, aceptadas, negociadas, rechazadas) y su importación. |
+| `operations` | Carga, limpieza y features de operaciones ejecutadas (Excel/CSV). |
+| `clients` | Perfiles y señales de comportamiento por cliente (actividad, riesgo, leads). |
+| `market` | Datos FX de mercado y volatilidad, incluida ingesta intradía Bloomberg/BQuant. |
+| `reports` | Reporte FX: cumplimiento contra metas comerciales cargadas localmente. |
+| `ai` | Notas conversacionales de cliente y proveedor de IA local. |
+| `shared` | Estado de proceso (`app_state`), base de datos SQLite y primitivas comunes. |
+
+`kyo/bootstrap.py` es la raíz de composición (arma la app FastAPI y registra
+todos los routers). `main.py` y `launcher.py` son los dos puntos de entrada:
+`main.py` es el arranque estándar para Uvicorn; `launcher.py` es el lanzador
+de escritorio (elige puerto libre, abre navegador, maneja proxys
+corporativos) usado por el ejecutable Windows empaquetado con PyInstaller.
+
+## Los tres pilares de producto
+
+### Cotizador — pieza central
+
+Dado un cliente, un producto, un monto y un spread propuesto, el Cotizador
+responde: ¿qué probabilidad de aceptación tiene esa oferta?, ¿cuál es el
+ingreso esperado?, ¿qué spread —conservador, recomendado o agresivo—
+maximiza ese ingreso sin arriesgar la relación?
+
+- **Benchmark de spread**: cascada mediana propia del cliente → modelo
+  Random Forest entrenado sobre spreads históricos → mediana de cartera →
+  20 bps de piso. Se ajusta con una prima de volatilidad cuando el contexto
+  de mercado lo amerita.
+- **Probabilidad de aceptación**: hoy una función de negocio transparente
+  (parte de 0.55 y ajusta por gap vs. benchmark, urgencia, relación,
+  sensibilidad al precio, régimen de mercado). Está en curso una
+  calibración híbrida (regla base → heurística calibrada con datos →
+  regresión logística explicable) que aprende directamente de las
+  cotizaciones **aceptadas y rechazadas** capturadas en `quotes`, en vez de
+  descartar los rechazos como se hacía antes. Ver
+  [`2026-07-24-cotizador-auto-calibracion-design.md`](superpowers/specs/2026-07-24-cotizador-auto-calibracion-design.md).
+- **Auto-calibración**: cada carga de operaciones o de cotizaciones
+  rechazadas reentrena el benchmark y el modelo de aceptación en segundo
+  plano, sin intervención manual y sin bloquear la carga.
+- Documentación de la lógica completa (fórmulas, umbrales, ejemplos):
+  [`COTIZADOR_GUIA.md`](COTIZADOR_GUIA.md).
+
+### Calendario — priorización diaria
+
+Responde, para cada cliente y día hábil: ¿qué probabilidad hay de que ese
+cliente opere hoy? No predice precio ni confirma una operación; ordena la
+cartera para que el trader sepa a quién llamar primero.
+
+- Motor: ensemble 50/50 de **regresión logística** y **Gradient Boosting**
+  sobre 12 variables construidas causalmente (solo con datos anteriores al
+  día evaluado) — recencia, cadencia, actividad reciente, patrones de día
+  de semana/mes. Con historial insuficiente cae a una fórmula heurística
+  reproducible.
+- Es, de los tres pilares, el que la mesa adoptó más rápido en el uso
+  diario.
+- Documentación completa: [`FORECASTING_CALENDARIO_GUIA.md`](FORECASTING_CALENDARIO_GUIA.md).
+
+### Reporte FX — cierre del ciclo
+
+Consolida el desempeño de la mesa contra metas comerciales cargadas
+localmente, reemplazando la hoja armada a mano al cierre de semana.
+
+## Capacidades de soporte
+
+- **Cotizaciones (`quotes`)**: captura y persiste el ciclo de vida completo
+  de una cotización —`aceptada`, `rechazada`, `negociada`, `ejecutado`—
+  junto con `motivo_rechazo`, `spread_competidor` y `contraoferta`. Esta es
+  la fuente que alimenta la calibración de aceptación del Cotizador.
+- **Clientes (`clients`)**: perfil conductual editable, notas de IA, "zona
+  de confort" de spread por cliente.
+- **Mercado y volatilidad (`market`)**: spot USD/PEN, ingesta intradía
+  Bloomberg/BQuant (barras de 1 minuto), pronóstico HAR-RV sobre un modelo
+  GARCH(1,1) para la prima de volatilidad que ajusta benchmark y
+  aceptación.
+- **IA (`ai`)**: resumen y conversación de notas de cliente vía un
+  proveedor de IA local.
+- **Operaciones (`operations`)**: ingesta y limpieza del detalle de
+  operaciones ejecutadas (Excel/CSV), que alimenta perfiles, benchmark y
+  calendario.
+
+## Frontend
+
+`web/` es una app React sin paso de build: los `.jsx` se transpilan en el
+navegador con Babel vendorizado (para poder correr offline). Vistas
+principales: Inicio, Reporte FX, Calendario, Clientes, Cotizador,
+Cotizaciones, Operaciones, Datos/Configuración/Cuenta. El estado, filtrado
+por cartera y clientes `fetch` viven en `data.js`. Detalle de cada vista y
+orden de carga de scripts: [`web/README.md`](../web/README.md).
+
+## Cómo correrlo
+
+```bash
+uvicorn main:app --port 8502
+# abrir http://localhost:8502/HE.html
+```
+
+En Windows, `run.bat` arranca el servidor (vía `launcher.py`) y abre el
+navegador automáticamente; maneja proxys corporativos y certificados SSL
+propios del entorno.
+
+## Mapa de documentación
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — reglas DDD, lenguaje ubicuo, cómo extender el sistema.
+- [`COTIZADOR_GUIA.md`](COTIZADOR_GUIA.md) — lógica y matemática completa del Cotizador.
+- [`FORECASTING_CALENDARIO_GUIA.md`](FORECASTING_CALENDARIO_GUIA.md) — lógica y matemática completa del Calendario.
+- [`BQUANT_EXPORT_GUIDE.md`](BQUANT_EXPORT_GUIDE.md) — flujo de exportación de datos intradía Bloomberg/BQuant.
+- [`notebooks/`](notebooks) — notebooks ejecutables que documentan cada componente del backend con ejemplos.
+- [`superpowers/specs/`](superpowers/specs) y [`superpowers/plans/`](superpowers/plans) — diseños y planes de features en curso o históricos.

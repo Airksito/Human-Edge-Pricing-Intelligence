@@ -42,8 +42,27 @@ ML_MIN_PRODUCTS = 3
 # Grilla de spread por cliente
 SPREAD_HIST_MIN_TX = 8         # nº de transacciones para usar rango histórico propio
 SPREAD_FLOOR_BPS   = 3.0       # piso global de cordura
-SPREAD_CEIL_BPS    = 400.0     # techo global de cordura
+# Control de errores de captura, no política de precio: el p99 real del libro
+# es 6,830 bps. Con el techo anterior (400) el 50% de las operaciones quedaba
+# recortado y la grilla colapsaba a un solo candidato para el 22% de clientes.
+# El techo efectivo lo fija cada cliente vía max_spread + σ en spread_candidates.
+SPREAD_CEIL_BPS    = 10000.0   # techo global de cordura
 SPREAD_GRID_POINTS = 13        # nº de candidatos discretos en la grilla por cliente
+
+# Benchmark condicionado por ticket y ponderado por recencia
+BENCH_HALFLIFE_MONTHS   = 6.0     # vida media del decay: pondera, no filtra
+# Elasticidad within-client con efecto fijo. NO usar la transversal (-0.277):
+# está inflada por composición — los clientes chicos operan tickets chicos *y*
+# pagan spreads anchos, dos efectos distintos. Sobre-corregir da +6.1% de mejora
+# out-of-sample frente a +7.7% con esta. Es una trampa fácil de reintroducir.
+BENCH_ELASTICITY_POOL   = -0.229
+BENCH_SHRINK_K          = 10.0    # encogimiento de la elasticidad propia al pool
+BENCH_MIN_TX_INDEX      = 3       # mínimo de operaciones para entrar al índice
+BENCH_MIN_TX_ELASTICITY = 8       # mínimo para estimar elasticidad propia
+BENCH_MIN_DISTINCT_VOL  = 4       # volúmenes distintos para que la pendiente exista
+TREND_MIN_TX            = 8
+TREND_MIN_SPAN_MONTHS   = 3.0
+TREND_MIN_TSTAT         = 2.0     # sin esta puerta solo el 2.9% sale "estable"
 
 # Modelo de aceptación (P acepta)
 ACCEPT_ML_MIN_LABELED    = 60  # quotes etiquetadas (ambas clases) para modo ML

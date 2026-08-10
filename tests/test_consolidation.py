@@ -92,3 +92,57 @@ def test_consolidation_rejects_non_operation_file():
         assert "Detalle de Operaciones" in str(exc)
     else:
         raise AssertionError("Expected a validation error")
+
+
+def test_real_estate_remains_a_separate_portfolio_when_consolidated():
+    regular = _detail_bytes([[
+        "2026-07-01", "60657", "Proyecto Inmobiliario Uno S.A.C.",
+        "Spot", "USD", "Compra", 100_000, 12, "MD", "T-1", "Mesa A",
+    ]])
+    real_estate = pd.DataFrame([{
+        "FECLABORAL": "2026-07-02",
+        "SECTORISTA": "Sectorista Inmobiliario",
+        "CLIENTE": "Proyecto Inmobiliario Dos S.A.C.",
+        "GRUPO ECONOMICO": "Grupo Inmobiliario Demo",
+        "CODUNICO": "60657",
+        "NUM_DOC": "20999993002",
+        "TICKET": "RE-2",
+        "CANGEN": "BANCA NEGOCIO",
+        "CANAL": "MD",
+        "TIPO_OP": "Venta",
+        "UTILIDAD": 420,
+        "MONTO_USD": 150_000,
+        "MONEDA": "USD",
+        "CODOPERACION": "OP-RE-2",
+        "NUM_OP": "10002",
+        "PRODUCTO": "Forward",
+        "SPREAD": 16,
+        "FLAG": "REAL ESTATE",
+    }]).to_csv(index=False).encode("utf-8-sig")
+
+    result = consolidate_operation_files([
+        (regular, "Negocio.csv", "banca_negocio", "auto"),
+        (
+            real_estate,
+            "Negocio_Real_Estate.csv",
+            "real_estate",
+            "banca_negocio_real_estate",
+        ),
+    ])
+    consolidated = pd.read_excel(
+        BytesIO(result.workbook), sheet_name="Consolidado"
+    )
+
+    assert result.rows == 2
+    assert set(consolidated["tipo_cartera"]) == {
+        "Banca Negocio", "Real Estate"
+    }
+    regular_row = consolidated[
+        consolidated["tipo_cartera"] == "Banca Negocio"
+    ].iloc[0]
+    real_estate_row = consolidated[
+        consolidated["tipo_cartera"] == "Real Estate"
+    ].iloc[0]
+    assert regular_row["nombre_cliente"] == "Proyecto Inmobiliario Uno S.A.C."
+    assert real_estate_row["nombre_cliente"] == "Grupo Inmobiliario Demo"
+    assert real_estate_row["cliente_legal"] == "Proyecto Inmobiliario Dos S.A.C."

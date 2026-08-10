@@ -70,6 +70,7 @@ def connect(db_path: Path) -> None:
                 new_conn.execute("PRAGMA journal_mode=WAL")
                 new_conn.execute("PRAGMA foreign_keys=ON")
                 _run_migrations(new_conn)
+                _ensure_agenda_columns(new_conn)
                 _cleanup_retired_marketpulse_leads(new_conn)
         except Exception:
             new_conn.rollback()
@@ -131,6 +132,48 @@ MIGRATIONS = [
       pair TEXT NOT NULL, ts TEXT NOT NULL,
       open REAL, high REAL, low REAL, close REAL NOT NULL,
       PRIMARY KEY (pair, ts))""",
+    # Agenda comercial personal. Es una entidad nueva porque un cliente puede
+    # tener varias citas/promesas simultaneas; lead_tracking solo admite una.
+    """CREATE TABLE IF NOT EXISTS agenda_items (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL, owner_name TEXT NOT NULL,
+      cu TEXT NOT NULL, client_name TEXT NOT NULL, title TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('promised_operation','follow_up','meeting')),
+      scheduled_date TEXT NOT NULL, scheduled_time TEXT, all_day INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL CHECK(status IN ('pending','completed','cancelled')),
+      contact_state TEXT NOT NULL CHECK(contact_state IN
+        ('required','contacted','no_answer','rescheduled','promise_confirmed','will_not_operate')),
+      channel TEXT, product TEXT, direction TEXT, currency TEXT, volume_usd REAL,
+      notes TEXT, location TEXT, intelligence_snapshot TEXT NOT NULL DEFAULT '{}',
+      recommendation_text TEXT, recommendation_rationale TEXT,
+      recommendation_confirmed INTEGER NOT NULL DEFAULT 0,
+      organizer_name TEXT, organizer_email TEXT, reminder_minutes INTEGER NOT NULL DEFAULT 15,
+      ics_uid TEXT NOT NULL UNIQUE, sequence INTEGER NOT NULL DEFAULT 0,
+      graph_provider TEXT, graph_event_id TEXT, graph_transaction_id TEXT, sync_status TEXT,
+      completed_at TEXT, cancelled_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_agenda_items_owner_date ON agenda_items(owner_id, scheduled_date, status)",
+    "CREATE INDEX IF NOT EXISTS idx_agenda_items_owner_cu ON agenda_items(owner_id, cu)",
+    """CREATE TABLE IF NOT EXISTS agenda_contacts (
+      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('client','bank')), cu TEXT,
+      name TEXT, email TEXT, role TEXT, team TEXT,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_agenda_contacts_owner_cu ON agenda_contacts(owner_id, cu, scope)",
+    """CREATE TABLE IF NOT EXISTS agenda_participants (
+      id TEXT PRIMARY KEY, item_id TEXT NOT NULL, contact_id TEXT,
+      scope TEXT NOT NULL CHECK(scope IN ('client','bank')),
+      name TEXT, email TEXT, role TEXT, team TEXT, created_at TEXT NOT NULL,
+      FOREIGN KEY(item_id) REFERENCES agenda_items(id) ON DELETE CASCADE,
+      FOREIGN KEY(contact_id) REFERENCES agenda_contacts(id) ON DELETE SET NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_agenda_participants_item ON agenda_participants(item_id)",
+    """CREATE TABLE IF NOT EXISTS agenda_interactions (
+      id TEXT PRIMARY KEY, item_id TEXT NOT NULL, owner_id TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN
+        ('contacted','no_answer','rescheduled','promise_confirmed','will_not_operate')),
+      channel TEXT, notes TEXT, occurred_at TEXT NOT NULL, created_at TEXT NOT NULL,
+      contact_id TEXT, contact_name TEXT, actor_name TEXT,
+      FOREIGN KEY(item_id) REFERENCES agenda_items(id) ON DELETE CASCADE)""",
+    "CREATE INDEX IF NOT EXISTS idx_agenda_interactions_item ON agenda_interactions(item_id, occurred_at DESC)",
 ]
 
 
@@ -151,6 +194,24 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     except Exception:
         conn.rollback()
         raise
+
+
+def _ensure_agenda_columns(conn: sqlite3.Connection) -> None:
+    """Compatibilidad con bases abiertas durante el desarrollo de Agenda.
+
+    SQLite no ofrece ``ADD COLUMN IF NOT EXISTS``. Inspeccionar antes permite
+    completar el esquema sin romper bases que ya recibieron la tabla inicial.
+    """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agenda_interactions'"
+    ).fetchone()
+    if not exists:
+        return
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(agenda_interactions)")}
+    for name in ("contact_id", "contact_name", "actor_name"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE agenda_interactions ADD COLUMN {name} TEXT")
+    conn.commit()
 
 
 def _cleanup_retired_marketpulse_leads(conn: sqlite3.Connection) -> None:

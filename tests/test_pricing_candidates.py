@@ -29,11 +29,15 @@ def test_cliente_pocas_tx_usa_multiplos_del_benchmark():
 
 
 def test_respeta_piso_y_techo_global():
+    from kyo import settings as _config
+
     profile = {"total_transactions": 40, "min_spread": 0.1,
                "max_spread": 999.0, "spread_std": 300.0, "median_spread": 500.0}
     grid = spread_candidates(profile=profile, benchmark=500.0)
     assert min(grid) >= 3.0
-    assert max(grid) <= 400.0
+    # El techo global pasó de 400 a 10,000 bps: es un control de errores de
+    # captura, no una política de precio. El techo real lo fija el cliente.
+    assert max(grid) <= _config.SPREAD_CEIL_BPS
 
 
 def test_grilla_ordenada_y_sin_duplicados():
@@ -65,3 +69,87 @@ def test_cliente_rango_alto_no_recomienda_muy_por_debajo():
     rec = recommend_spread(profile, offer, benchmark_spread=120.0)
     # No debe recomendar por debajo de la mitad del benchmark del cliente.
     assert rec["spread"] >= 60.0
+
+
+# --- Grilla adaptativa: casos 9-12 del diseño de benchmark ----------------
+
+from kyo import settings as config
+from kyo.pricing.domain.constants import GRID_STEPS, _round_grid
+
+
+def test_cliente_rango_alto_obtiene_grilla_completa_sin_pegarse_al_techo():
+    """Caso 9: antes este cliente colapsaba a un solo candidato en 400 bps."""
+    profile = {"total_transactions": 40, "min_spread": 3480.0,
+               "max_spread": 7250.0, "spread_std": 900.0, "median_spread": 5200.0}
+    grid = spread_candidates(profile, benchmark=5200.0)
+
+    assert len(grid) == config.SPREAD_GRID_POINTS
+    assert len(set(grid)) == len(grid)
+    assert max(grid) > 400.0
+    assert sum(1 for value in grid if value == 400.0) == 0
+
+
+def test_ningun_candidato_queda_bajo_el_piso_tras_redondear():
+    """Caso 10: con pasos grandes, redondear antes de acotar producía 0 bps."""
+    grid = _round_grid([3.0, 500.0, 1000.0, 2000.0, 4000.0])
+    assert min(grid) >= config.SPREAD_FLOOR_BPS
+    assert all(value <= config.SPREAD_CEIL_BPS for value in grid)
+
+    profile = {"total_transactions": 40, "min_spread": 3.0,
+               "max_spread": 6800.0, "spread_std": 1200.0}
+    grid = spread_candidates(profile, benchmark=400.0)
+    assert min(grid) >= config.SPREAD_FLOOR_BPS
+
+
+def test_cliente_rango_bajo_conserva_el_caracter_de_su_grilla():
+    """Caso 11: un paso grueso no debe aplastar a los clientes estrechos."""
+    profile = {"total_transactions": 40, "min_spread": 8.0,
+               "max_spread": 24.0, "spread_std": 3.0}
+    grid = spread_candidates(profile, benchmark=16.0)
+
+    assert len(grid) >= 10
+    assert min(grid) >= config.SPREAD_FLOOR_BPS
+    assert max(grid) <= 30.0
+    # El paso fino sigue disponible para rangos estrechos.
+    assert min(round(b - a, 6) for a, b in zip(grid, grid[1:])) <= 2.5
+
+
+def test_el_paso_elegido_nunca_supera_el_crudo():
+    """Caso 12: la condición es s <= raw. Con s >= raw la grilla colapsa."""
+    n = config.SPREAD_GRID_POINTS
+    for lo, hi in [(8.0, 24.0), (90.0, 160.0), (3480.0, 7250.0), (3.0, 6800.0)]:
+        raw = (hi - lo) / (n - 1)
+        expected = max([s for s in GRID_STEPS if s <= raw], default=GRID_STEPS[0])
+        grid = _round_grid(_linspace_for_test(lo, hi, n))
+        assert expected <= raw
+        # Los saltos interiores son múltiplos del paso elegido. El primero y el
+        # último pueden diferir porque el piso y el techo recortan después.
+        interior = grid[1:-1] if len(grid) > 3 else grid
+        steps = {round(b - a, 6) for a, b in zip(interior, interior[1:])}
+        assert steps, "la grilla no debe colapsar"
+        assert all(abs(step % expected) < 1e-6 for step in steps)
+
+
+def _linspace_for_test(lo, hi, n):
+    step = (hi - lo) / (n - 1)
+    return [lo + step * i for i in range(n)]
+
+
+# --- La mesa cotiza en bps enteros ---------------------------------------
+
+def test_todos_los_candidatos_son_enteros():
+    perfiles = [
+        {"total_transactions": 40, "min_spread": 8.0, "max_spread": 24.0, "spread_std": 3.0},
+        {"total_transactions": 40, "min_spread": 90.0, "max_spread": 160.0, "spread_std": 20.0},
+        {"total_transactions": 40, "min_spread": 3480.0, "max_spread": 7250.0, "spread_std": 900.0},
+        {"total_transactions": 40, "min_spread": 3.0, "max_spread": 6800.0, "spread_std": 1200.0},
+        {"total_transactions": 2, "min_spread": 5.0, "max_spread": 9.0, "spread_std": 1.0},
+    ]
+    for profile in perfiles:
+        for benchmark in (None, 7.0, 16.0, 123.4, 5200.0):
+            for value in spread_candidates(profile, benchmark):
+                assert float(value).is_integer(), (profile, benchmark, value)
+
+
+def test_ningun_paso_de_grilla_es_fraccionario():
+    assert all(float(step).is_integer() for step in GRID_STEPS)

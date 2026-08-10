@@ -12,6 +12,38 @@ function SimField({ label, children, hint }) {
   );
 }
 
+/* Tendencia del cliente, ya descontado el efecto del tamaño de ticket.
+   Es una señal de lectura para la mesa: nunca entra al cálculo del precio.
+   Siempre viaja con su nivel de confianza para que no se lea como proyección. */
+function TrendChip({ trend }) {
+  if (!trend || !trend.direction || trend.direction === "sin_datos") return null;
+  const visual = {
+    "abriéndose": { arrow: "↗", color: "var(--green-700)", bg: "var(--green-tint)" },
+    "cerrándose": { arrow: "↘", color: "var(--reject)", bg: "var(--reject-soft)" },
+    "estable":    { arrow: "→", color: "var(--muted)", bg: "var(--surface-2)" },
+  }[trend.direction] || { arrow: "→", color: "var(--muted)", bg: "var(--surface-2)" };
+
+  const bps = trend.bps_per_month;
+  const rate = trend.direction === "estable" || bps == null
+    ? null
+    : `${bps > 0 ? "+" : ""}${bps.toFixed(1)} bps/mes`;
+  const months = trend.months != null ? `${Math.round(trend.months)} meses` : null;
+  const parts = [rate, months, trend.confidence ? `confianza ${trend.confidence}` : null].filter(Boolean);
+
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: -4 }}
+         title={`Tendencia del spread del cliente descontado el tamaño de ticket · ${trend.n_ops || 0} operaciones`}>
+      <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>Tendencia</span>
+      <span className="mono" style={{
+        fontSize: 12, fontWeight: 800, color: visual.color, background: visual.bg,
+        padding: "3px 10px", borderRadius: 8, display: "inline-flex", alignItems: "center", gap: 6,
+      }}>
+        {visual.arrow} {trend.direction}{parts.length ? ` · ${parts.join(" · ")}` : ""}
+      </span>
+    </div>
+  );
+}
+
 function SimSelect({ value, onChange, options, placeholder }) {
   return (
     <select value={value} onChange={e => onChange(e.target.value)} style={{
@@ -152,6 +184,39 @@ function simDominantTipo(client) {
   return ventas > recent.length / 2 ? "Venta" : "Compra";
 }
 
+/* Defaults atómicos al cambiar de cliente. Es importante no reutilizar el
+   spread/volumen que estaban serializados en la ruta del cliente anterior:
+   esos valores describen una oferta, no una preferencia global del trader. */
+function simClientSelectionDefaults(client, currentTipo = "Compra") {
+  if (!client) return { cu: "", product: "Spot", tipo: "Compra", spread: 12, volumeUSD: 2000000 };
+  const products = ["Spot", "Forward", "NDF"];
+  const autofill = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
+  const fields = (autofill && autofill.fields) || {};
+  const product = products.includes(fields.producto)
+    ? fields.producto
+    : products.includes(client.stats?.mainProduct) ? client.stats.mainProduct : "Spot";
+  const tipo = ["Compra", "Venta"].includes(fields.tipo)
+    ? fields.tipo
+    : simDominantTipo(client) || (["Compra", "Venta"].includes(currentTipo) ? currentTipo : "Compra");
+  const suggested = Number(fields.spreadSugerido);
+  const median = Number(client.stats?.medianAccepted);
+  const spread = Number.isFinite(suggested) && suggested > 0
+    ? suggested
+    : Number.isFinite(median) && median > 0 ? median : 12;
+  const ticket = simTypicalTicket(client, tipo);
+  return {
+    cu: String(client.cu),
+    product,
+    tipo,
+    spread,
+    volumeUSD: ticket?.value || (Number(client.stats?.avgTicketUSD) > 0 ? Number(client.stats.avgTicketUSD) : 2000000),
+  };
+}
+
+function simIsLatestRequest(mounted, requestId, currentRequestId, signal) {
+  return !!mounted && requestId === currentRequestId && !(signal && signal.aborted);
+}
+
 function simObservedSpreadRange(client) {
   if (!client) return { min: 1, max: 60, source: "fallback" };
   const act = client.activity || {};
@@ -254,14 +319,16 @@ function SpreadSlider({ value, onChange, min, max, step, client, tipo, spot }) {
 /* ---- Precision spread input: stepper + valor editable por teclado ---- */
 function PrecisionSpreadInput({ value, onChange, min, max, client }) {
   const step = 1;
-  const clampBps = (n) => Math.min(max, Math.max(min, Math.round(n * 10) / 10));
+  // La mesa cotiza en bps enteros: no se aceptan medios puntos.
+  const clampBps = (n) => Math.min(max, Math.max(min, Math.round(n)));
   const bump = (d) => onChange(clampBps(value + d));
   const zone = getSpreadZone(value, client);
 
   // El valor grande es un input: el trader puede escribir el spread directamente
   // (además de los botones ±). Se confirma con Enter o al salir del campo; las
   // flechas ↑/↓ también ajustan de a 1 bp. El texto local permite tipeos
-  // intermedios ("1", "12.", "12.5") sin pelearse con el estado del padre.
+  // intermedios ("1", "12") sin pelearse con el estado del padre; al confirmar
+  // se redondea al entero más cercano.
   const [text, setText] = useStateSim(String(value));
   useEffectSim(() => { setText(String(value)); }, [value]);
   const commit = () => {
@@ -732,7 +799,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
   const [cu, setCu] = useStateSim(initialCU || "");
   const [product, setProduct] = useStateSim(PRODUCTS.includes(viewParams.product) ? viewParams.product : "Spot");
-  const [tipo, setTipo] = useStateSim("Compra");
+  const [tipo, setTipo] = useStateSim(["Compra", "Venta"].includes(viewParams.tipo) ? viewParams.tipo : "Compra");
   const [spread, setSpread] = useStateSim(() => Number(viewParams.spread) > 0 ? Number(viewParams.spread) : 12);
   const [volumeUSD, setVolumeUSD] = useStateSim(() => Number(viewParams.volume) >= 0 && viewParams.volume !== undefined ? Number(viewParams.volume) : 2000000);
   const [urgency, setUrgency] = useStateSim("Normal");
@@ -745,6 +812,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const simControllerRef = useRefSim(null);
   const simRequestIdRef = useRefSim(0);
   const simMountedRef = useRefSim(true);
+  const autoQuotedClientRef = useRefSim("");
   const prevCuRef = useRefSim(null);          // detecta cambio real de cliente
   const volumeEditedRef = useRefSim(false);   // el trader escribió su propio volumen
 
@@ -753,7 +821,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
   const routeSimulator = changes => {
     invalidateSimulation();
-    navigate("simulator", { cu, product, spread, volume: volumeUSD, ...changes });
+    navigate("simulator", { cu, product, tipo, spread, volume: volumeUSD, ...changes });
   };
 
   const invalidateSimulation = () => {
@@ -763,6 +831,27 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     setAnimating(false);
     setResult(null);
     setSimError(null);
+  };
+
+  const selectClient = value => {
+    invalidateSimulation();
+    const selected = clients.find(candidate => String(candidate.cu) === String(value));
+    const defaults = simClientSelectionDefaults(selected, tipo);
+    volumeEditedRef.current = false;
+    setCu(defaults.cu);
+    setProduct(defaults.product);
+    setTipo(defaults.tipo);
+    setSpread(defaults.spread);
+    setVolumeUSD(defaults.volumeUSD);
+    // Navegación directa: routeSimulator incluye deliberadamente la oferta
+    // actual, que aquí pertenece al cliente anterior.
+    navigate("simulator", selected ? {
+      cu: defaults.cu,
+      product: defaults.product,
+      tipo: defaults.tipo,
+      spread: defaults.spread,
+      volume: defaults.volumeUSD,
+    } : {});
   };
 
   useEffectSim(() => () => {
@@ -777,12 +866,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     setCu(nextCu);
     if (PRODUCTS.includes(viewParams.product)) setProduct(viewParams.product);
     else if (!nextCu) setProduct("Spot");
+    if (["Compra", "Venta"].includes(viewParams.tipo)) setTipo(viewParams.tipo);
+    else if (!nextCu) setTipo("Compra");
     if (Number(viewParams.spread) > 0) setSpread(Number(viewParams.spread));
     else if (!nextCu) setSpread(12);
     if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) setVolumeUSD(Number(viewParams.volume));
     else setVolumeUSD(2000000);
     setResult(null);
-  }, [viewParams.cu, viewParams.product, viewParams.spread, viewParams.volume]);
+  }, [viewParams.cu, viewParams.product, viewParams.tipo, viewParams.spread, viewParams.volume]);
 
   const spreadRange = useMemoSim(() => {
     return simObservedSpreadRange(client);
@@ -799,19 +890,19 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
       setProduct(PRODUCTS.includes(viewParams.product) ? viewParams.product : PRODUCTS.includes(f.producto) ? f.producto
         : PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
       // Dirección: sugerencia de notas > dirección dominante del flujo reciente.
-      const nextTipo = (f.tipo === "Compra" || f.tipo === "Venta") ? f.tipo
+      const nextTipo = (viewParams.tipo === "Compra" || viewParams.tipo === "Venta") ? viewParams.tipo
+        : (f.tipo === "Compra" || f.tipo === "Venta") ? f.tipo
         : (cuChanged ? (simDominantTipo(client) || tipo) : tipo);
       if (nextTipo !== tipo) setTipo(nextTipo);
       const sugSpread = Number(f.spreadSugerido);
       setSpread(Number(viewParams.spread) > 0 ? Number(viewParams.spread) : Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
-      // Volumen: al cambiar de cliente arranca en SU ticket más probable para la
-      // dirección elegida (no en un default genérico). viewParams.volume llega
-      // "arrastrado" por el router en cada navegación: solo se respeta si difiere
-      // del estado actual (deep-link deliberado desde otra vista).
+      // Volumen: un valor explícito en la ruta (deep-link desde otra vista) se
+      // conserva siempre. Solo usamos el ticket probable cuando la ruta no trae
+      // volumen, para no mezclar los defaults de dos clientes distintos.
       if (cuChanged) {
         volumeEditedRef.current = false;
-        const explicit = viewParams.volume !== undefined && Number(viewParams.volume) >= 0
-          && Number(viewParams.volume) !== Number(volumeUSD);
+        const explicit = viewParams.volume !== undefined && Number.isFinite(Number(viewParams.volume))
+          && Number(viewParams.volume) >= 0;
         const ticket = simTypicalTicket(client, nextTipo);
         if (explicit) setVolumeUSD(Number(viewParams.volume));
         else if (ticket) setVolumeUSD(ticket.value);
@@ -819,7 +910,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
         setVolumeUSD(Number(viewParams.volume));
       }
     }
-  }, [cu, viewParams.product, viewParams.spread, viewParams.volume]);
+  }, [cu, viewParams.product, viewParams.tipo, viewParams.spread, viewParams.volume]);
 
   // Trae cotizaciones guardadas en SQLite (Cotizador/perfil) que el libro Excel
   // no incluye — sin esto, "Últimas cotizaciones" no mostraría lo recién guardado.
@@ -834,10 +925,16 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const ticketHint = useMemoSim(() => simTypicalTicket(client, tipo), [client, tipo, quotesTick]);
 
   // Cuando la sincronización trae historial nuevo y el trader aún no tocó el
-  // volumen, refinar el default con el ticket recién calculado.
+  // volumen, refinar el default con el ticket recién calculado. Un volumen
+  // explícito de ruta tiene prioridad también en esta segunda sincronización.
   useEffectSim(() => {
-    if (client && !volumeEditedRef.current && ticketHint) setVolumeUSD(ticketHint.value);
-  }, [quotesTick]);
+    const hasExplicitRouteVolume = viewParams.volume !== undefined
+      && Number.isFinite(Number(viewParams.volume))
+      && Number(viewParams.volume) >= 0;
+    if (client && !hasExplicitRouteVolume && !volumeEditedRef.current && ticketHint) {
+      setVolumeUSD(ticketHint.value);
+    }
+  }, [quotesTick, viewParams.volume, client?.cu]);
 
   const runSim = useCbSim(async () => {
     if (!client) return;
@@ -863,21 +960,44 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
           benchmark_source: data.benchmark_source,
           acceptance_source: data.acceptance_source,
           client_data_points: data.client_data_points,
+          trend: data.trend,
         };
       } else {
         await new Promise(res => setTimeout(res, 350));
         r = engine.simulate(client, { spread, volumeUSD, product, pair: client.pair, tipo, urgency: urg, volatility: window.KYO.market.regimeScore, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot" });
       }
-      if (simMountedRef.current && requestId === simRequestIdRef.current) setResult(r);
+      if (simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current, controller.signal)) setResult(r);
     } catch (err) {
-      if (simMountedRef.current && requestId === simRequestIdRef.current && err.name !== "AbortError") setSimError(err.message || "Error al cotizar.");
+      if (simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current, controller.signal) && err.name !== "AbortError") setSimError(err.message || "Error al cotizar.");
     } finally {
-      if (simMountedRef.current && requestId === simRequestIdRef.current) {
+      if (simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current, controller.signal)) {
         simControllerRef.current = null;
         setAnimating(false);
       }
     }
   }, [client, spread, volumeUSD, product, tipo, urgency]);
+
+  // Al seleccionar otro cliente, la recomendación se cotiza inmediatamente
+  // con SUS defaults. Los cambios posteriores de la oferta siguen siendo
+  // deliberados y se confirman con el botón Cotizar.
+  useEffectSim(() => {
+    if (!client) { autoQuotedClientRef.current = ""; return undefined; }
+    if (autoQuotedClientRef.current === String(client.cu)) return undefined;
+    const defaults = simClientSelectionDefaults(client, tipo);
+    const routeSpread = Number(viewParams.spread);
+    const expectedSpread = Number.isFinite(routeSpread) && routeSpread > 0 ? routeSpread : defaults.spread;
+    const routeVolume = Number(viewParams.volume);
+    const expectedVolume = viewParams.volume !== undefined && Number.isFinite(routeVolume) && routeVolume >= 0 ? routeVolume : defaults.volumeUSD;
+    const expectedProduct = PRODUCTS.includes(viewParams.product) ? viewParams.product : defaults.product;
+    const expectedTipo = ["Compra", "Venta"].includes(viewParams.tipo) ? viewParams.tipo : defaults.tipo;
+    // Espera el render que ya aplicó los defaults/deep-link del CU nuevo; de
+    // otro modo el timer capturaría la oferta genérica del render anterior.
+    if (Number(spread) !== Number(expectedSpread) || Number(volumeUSD) !== Number(expectedVolume)
+        || product !== expectedProduct || tipo !== expectedTipo) return undefined;
+    autoQuotedClientRef.current = String(client.cu);
+    const timer = setTimeout(() => runSim(), 0);
+    return () => clearTimeout(timer);
+  }, [client?.cu, spread, volumeUSD, product, tipo, viewParams.spread, viewParams.volume, viewParams.product, viewParams.tipo]);
 
   const act = client?.activity;
   const tcOf = (bps) => fx.impliedTc(bps, tipo, spotUsed);
@@ -935,13 +1055,13 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
         <div className="card" style={{ padding: 22, position: "sticky", top: 20 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <SimField label="Cliente">
-              <ClientCombo value={cu} onChange={value => routeSimulator({ cu: value })} placeholder="Buscar cliente por nombre o CU…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
+              <ClientCombo value={cu} onChange={selectClient} placeholder="Buscar cliente por nombre o CU…" options={clients.map(c => ({ value: c.cu, label: c.name + " · " + c.cu }))} />
             </SimField>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <SimField label="Producto"><SimSelect value={product} onChange={value => routeSimulator({ product: value })} options={PRODUCTS} /></SimField>
               <SimField label="Tipo"><SimSelect value={tipo} onChange={value => {
-                invalidateSimulation(); setTipo(value);
+                routeSimulator({ tipo: value });
                 // Cambiar la dirección actualiza el volumen al ticket típico de
                 // ESA dirección, salvo que el trader ya haya escrito el suyo.
                 if (client && !volumeEditedRef.current) {
@@ -980,6 +1100,11 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
             <SimField label="Spread propuesto" hint={client ? `Rango observado ${spreadRange.min}–${spreadRange.max} bps · ${spreadRange.source === "3m" ? "últimos 3 meses" : "histórico/reciente"}` : "Selecciona un cliente"}>
               <PrecisionSpreadInput value={spread} onChange={value => routeSimulator({ spread: value })} min={spreadRange.min} max={spreadRange.max} client={client} />
             </SimField>
+
+            {/* Tendencia: señal de display, descontado el efecto del ticket.
+                Nunca entra al cálculo del precio. */}
+            <TrendChip trend={result && result.trend} />
+
 
             {/* TC implícito: debajo del spread, no dentro del box */}
             {spotUsed || window.KYO.fx ? (() => {
@@ -1093,19 +1218,28 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                         <Icon name="clock" size={11} style={{ color: "var(--muted)" }} />Últimas cotizaciones
                       </div>
                       <div style={{ overflow: "hidden", border: "1px solid var(--line)", borderRadius: 10 }}>
-                        <div style={{ display: "grid", gridTemplateColumns: "72px 1fr 58px 76px", gap: 8, padding: "8px 10px", background: "var(--surface-2)", borderBottom: "1px solid var(--line)" }}>
-                          {["Fecha", "Producto", "Spread", "Estado"].map((h, i) => <span key={h} className="eyebrow" style={{ fontSize: 9.3, textAlign: i === 2 ? "right" : "left" }}>{h}</span>)}
+                        <div style={{ display: "grid", gridTemplateColumns: "68px 1fr 52px 68px 24px", gap: 7, padding: "8px 9px", background: "var(--surface-2)", borderBottom: "1px solid var(--line)" }}>
+                          {["Fecha", "Producto", "Spread", "Estado", ""].map((h, i) => <span key={h || "action"} className="eyebrow" style={{ fontSize: 9.3, textAlign: i === 2 ? "right" : "left" }}>{h}</span>)}
                         </div>
                         {lastQuotes.map((q, i) => {
                           const status = q.status || (q.accepted ? "Aceptada" : "Rechazada");
                           const col = Q_STATUS_COLORS[status] || "var(--muted)";
                           const s = simQuoteSpread(q);
                           return (
-                            <div key={q.id || i} style={{ display: "grid", gridTemplateColumns: "72px 1fr 58px 76px", gap: 8, alignItems: "center", padding: "8px 10px", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                            <div key={q.id || i} style={{ display: "grid", gridTemplateColumns: "68px 1fr 52px 68px 24px", gap: 7, alignItems: "center", padding: "8px 9px", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
                               <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.date(q.fecha || q.date)}</span>
                               <span style={{ fontSize: 11.5, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.product || "Spot"}{q.tipo ? " · " + q.tipo : ""}</span>
                               <span className="mono" style={{ fontSize: 11.5, fontWeight: 900, textAlign: "right" }}>{s != null ? s.toFixed(1) : "—"}</span>
                               <span className="pill" style={{ fontSize: 10, padding: "2px 7px", fontWeight: 800, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, justifySelf: "start" }}>{status}</span>
+                              <button type="button" title="Agendar seguimiento de esta cotización" onClick={() => navigate("agenda", {
+                                action: "create", source: "cotizacion-guardada", cu: String(client.cu),
+                                product: q.product || "Spot", direction: q.tipo || tipo,
+                                currency: q.pair || client.pair || "USD/PEN",
+                                volumeUSD: q.volumeUSD || q.amountUsd || volumeUSD,
+                                spread: s,
+                              })} style={{ width: 24, height: 24, borderRadius: 7, display: "grid", placeItems: "center", color: "var(--blue)", background: "var(--blue-tint)" }}>
+                                <Icon name="calendar" size={12} strokeWidth={2.2} />
+                              </button>
                             </div>
                           );
                         })}
@@ -1145,7 +1279,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                       {result.acceptance_source && (
                         <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
                         {(() => {
-                          const bs = { cliente: "cliente", modelo_rf: "modelo", cartera: "cartera", fallback_default: "genérico" };
+                          const bs = { cliente_ajustado: "cliente (por ticket)", cliente_pool: "cliente (elasticidad típica)", cliente_mediana: "cliente (mediana)", cartera: "cartera", fallback_default: "genérico" };
                           const as = { ml: "datos (ML)", heuristica_calibrada: "datos (calibrada)", heuristica_base: "reglas" };
                           const dp = result.client_data_points || {};
                           const pocos = (dp.transactions || 0) < 5 || result.benchmark_source === "cartera" || result.benchmark_source === "fallback_default";
@@ -1160,10 +1294,19 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                       )}
                     </div>
                   </div>
-                  <button onClick={exportCurrentPricing} disabled={exporting} style={{ height: 38, padding: "0 14px", borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, color: "var(--green-700)", background: "var(--green-tint)", border: "1px solid var(--green-soft)", fontSize: 12.5, fontWeight: 800, opacity: exporting ? .65 : 1 }}>
-                    {exporting ? <span className="spin"><Icon name="refresh" size={15} /></span> : <Icon name="download" size={15} strokeWidth={2.2} />}
-                    {exporting ? "Exportando…" : "Exportar Excel"}
-                  </button>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                    <button type="button" onClick={() => navigate("agenda", {
+                      action: "create", source: "cotizador", cu: String(client.cu),
+                      product, direction: tipo, currency: client.pair || "USD/PEN",
+                      volumeUSD, spread,
+                    })} style={{ height: 38, padding: "0 13px", borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, color: "var(--blue)", background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", fontSize: 12.5, fontWeight: 800 }}>
+                      <Icon name="calendar" size={15} strokeWidth={2.2} />Agendar seguimiento
+                    </button>
+                    <button onClick={exportCurrentPricing} disabled={exporting} style={{ height: 38, padding: "0 14px", borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, color: "var(--green-700)", background: "var(--green-tint)", border: "1px solid var(--green-soft)", fontSize: 12.5, fontWeight: 800, opacity: exporting ? .65 : 1 }}>
+                      {exporting ? <span className="spin"><Icon name="refresh" size={15} /></span> : <Icon name="download" size={15} strokeWidth={2.2} />}
+                      {exporting ? "Exportando…" : "Exportar Excel"}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Insights de volatilidad quant (pronóstico GARCH/EWMA del backend) */}
@@ -1211,4 +1354,4 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo });
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, TrendChip, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo, simClientSelectionDefaults, simIsLatestRequest });

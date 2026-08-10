@@ -1,0 +1,4 @@
+| Fecha Laboral | CU | Nombre Cliente | Producto | Moneda | Tipo Ope | ROF | Volumen DIV | Volumen USD | Spread | USD/PEN | DIV/USD | USD/PENTR | DIV/USDTR | Canal | OFICINA | Cód Murex | Cód Told | Ticket | Nivel 1 | Nivel 2 | Sectorista | STRUCTURE |
+|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---|---|---|---|---|---|
+| 2026-07-01 | 0000030001 | UNIVERSIDAD DEMO DEL SUR | Spot | USD | Compra | 310.00 | 100000.00 | 100000.00 | 10.00 | 3.7440 | 1.0000 | 3.7450 | 1.0000 | MD | LIMA | MX-DEMO-I-001 | TD-DEMO-I-001 | TKT-I-001 | EDUCACIÓN | UNIVERSIDADES | SECTORISTA INSTITUCIONAL DEMO | INSTITUCIONAL-EDUCACIÓN |
+| 2026-07-04 | 0000030002 | ASOCIACIÓN DEMO DE SALUD | Forward | EUR | Venta | 625.00 | 150000.00 | 162000.00 | 16.50 | 3.7600 | 1.0800 | 3.7584 | 1.0810 | MESA DE DINERO | AREQUIPA | MX-DEMO-I-002 | TD-DEMO-I-002 | TKT-I-002 | SALUD | ASOCIACIONES | SECTORISTA INSTITUCIONAL DEMO | INSTITUCIONAL-SALUD |

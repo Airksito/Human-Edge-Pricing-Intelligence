@@ -3,7 +3,14 @@ Migrado de src/pricing.py, dependencia de utils.clamp internalizada.
 """
 
 from __future__ import annotations
+import math
+
 from kyo.pricing.domain.constants import SPREAD_CANDIDATES, spread_candidates
+from kyo.pricing.domain.profile import (
+    PROFILE_SCORE_FIELDS,
+    normalise_profile,
+    optional_finite,
+)
 
 COMPLEX_TOKENS = ["forward", "swap", "opcion", "option", "ndf", "cobertura", "hedge"]
 
@@ -18,20 +25,39 @@ def _is_complex(product) -> bool:
 
 
 def _get(profile, key, default=3.0):
-    try:
-        v = profile.get(key, default)
-        return default if v is None else float(v)
-    except (ValueError, TypeError):
+    value = optional_finite((profile or {}).get(key))
+    if value is None:
         return default
+    if key in PROFILE_SCORE_FIELDS and not 1.0 <= value <= 5.0:
+        return default
+    if key == "total_transactions" and value < 0:
+        return default
+    return value
 
 
-def _benchmark(profile, benchmark_spread, portfolio_median=None) -> float:
-    if benchmark_spread and float(benchmark_spread) > 0:
-        return float(benchmark_spread)
-    m = profile.get("median_spread")
-    if m and float(m) > 0: return float(m)
-    if portfolio_median and float(portfolio_median) > 0: return float(portfolio_median)
+def _positive_finite(value) -> float | None:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
+
+
+def resolve_benchmark(profile, benchmark_spread, portfolio_median=None) -> float:
+    benchmark = _positive_finite(benchmark_spread)
+    if benchmark is not None:
+        return benchmark
+    median = _positive_finite((profile or {}).get("median_spread"))
+    if median is not None:
+        return median
+    portfolio = _positive_finite(portfolio_median)
+    if portfolio is not None:
+        return portfolio
     return 20.0
+
+
+# Alias privado conservado para no alterar los consumidores internos existentes.
+_benchmark = resolve_benchmark
 
 
 def calculate_acceptance_probability(client_profile: dict, offer: dict, benchmark_spread=None) -> float:
@@ -55,9 +81,9 @@ def calculate_acceptance_probability(client_profile: dict, offer: dict, benchmar
     else:
         prob += min(abs(gap) * 0.01, 0.15)
 
-    median = client_profile.get("median_spread")
-    if median and float(median) > 0:
-        med_gap = proposed - float(median)
+    median = _positive_finite((client_profile or {}).get("median_spread"))
+    if median is not None:
+        med_gap = proposed - median
         if med_gap > 0:
             prob -= med_gap * 0.008 * (price_sens / 3.0)
 
@@ -76,7 +102,7 @@ def _market_modifier(offer: dict, profile: dict) -> float:
     urg   = _get(profile, "urgency_proxy_score")
     rel   = _get(profile, "relationship_depth_score")
     soph  = _get(profile, "sophistication_score")
-    seg   = str(profile.get("client_segment", "")).lower()
+    seg   = str(profile.get("client_segment", "")).strip().casefold()
     prop  = float(offer.get("proposed_spread", 0.0))
     bench = _benchmark(profile, offer.get("benchmark_spread"), offer.get("portfolio_median"))
 
@@ -107,6 +133,16 @@ def calculate_expected_revenue(amount_usd: float, spread_bps: float, prob: float
 def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
                      prob_fn=None) -> dict | None:
     scenarios = generate_spread_scenarios(client_profile, offer, benchmark_spread, prob_fn)
+    return recommend_from_scenarios(client_profile, offer, benchmark_spread, scenarios)
+
+
+def recommend_from_scenarios(client_profile: dict, offer: dict, benchmark_spread,
+                             scenarios: list[dict]) -> dict | None:
+    """Selecciona la recomendacion sobre una grilla ya evaluada.
+
+    Permite que los consumidores batch generen las probabilidades una sola vez,
+    sin modificar la politica historica de scoring de ``recommend_spread``.
+    """
     if not scenarios: return None
 
     rel      = _get(client_profile, "relationship_depth_score")
@@ -133,18 +169,26 @@ def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
 
 
 def generate_spread_scenarios(client_profile: dict, offer: dict,
-                              benchmark_spread=None, prob_fn=None) -> list:
+                              benchmark_spread=None, prob_fn=None,
+                              probabilities=None, candidates=None) -> list:
+    client_profile = normalise_profile(client_profile)
     amount = float(offer.get("amount_usd", 0.0))
     bench  = _benchmark(client_profile, benchmark_spread, offer.get("portfolio_median"))
     # prob_fn: callable(profile, offer, bench) -> float, inyectado desde la capa
     # de presentación (que conoce el modelo calibrado). El dominio NUNCA importa
     # de application/ (lo prohíbe tests/test_architecture.py, escaneo AST léxico).
     fn = prob_fn or calculate_acceptance_probability
-    candidates = spread_candidates(client_profile, bench)
+    candidate_values = (
+        tuple(candidates) if candidates is not None
+        else spread_candidates(client_profile, bench)
+    )
+    supplied = list(probabilities) if probabilities is not None else None
+    if supplied is not None and len(supplied) != len(candidate_values):
+        raise ValueError("probabilities debe tener un valor por candidato")
     out = []
-    for spread in candidates:
+    for index, spread in enumerate(candidate_values):
         trial = {**offer, "proposed_spread": spread, "benchmark_spread": bench}
-        prob  = fn(client_profile, trial, bench)
+        prob  = supplied[index] if supplied is not None else fn(client_profile, trial, bench)
         rev   = calculate_expected_revenue(amount, spread, prob)
         out.append({
             "spread": spread, "probability": prob,

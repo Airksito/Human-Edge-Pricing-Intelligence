@@ -47,6 +47,29 @@ def _bps(node: Any) -> Any:
     return node.get("bps", "") if isinstance(node, dict) else node
 
 
+# La etiqueta `modelo_rf` desapareció: el RandomForest nunca fijó el precio, el
+# número salía de una mediana plana por cliente. Nombrar bien el escalón evita
+# que la mesa atribuya a un modelo lo que es historia del propio cliente.
+_BENCHMARK_SOURCE_LABELS = {
+    "cliente_ajustado": "Cliente · ajustado por ticket",
+    "cliente_pool": "Cliente · elasticidad típica",
+    "cliente_mediana": "Cliente · mediana histórica",
+    "cartera": "Cartera",
+    "fallback_default": "Genérico (sin datos)",
+}
+
+
+def _benchmark_source_label(source: Any) -> Any:
+    return _BENCHMARK_SOURCE_LABELS.get(str(source or ""), source or "")
+
+
+def _trend_label(trend: Any) -> str:
+    if not isinstance(trend, dict):
+        return ""
+    direction = str(trend.get("direction") or "")
+    return "" if direction == "sin_datos" else direction
+
+
 def build_pricing_workbook(payload: dict) -> bytes:
     """Construye una hoja ``Cotizador`` con inputs, resultado y sustento."""
     client = payload.get("client") or {}
@@ -156,7 +179,11 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Probabilidad de aceptación", result.get("probability"), '0.0%'),
         ("Confianza", result.get("confidence"), '0.0%'),
         ("Benchmark (bps)", result.get("benchmark"), '0.0'),
-        ("Fuente benchmark", result.get("benchmark_source"), None),
+        ("Fuente benchmark", _benchmark_source_label(result.get("benchmark_source")), None),
+        ("Tendencia del cliente", _trend_label(result.get("trend")), None),
+        ("Tendencia (bps/mes)", _at(result, "trend", "bps_per_month"), '0.0'),
+        ("Meses observados", _at(result, "trend", "months"), '0.0'),
+        ("Confianza de la tendencia", _at(result, "trend", "confidence"), None),
         ("Fuente aceptación", result.get("acceptance_source"), None),
         ("Transacciones del cliente", _at(result, "client_data_points", "transactions"), '#,##0'),
         ("Cotizaciones etiquetadas", _at(result, "client_data_points", "labeled_quotes"), '#,##0'),

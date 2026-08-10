@@ -23,6 +23,7 @@ from kyo.ai.infrastructure.local_provider import configure_environment
 
 # Importar routers
 from kyo.ai.presentation import api as ai_api
+from kyo.agenda.presentation import api as agenda_api
 from kyo.forecasting.presentation import api as forecasting_api
 from kyo.market.presentation import market_api
 from kyo.operations.presentation import api as operations_api
@@ -97,6 +98,7 @@ app.include_router(quotes_api.router)
 app.include_router(reports_api.router)
 app.include_router(pricing_api.router)
 app.include_router(ai_api.router)
+app.include_router(agenda_api.router)
 
 @app.get("/api/health")
 async def health():

@@ -100,6 +100,18 @@ def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
 def _background_phase(result: dict) -> None:
     cl, tx, clf, prof = result["clean"], result["tx"], result["clf"], result["prof"]
 
+    # Benchmark condicionado por ticket. Va ANTES del RandomForest: es barato
+    # (groupby + OLS por cliente) y es lo que fija el precio, mientras que el
+    # bosque quedó como diagnóstico. Entrenarlo primero haría esperar a la mesa
+    # por un modelo que no interviene en la cotización.
+    try:
+        from kyo.pricing.application.benchmark import build_benchmark_index
+        app_state.benchmark_index = build_benchmark_index(cl.df)
+        logger.info(f"[pipeline] benchmark index clients={len(app_state.benchmark_index)}")
+    except Exception:
+        logger.exception("[pipeline] benchmark index failed")
+        app_state.benchmark_index = {}
+
     # ML
     try:
         app_state.model_status = ModelStatus.TRAINING
@@ -114,6 +126,16 @@ def _background_phase(result: dict) -> None:
     except Exception:
         logger.exception("[pipeline] ML training failed")
         app_state.model_status = ModelStatus.FAILED
+
+    # Benchmark condicionado por ticket. Debe construirse antes del refit de
+    # aceptación, que lo consume para valorar cada quote a su propio volumen.
+    try:
+        from kyo.pricing.application.benchmark import build_benchmark_index
+        app_state.benchmark_index = build_benchmark_index(cl.df)
+        logger.info(f"[pipeline] benchmark index clients={len(app_state.benchmark_index)}")
+    except Exception:
+        logger.exception("[pipeline] benchmark index failed")
+        app_state.benchmark_index = {}
 
     # Recalibrar el modelo de aceptación con el estado ya actualizado.
     _refit_acceptance()
@@ -152,6 +174,7 @@ def _refit_acceptance() -> None:
             quotes,
             client_median_lookup=mr.get("client_median_lookup", {}),
             portfolio_median=mr.get("portfolio_median_spread", 20.0),
+            benchmark_index=app_state.benchmark_index,
         )
         app_state.acceptance_state = state
         logger.info(f"[pipeline] acceptance refit mode={state.get('mode')} "

@@ -18,6 +18,7 @@ const TX_SCHEMA_OPTIONS = [
   { value: "banca_empresa", label: "Banca Empresa" },
   { value: "banca_corpo", label: "Banca Corpo" },
   { value: "banca_negocio", label: "Banca Negocio" },
+  { value: "banca_negocio_real_estate", label: "Real Estate" },
   { value: "banca_institucional", label: "Banca Institucional" },
   { value: "empresa_corporativa", label: "Empresa / Corpo (genérico)" },
 ];
@@ -28,6 +29,7 @@ const CONSOLIDATION_PORTFOLIOS = [
   { value: "institucional", label: "Institucional" },
   { value: "vpc", label: "VPC" },
   { value: "banca_negocio", label: "Banca Negocio" },
+  { value: "real_estate", label: "Real Estate" },
   { value: "otra", label: "Otra" },
 ];
 
@@ -37,6 +39,7 @@ const CALENDAR_MODEL_COLUMNS = ["prob_logreg", "prob_gradient_boosting", "prob_e
 
 function inferPortfolioType(filename) {
   const name = String(filename || "").toLowerCase();
+  if (name.includes("real") && name.includes("estate")) return "real_estate";
   if (name.includes("vpc")) return "vpc";
   if (name.includes("corpo")) return "corpo";
   if (name.includes("negocio")) return "banca_negocio";
@@ -46,6 +49,7 @@ function inferPortfolioType(filename) {
 }
 
 function txSchemaLabel(schema) {
+  if (schema === "banca_negocio_real_estate") return "Real Estate";
   if (schema === "banca_negocio") return "Banca Negocio";
   if (schema === "banca_empresa") return "Banca Empresa";
   if (schema === "banca_corpo") return "Banca Corpo";
@@ -377,7 +381,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     setConsolidationResult(null);
   }, []);
 
-  const downloadConsolidated = useCbDS(async () => {
+  const downloadConsolidated = useCbDS(async (activate = false) => {
     if (!consolidationFiles.length) return;
     setConsolidating(true);
     setUploadError(null);
@@ -390,6 +394,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         form.append("portfolio_types", entry.portfolioType);
         form.append("schemas", entry.schema);
       });
+      form.append("activate", activate ? "true" : "false");
       const response = await fetch("/api/data/consolidate", { method: "POST", body: form });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
@@ -407,21 +412,39 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         duplicates: Number(response.headers.get("X-Duplicates-Removed") || 0),
         clients: Number(response.headers.get("X-Unique-Clients") || 0),
       };
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      setTimeout(() => {
-        URL.revokeObjectURL(url);
-        anchor.remove();
-      }, 0);
+      if (!activate) {
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        setTimeout(() => {
+          URL.revokeObjectURL(url);
+          anchor.remove();
+        }, 0);
+      }
       setConsolidationResult(result);
+      if (activate) {
+        let ready = null;
+        for (let i = 0; i < 600; i++) {
+          const status = await fetch("/api/data/upload-status").then(r => r.json()).catch(() => ({}));
+          if (status.status === "ready") { ready = status; break; }
+          if (status.status === "error") throw new Error(status.error || "No se pudo activar el consolidado.");
+          await new Promise(resolve => setTimeout(resolve, 600));
+        }
+        if (!ready) throw new Error("El consolidado se creó, pero su activación tardó demasiado.");
+        const state = await fetch("/api/data/state").then(r => r.json());
+        window.KYO.dataStore.applyBackendState(state);
+        if (window.KYO.clearEngineCaches) window.KYO.clearEngineCaches();
+        window.dispatchEvent(new CustomEvent("kyo:data-updated", { detail: state }));
+        setDataMode("uploaded");
+      }
       const hasVpc = consolidationFiles.some(entry => entry.portfolioType === "vpc");
       setUploadSuccess(
         `${filename} · ${result.rows.toLocaleString()} ` +
-        (hasVpc ? "clientes consolidados" : "operaciones consolidadas")
+        (hasVpc ? "clientes consolidados" : "operaciones consolidadas") +
+        (activate ? " · dataset activo" : "")
       );
       setTimeout(() => setUploadSuccess(null), 5000);
     } catch (error) {
@@ -483,8 +506,10 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const txColumnsCorpo = [...txCommon, "DOC / RUC", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "SECTORISTA", "STRUCTURE", "TYPOLOGY_GROUP", "Trader Cartera Actual"];
   const txColumnsInstitucional = [...txCommon, "OFICINA", "Cód Murex", "Cód Told", "Ticket", "Nivel 1", "Nivel 2", "Sectorista", "STRUCTURE"];
   const txColumnsNegocio = ["Fecha Laboral", "Nombre Cliente", "DOC / RUC", "CU", "Moneda", "Tipo Ope", "Canal", "Canal de Atención", "Ticket", "Spread", "Volumen USD", "ROF", "USD/PEN", "USD/PENTR", "DIV/USD", "DIV/USDTR", "Volumen DIV", "Trader", "Nivel 1", "Nivel 2", "Nivel 3", "Ejecutivo", "Cód Murex", "Num Ope", "Fecha CAM", "Hora", "Tipo Transacción"];
+  const txColumnsNegocioRealEstate = ["FECLABORAL", "Dia", "Año", "Mes", "AñoMes", "Semana", "Día de sem", "SECTORISTA", "CLIENTE", "GRUPO ECONOMICO", "CODUNICO", "NUM_DOC", "TICKET", "CANGEN", "CANAL", "TIPO_OP", "UTILIDAD", "MONTO_USD", "MONEDA", "CODOPERACION", "NUM_OP", "PRODUCTO", "SPREAD", "FLAG"];
   const txColumns = ({
     banca_negocio: txColumnsNegocio,
+    banca_negocio_real_estate: txColumnsNegocioRealEstate,
     banca_corpo: txColumnsCorpo,
     banca_institucional: txColumnsInstitucional,
     banca_empresa: txColumnsEmpresa,
@@ -689,13 +714,18 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               <div style={{ padding: "16px 20px", borderTop: "1px solid var(--line)", background: "var(--surface-2)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                 <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
                   {consolidationFiles.length
-                    ? `${consolidationFiles.length} archivo${consolidationFiles.length === 1 ? "" : "s"} listo${consolidationFiles.length === 1 ? "" : "s"} · se conservará el origen y tipo de cartera · archivos grandes pueden tardar unos minutos`
-                    : "El consolidado no modifica el dataset activo de Human Edge."}
+                    ? `${consolidationFiles.length} archivo${consolidationFiles.length === 1 ? "" : "s"} listo${consolidationFiles.length === 1 ? "" : "s"} · cada perfil conserva su propia cartera`
+                    : "Agrega los detalles que quieras homologar o cargar por separado."}
                 </div>
-                <button onClick={downloadConsolidated} disabled={!consolidationFiles.length || consolidating} style={{ height: 40, padding: "0 17px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 8, background: "var(--green-700)", border: "1px solid var(--green-700)", color: "#fff", fontSize: 12.8, fontWeight: 850, opacity: !consolidationFiles.length || consolidating ? .5 : 1 }}>
-                  <Icon name={consolidating ? "refresh" : "download"} size={16} strokeWidth={2.2} />
-                  {consolidating ? "Consolidando…" : "Descargar consolidado"}
-                </button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button onClick={() => downloadConsolidated(false)} disabled={!consolidationFiles.length || consolidating} style={{ height: 40, padding: "0 14px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 8, background: "var(--surface)", border: "1px solid var(--green-700)", color: "var(--green-700)", fontSize: 12.8, fontWeight: 850, opacity: !consolidationFiles.length || consolidating ? .5 : 1 }}>
+                    <Icon name="download" size={16} strokeWidth={2.2} />Descargar
+                  </button>
+                  <button onClick={() => downloadConsolidated(true)} disabled={!consolidationFiles.length || consolidating} style={{ height: 40, padding: "0 17px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 8, background: "var(--green-700)", border: "1px solid var(--green-700)", color: "#fff", fontSize: 12.8, fontWeight: 850, opacity: !consolidationFiles.length || consolidating ? .5 : 1 }}>
+                    <Icon name={consolidating ? "refresh" : "check"} size={16} strokeWidth={2.2} />
+                    {consolidating ? "Consolidando…" : "Consolidar y usar"}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -910,6 +940,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                   "Lee cada Excel o CSV por separado.",
                   "Homologa encabezados y formatos.",
                   "Conserva solo operaciones de Canal = MD.",
+                  "Real Estate conserva su perfil propio y usa Grupo Económico como cliente principal.",
                   "Agrega tipo_cartera y archivo_origen.",
                   "Elimina filas exactamente duplicadas.",
                   "Con VPC entrega Consolidado, Operaciones_Unificadas, VPC_Limpia y Resumen.",
@@ -1024,6 +1055,9 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             </button>
             <button onClick={() => downloadTemplate("operations_negocio")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Negocio
+            </button>
+            <button onClick={() => downloadTemplate("banca_negocio_real_estate")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Real Estate
             </button>
             <button onClick={() => downloadTemplate("banca_institucional")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Institucional

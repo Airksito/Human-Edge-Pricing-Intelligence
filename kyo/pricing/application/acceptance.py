@@ -14,11 +14,16 @@ al modo base, idéntico al comportamiento histórico.
 """
 from __future__ import annotations
 
+import logging
 import math
 
 import pandas as pd
 
 from kyo import settings as config
+from kyo.pricing.domain.profile import canonical_cu
+
+
+logger = logging.getLogger(__name__)
 
 _ACCEPT_STATES = {"aceptada", "ejecutado", "negociada"}
 _REJECT_STATES = {"rechazada"}
@@ -49,8 +54,23 @@ def _gap(spread: float, benchmark: float) -> float:
     return float(spread) - float(benchmark or 0.0)
 
 
-def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
-    v = (lookup or {}).get(str(cu)) if cu is not None else None
+def _bench_for(cu, lookup: dict, portfolio_median: float,
+               benchmark_index: dict | None = None,
+               amount_usd=None) -> float:
+    """Benchmark de referencia para el gap de una quote.
+
+    Cuando existe el índice condicionado, cada quote se valora contra el
+    benchmark de SU propio volumen: comparar una operación de 5,000 USD contra
+    la mediana plana del cliente inflaba el gap y sesgaba la calibración.
+    """
+    if benchmark_index and amount_usd is not None:
+        from kyo.pricing.application.benchmark import benchmark_for
+        conditioned = benchmark_for(benchmark_index, canonical_cu(cu) or cu, amount_usd)
+        if conditioned is not None:
+            return conditioned
+
+    canonical = canonical_cu(cu)
+    v = (lookup or {}).get(canonical) if canonical else None
     if v is None:
         v = (lookup or {}).get(cu)
     try:
@@ -59,8 +79,12 @@ def _bench_for(cu, lookup: dict, portfolio_median: float) -> float:
         return float(portfolio_median or 20.0)
 
 
-def _prepare_rows(quotes, lookup, portfolio_median):
+def _prepare_rows(quotes, lookup, portfolio_median, benchmark_index=None):
     """Filas etiquetadas con (label, gap, spread, cu, features crudas)."""
+    lookup = {
+        canonical_cu(key): value for key, value in (lookup or {}).items()
+        if canonical_cu(key)
+    }
     rows = []
     for q in quotes or []:
         y = label_of(q.get("estado"))
@@ -76,9 +100,10 @@ def _prepare_rows(quotes, lookup, portfolio_median):
             continue
         if not math.isfinite(spread):
             continue
-        bench = _bench_for(q.get("cu"), lookup, portfolio_median)
+        bench = _bench_for(q.get("cu"), lookup, portfolio_median,
+                           benchmark_index, q.get("volumen_usd"))
         rows.append({
-            "y": y, "cu": str(q.get("cu")), "spread": spread,
+            "y": y, "cu": canonical_cu(q.get("cu")), "spread": spread,
             "gap": _gap(spread, bench),
             "volumen_usd": q.get("volumen_usd"), "producto": q.get("producto"),
             "tipo": q.get("tipo"), "spread_competidor": q.get("spread_competidor"),
@@ -125,11 +150,13 @@ def _client_offsets(rows, a, b, k):
     return offsets
 
 
-def fit_acceptance_model(quotes, client_median_lookup, portfolio_median) -> dict:
+def fit_acceptance_model(quotes, client_median_lookup, portfolio_median,
+                         benchmark_index=None) -> dict:
     """Devuelve model_state. Nunca lanza."""
     base = {"mode": "heuristica_base", "n_labeled": 0}
     try:
-        rows = _prepare_rows(quotes, client_median_lookup, portfolio_median)
+        rows = _prepare_rows(quotes, client_median_lookup, portfolio_median,
+                             benchmark_index)
         n = len(rows)
         n_pos = sum(r["y"] for r in rows)
         n_neg = n - n_pos
@@ -220,13 +247,89 @@ def acceptance_probability(profile: dict, offer: dict, benchmark: float,
             spread = float(offer.get("proposed_spread", 0.0))
             gap = _gap(spread, benchmark)
             z = state["a"] + state["b"] * gap
-            cu = str(profile.get("cu")) if profile.get("cu") is not None else None
+            cu = canonical_cu(profile.get("cu")) or None
             z += state.get("client_offsets", {}).get(cu, 0.0)
             return _clamp(_sigmoid(z))
     except Exception:
         pass
     from kyo.pricing.domain.service import calculate_acceptance_probability
     return calculate_acceptance_probability(profile, offer, benchmark)
+
+
+def acceptance_probabilities(cases, model_state: dict | None, *,
+                             return_source: bool = False):
+    """Evalua varias ofertas con la misma semantica de ``acceptance_probability``.
+
+    En modo ML arma un unico DataFrame y llama ``predict_proba`` una sola vez.
+    Los otros modos conservan exactamente el evaluador escalar, que ademas es
+    el fallback historico si el pipeline ML no estuviera disponible.
+
+    Cada caso es una tupla ``(profile, offer, benchmark)``.
+    """
+    def result(values, source):
+        return (values, source) if return_source else values
+
+    rows = list(cases or [])
+    if not rows:
+        mode = (model_state or {}).get("mode", "heuristica_base")
+        return result([], mode if mode in {
+            "ml", "heuristica_calibrada", "heuristica_base",
+        } else "heuristica_base")
+
+    state = model_state or {}
+    mode = state.get("mode", "heuristica_base")
+    if mode != "ml":
+        effective_mode = mode if mode in {
+            "heuristica_calibrada", "heuristica_base",
+        } else "heuristica_base"
+        values = [acceptance_probability(profile, offer, benchmark, state)
+                  for profile, offer, benchmark in rows]
+        return result(values, effective_mode)
+
+    try:
+        ml = state.get("ml") or {}
+        pipe = ml.get("pipe")
+        if pipe is None:
+            raise ValueError("no pipe")
+        features = []
+        for _profile, offer, benchmark in rows:
+            spread = float(offer.get("proposed_spread", 0.0))
+            raw = {
+                "gap": _gap(spread, benchmark),
+                "volumen_usd": offer.get("volumen_usd") or offer.get("amount_usd"),
+                "spread_competidor": offer.get("spread_competidor"),
+                "producto": offer.get("producto") or offer.get("product"),
+                "tipo": offer.get("tipo"),
+            }
+            features.append(_row_features(raw, benchmark=benchmark))
+        raw_probabilities = pipe.predict_proba(pd.DataFrame(features))
+        if getattr(raw_probabilities, "ndim", None) != 2:
+            raise ValueError("predict_proba debe devolver una matriz 2-D")
+        if len(raw_probabilities) != len(rows) or raw_probabilities.shape[1] != 2:
+            raise ValueError("predict_proba devolvio una forma inesperada")
+        probabilities = []
+        for raw_row in raw_probabilities:
+            rejected, accepted = (float(raw_row[0]), float(raw_row[1]))
+            if (
+                not math.isfinite(rejected) or not math.isfinite(accepted)
+                or not 0.0 <= rejected <= 1.0
+                or not 0.0 <= accepted <= 1.0
+                or not math.isclose(rejected + accepted, 1.0, abs_tol=1e-6)
+            ):
+                raise ValueError("predict_proba devolvio una probabilidad invalida")
+            probabilities.append(_clamp(accepted))
+        return result(probabilities, "ml")
+    except Exception:
+        # Es el mismo fallback que aplica acceptance_probability cuando falla
+        # _predict_ml, sin reintentar el pipeline una vez por fila.
+        logger.warning(
+            "Fallo la inferencia ML batch de aceptacion; se usa heuristica_base.",
+            exc_info=True,
+        )
+        from kyo.pricing.domain.service import calculate_acceptance_probability
+        values = [calculate_acceptance_probability(profile, offer, benchmark)
+                  for profile, offer, benchmark in rows]
+        return result(values, "heuristica_base")
 
 
 def _predict_ml(profile, offer, benchmark, state):

@@ -16,6 +16,7 @@ logger = logging.getLogger("kyo.clean")
 SCHEMA_AUTO = "auto"
 SCHEMA_EMPRESA = "empresa_corporativa"
 SCHEMA_NEGOCIO = "banca_negocio"
+SCHEMA_NEGOCIO_REAL_ESTATE = "banca_negocio_real_estate"
 SCHEMA_CORPO = "banca_corpo"
 SCHEMA_EMPRESA_DETALLE = "banca_empresa"
 SCHEMA_INSTITUCIONAL = "banca_institucional"
@@ -23,6 +24,7 @@ VALID_SCHEMA_HINTS = {
     SCHEMA_AUTO,
     SCHEMA_EMPRESA,
     SCHEMA_NEGOCIO,
+    SCHEMA_NEGOCIO_REAL_ESTATE,
     SCHEMA_CORPO,
     SCHEMA_EMPRESA_DETALLE,
     SCHEMA_INSTITUCIONAL,
@@ -41,6 +43,12 @@ BANCA_NEGOCIO_MARKERS = {
     "fecha cam", "tipo transaccion", "nivel 1", "nivel 2", "nivel 3",
 }
 
+BANCA_NEGOCIO_REAL_ESTATE_MARKERS = {
+    "feclaboral", "sectorista", "cliente", "grupo economico", "codunico",
+    "num_doc", "cangen", "canal", "tipo_op", "utilidad", "monto_usd",
+    "codoperacion", "num_op", "producto", "spread", "flag",
+}
+
 BANCA_INSTITUCIONAL_MARKERS = {"oficina", "sectorista", "structure"}
 BANCA_CORPO_MARKERS = {"typology_group", "sectorista", "trader cartera actual"}
 BANCA_EMPRESA_MARKERS = {
@@ -57,7 +65,7 @@ def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> Cl
     _validate_schema_hint(requested_schema, detected_schema, schema_confidence, df.columns)
 
     df, missing = _rename_columns(df, warnings)
-    df = _apply_schema_roles(df, detected_schema)
+    df = _apply_schema_roles(df, effective_schema)
     df = _repair_mojibake(df)
     df = _coerce_types(df, warnings)
     df, channel_dropped = _filter_md_channel(df, warnings)
@@ -107,7 +115,12 @@ _MOJIBAKE_MAP = str.maketrans({"¬": "Ñ", "ä": "Ó", "§": "Ú", "¥": "Í", "
 
 
 def _repair_mojibake(df: pd.DataFrame) -> pd.DataFrame:
-    text_cols = [c for c in ("nombre_cliente", "cartera", "ejecutivo") if c in df.columns]
+    text_cols = [
+        c for c in (
+            "nombre_cliente", "grupo_economico", "cliente_legal", "cartera",
+            "ejecutivo",
+        ) if c in df.columns
+    ]
     for col in text_cols:
         df[col] = df[col].apply(lambda v: v.translate(_MOJIBAKE_MAP) if isinstance(v, str) else v)
     return df
@@ -121,6 +134,13 @@ def _column_key(col: object) -> str:
 
 def _detect_schema(columns) -> tuple[str, float]:
     keys = {_column_key(c) for c in columns}
+    real_estate_hits = keys & BANCA_NEGOCIO_REAL_ESTATE_MARKERS
+    if {
+        "grupo economico", "codunico", "monto_usd", "codoperacion"
+    }.issubset(keys) and len(real_estate_hits) >= 8:
+        return SCHEMA_NEGOCIO_REAL_ESTATE, round(
+            len(real_estate_hits) / len(BANCA_NEGOCIO_REAL_ESTATE_MARKERS), 3
+        )
     if len(keys & BANCA_INSTITUCIONAL_MARKERS) >= 3:
         return SCHEMA_INSTITUCIONAL, 1.0
     if (
@@ -160,6 +180,10 @@ def _normalize_schema_hint(schema_hint: str | None) -> str:
         "banca_institucional": SCHEMA_INSTITUCIONAL,
         "negocio": SCHEMA_NEGOCIO,
         "banca_negocio": SCHEMA_NEGOCIO,
+        "negocio_real_estate": SCHEMA_NEGOCIO_REAL_ESTATE,
+        "banca_negocio_real_estate": SCHEMA_NEGOCIO_REAL_ESTATE,
+        "real_estate": SCHEMA_NEGOCIO_REAL_ESTATE,
+        "realestate": SCHEMA_NEGOCIO_REAL_ESTATE,
     }
     if key not in aliases:
         raise ValueError(f"Formato de archivo no soportado: {schema_hint}")
@@ -182,7 +206,10 @@ def _validate_schema_hint(requested_schema: str, detected_schema: str, confidenc
             "El archivo parece ser Banca Negocio, pero se seleccionó Empresa / Corporativa. "
             "Cambia el formato a Auto o Banca Negocio."
         )
-    explicit = {SCHEMA_CORPO, SCHEMA_EMPRESA_DETALLE, SCHEMA_INSTITUCIONAL}
+    explicit = {
+        SCHEMA_CORPO, SCHEMA_EMPRESA_DETALLE, SCHEMA_INSTITUCIONAL,
+        SCHEMA_NEGOCIO_REAL_ESTATE,
+    }
     if requested_schema in explicit and detected_schema != requested_schema:
         raise ValueError(
             f"El archivo parece ser {detected_schema}, pero se seleccionó "
@@ -197,6 +224,24 @@ def _apply_schema_roles(df: pd.DataFrame, schema: str) -> pd.DataFrame:
             df["trader"] = df["ejecutivo"]
         else:
             df["trader"] = df["trader"].where(df["trader"].notna(), df["ejecutivo"])
+    if schema == SCHEMA_NEGOCIO_REAL_ESTATE:
+        # En Real Estate CLIENTE es la sociedad operativa, mientras que el
+        # agrupador comercial principal es GRUPO ECONOMICO. Ambos se conservan.
+        if "nombre_cliente" in df.columns:
+            df["cliente_legal"] = df["nombre_cliente"]
+        if "grupo_economico" in df.columns:
+            df["nombre_cliente"] = df["grupo_economico"]
+        if "ejecutivo" in df.columns:
+            if "trader" not in df.columns:
+                df["trader"] = df["ejecutivo"]
+            else:
+                df["trader"] = df["trader"].where(
+                    df["trader"].notna(), df["ejecutivo"]
+                )
+        if "cartera" not in df.columns:
+            df["cartera"] = "REAL ESTATE"
+        else:
+            df["cartera"] = df["cartera"].fillna("REAL ESTATE")
     return df
 
 
@@ -383,5 +428,3 @@ def _date_range(df: pd.DataFrame) -> tuple[str, str] | None:
     if dates.empty:
         return None
     return (dates.min().date().isoformat(), dates.max().date().isoformat())
-
-
