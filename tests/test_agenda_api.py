@@ -40,9 +40,6 @@ def _payload(**changes):
         "volumeUSD": 250000,
         "notes": "Confirmar monto, documentos; y precio.",
         "location": "Microsoft Teams",
-        "recommendationText": "Contactar antes de la apertura",
-        "recommendationRationale": "Alta probabilidad de operación",
-        "recommendationConfirmed": True,
         "intelligenceSnapshot": {
             "operationProbability": 0.72,
             "pricing": {

@@ -4,14 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
-import json
-import os
 import time
-import urllib.request
 from datetime import datetime, timezone
 from typing import Any
-
-from kyo.ai.infrastructure.local_provider import chat_endpoint, model_name, provider_name
 
 
 EXPORT_COLUMNS = [
@@ -30,14 +25,10 @@ EXPORT_COLUMNS = [
     "racional",
 ]
 
-AI_TIMEOUT = 45
-
-
 def build_tradesense(
     clients: list[dict] | None,
     operations: list[dict] | None = None,
     quotes: list[dict] | None = None,
-    use_ai: bool = True,
 ) -> dict:
     """Build prioritized commercial leads from all currently available Human Edge signals."""
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -48,18 +39,10 @@ def build_tradesense(
     for client in clients:
         leads.extend(_client_leads(client, operations, quotes, now))
     leads = sorted(leads, key=lambda r: (r["priorityRank"], r["score"]), reverse=True)
-    macro = _rule_summary(leads)
-    ai_mode = "rules"
-    if use_ai:
-        ai = local_ai_tradesense_summary(leads[:12])
-        if ai:
-            macro = ai
-            ai_mode = _ai_provider_name()
     return {
         "ok": True,
         "generatedAt": now,
-        "aiMode": ai_mode,
-        "summary": macro,
+        "summary": _rule_summary(leads),
         "leads": leads,
         "counts": {
             "total": len(leads),
@@ -67,7 +50,7 @@ def build_tradesense(
             "p2": len([x for x in leads if x["priority"] == "P2"]),
             "p3": len([x for x in leads if x["priority"] == "P3"]),
         },
-        "warnings": [] if ai_mode != "rules" else ["IA local no disponible; usando scoring comercial trazable."],
+        "warnings": [],
     }
 
 
@@ -128,26 +111,6 @@ def tradesense_export_csv(leads: list[dict]) -> bytes:
     writer.writeheader()
     writer.writerows(rows)
     return buf.getvalue().encode("utf-8-sig")
-
-
-def local_ai_tradesense_summary(leads: list[dict]) -> str | None:
-    if not leads:
-        return None
-    prompt = [
-        "Eres TradeSense, un copiloto comercial para banca corporativa FX.",
-        "Resume prioridades de prospeccion usando solo los leads dados.",
-        "Devuelve 4 bullets en espanol, accionables y ultra concisos.",
-        "",
-        "Leads:",
-    ]
-    for lead in leads[:12]:
-        prompt.append(
-            f"- {lead['priority']} {lead['clientName']} ({lead['trader']}): "
-            f"{lead['summary']} Accion: {lead['recommendedAction']}"
-        )
-    text = "\n".join(prompt)
-    provider = (os.environ.get("HE_AI_PROVIDER") or os.environ.get("KYO_AI_PROVIDER") or "ollama").strip().lower()
-    return _call_groq(text) if provider == "groq" else _call_ollama(text)
 
 
 def _client_leads(client, operations, quotes, now):
@@ -241,63 +204,6 @@ def _rule_summary(leads):
         f"- P3 reactivacion: {counts['P3']} clientes.\n"
         f"- Primer foco: {top['clientName']} — {top['recommendedAction']}"
     )
-
-
-def _call_ollama(prompt: str) -> str | None:
-    payload = {
-        "model": model_name(),
-        "stream": False,
-        "think": False,
-        "options": {"temperature": 0.22, "num_predict": 460},
-        "messages": [
-            {"role": "system", "content": "Responde en espanol, Markdown limpio, tono ejecutivo comercial."},
-            {"role": "user", "content": "/no_think\n" + prompt + "\n/no_think"},
-        ],
-    }
-    data = _http_post_json(chat_endpoint(), payload, timeout=AI_TIMEOUT)
-    message = ((data or {}).get("message") or {})
-    return (message.get("content") or "").strip() or None
-
-
-def _call_groq(prompt: str) -> str | None:
-    key = os.environ.get("GROQ_API_KEY", "").strip()
-    if not key:
-        return None
-    model = os.environ.get("GROQ_MODEL") or os.environ.get("HE_LOCAL_AI_MODEL") or os.environ.get("KYO_LOCAL_AI_MODEL") or "llama-3.3-70b-versatile"
-    payload = {
-        "model": model,
-        "temperature": 0.22,
-        "max_tokens": 420,
-        "messages": [
-            {"role": "system", "content": "Responde en espanol, Markdown limpio, tono ejecutivo comercial."},
-            {"role": "user", "content": prompt},
-        ],
-    }
-    data = _http_post_json(
-        "https://api.groq.com/openai/v1/chat/completions",
-        payload,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    try:
-        return data["choices"][0]["message"]["content"].strip()
-    except Exception:
-        return None
-
-
-def _http_post_json(url: str, payload: dict, headers: dict | None = None, timeout: int = 16) -> dict | None:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    hdrs = {"Content-Type": "application/json"}
-    hdrs.update(headers or {})
-    req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except Exception:
-        return None
-
-
-def _ai_provider_name() -> str:
-    return provider_name()
 
 
 def _num(value: Any, default: float = 0.0) -> float:

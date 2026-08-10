@@ -20,7 +20,6 @@ class TradeSenseRefreshRequest(BaseModel):
     clients: list[dict] | None = None
     operations: list[dict] | None = None
     quotes: list[dict] | None = None
-    useAI: bool = True
 
 
 @router.post("/api/tradesense/refresh")
@@ -32,12 +31,7 @@ async def refresh_tradesense(data: TradeSenseRefreshRequest):
     try:
         from kyo.market.application.tradesense import build_tradesense
 
-        return build_tradesense(
-            clients=clients,
-            operations=operations,
-            quotes=quotes,
-            use_ai=data.useAI,
-        )
+        return build_tradesense(clients=clients, operations=operations, quotes=quotes)
     except Exception as exc:
         raise HTTPException(500, str(exc)) from exc
 

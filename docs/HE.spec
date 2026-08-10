@@ -48,8 +48,6 @@ hiddenimports += [
     'kyo.market.presentation.market_api',
     'kyo.forecasting.application.service',
     'kyo.forecasting.presentation.api',
-    'kyo.ai.infrastructure.local_provider',
-    'kyo.ai.presentation.api',
 ]
 hiddenimports += collect_submodules('kyo')
 hiddenimports = sorted(set(hiddenimports))

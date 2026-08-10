@@ -166,8 +166,6 @@ def _description(item: dict) -> str:
         f"Spread recomendado: {_bps(recommended)}",
         f"Spread agresivo: {_bps(_first(pricing, 'aggressive', 'scenarios.aggressive'))}",
         f"Spread historico / 3M: {_history_line(snapshot)}",
-        f"Recomendacion: {item.get('recommendationText') or 'No disponible'}",
-        f"Sustento: {item.get('recommendationRationale') or 'No disponible'}",
         f"Canal: {item.get('channel') or 'No disponible'}",
         f"Estado de contacto: {item.get('contactState') or 'required'}",
         f"Notas: {item.get('notes') or 'Sin notas'}",

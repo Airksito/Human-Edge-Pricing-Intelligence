@@ -33,8 +33,7 @@ ITEM_COLUMNS = [
     "id", "owner_id", "owner_name", "cu", "client_name", "title", "kind",
     "scheduled_date", "scheduled_time", "all_day", "status", "contact_state",
     "channel", "product", "direction", "currency", "volume_usd", "notes",
-    "location", "intelligence_snapshot", "recommendation_text",
-    "recommendation_rationale", "recommendation_confirmed", "organizer_name",
+    "location", "intelligence_snapshot", "organizer_name",
     "organizer_email", "reminder_minutes", "ics_uid", "sequence",
     "graph_provider", "graph_event_id", "graph_transaction_id", "sync_status",
     "completed_at", "cancelled_at", "created_at", "updated_at",
@@ -45,9 +44,6 @@ _ITEM_PUBLIC = {
     "scheduled_date": "scheduledDate", "scheduled_time": "scheduledTime",
     "all_day": "allDay", "contact_state": "contactState", "volume_usd": "volumeUSD",
     "intelligence_snapshot": "intelligenceSnapshot",
-    "recommendation_text": "recommendationText",
-    "recommendation_rationale": "recommendationRationale",
-    "recommendation_confirmed": "recommendationConfirmed",
     "organizer_name": "organizerName", "organizer_email": "organizerEmail",
     "reminder_minutes": "reminderMinutes", "ics_uid": "icsUid",
     "graph_provider": "graphProvider", "graph_event_id": "graphEventId",
@@ -57,14 +53,23 @@ _ITEM_PUBLIC = {
 }
 
 
+# Columnas del motor generativo retirado: siguen existiendo en bases creadas
+# antes de su eliminación, pero no forman parte del contrato público.
+_RETIRED_ITEM_COLUMNS = {
+    "recommendation_text", "recommendation_rationale", "recommendation_confirmed",
+}
+
+
 def _public_item(row: sqlite3.Row | dict) -> dict:
     raw = dict(row)
     result = {}
     for key, value in raw.items():
+        if key in _RETIRED_ITEM_COLUMNS:
+            continue
         public = _ITEM_PUBLIC.get(key, key)
         if key == "intelligence_snapshot":
             value = _json_load(value)
-        elif key in {"all_day", "recommendation_confirmed"}:
+        elif key == "all_day":
             value = bool(value)
         result[public] = value
     return result
@@ -106,6 +111,7 @@ def _public_contact(row: sqlite3.Row | dict) -> dict:
         "id": raw.get("id"), "ownerId": raw.get("owner_id"),
         "scope": raw.get("scope"), "cu": raw.get("cu"),
         "name": raw.get("name"), "email": raw.get("email"),
+        "phone": raw.get("phone"),
         "role": raw.get("role"), "team": raw.get("team"),
         "createdAt": raw.get("created_at"), "updatedAt": raw.get("updated_at"),
     }
@@ -412,11 +418,11 @@ def create_contact(conn: sqlite3.Connection, row: dict) -> dict:
     contact_id = uuid.uuid4().hex
     conn.execute(
         """INSERT INTO agenda_contacts
-           (id, owner_id, scope, cu, name, email, role, team, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (id, owner_id, scope, cu, name, email, phone, role, team, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             contact_id, row["owner_id"], row["scope"], row.get("cu"), row.get("name"),
-            row.get("email"), row.get("role"), row.get("team"), now, now,
+            row.get("email"), row.get("phone"), row.get("role"), row.get("team"), now, now,
         ),
     )
     conn.commit()
@@ -438,7 +444,7 @@ def list_contacts(conn: sqlite3.Connection, owner_id: str, scope=None, cu=None) 
         params.append(cu)
     rows = conn.execute(
         f"SELECT * FROM agenda_contacts WHERE {' AND '.join(where)} "
-        "ORDER BY scope, COALESCE(name, email, role, team, cu), created_at",
+        "ORDER BY scope, COALESCE(name, email, phone, role, team, cu), created_at",
         params,
     ).fetchall()
     return [_public_contact(row) for row in rows]
@@ -456,7 +462,7 @@ def update_contact(
         return None
     merged = dict(current)
     merged.update(changes)
-    if not any(merged.get(key) for key in ("cu", "name", "email", "role", "team")):
+    if not any(merged.get(key) for key in ("cu", "name", "email", "phone", "role", "team")):
         raise ValidationError("el contacto no puede estar completamente vacio")
     changes = dict(changes)
     changes["updated_at"] = _now()

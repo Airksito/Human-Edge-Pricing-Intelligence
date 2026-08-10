@@ -53,7 +53,7 @@ class AgendaStaticContractTest(unittest.TestCase):
             "Reprogramar",
             "Abrir Cotizador",
             "Guardar y abrir Outlook/Teams",
-            "Confirmar recomendación",
+            "Agregar número",
             "Contactos del cliente",
             "Personas del banco",
         ):
@@ -87,7 +87,7 @@ class AgendaRuntimeContractTest(unittest.TestCase):
 const fs = require('fs'), vm = require('vm');
 const Babel = require('./web/vendor/babel.min.js');
 let source = fs.readFileSync('web/agenda.jsx', 'utf8');
-source += '\nwindow.__agendaTest={AgendaView,AgendaComposer,AgendaStatStrip,agendaDemoItems,agendaExtractHistorical,agendaRecommendation,agendaFinite,agendaLimaNowInput,agendaLimaDateTimeParts,agendaOfferSignature};';
+source += '\nwindow.__agendaTest={AgendaView,AgendaComposer,AgendaStatStrip,agendaDemoItems,agendaExtractHistorical,agendaFinite,agendaLimaNowInput,agendaLimaDateTimeParts,agendaOfferSignature};';
 const React = {
   Fragment: 'fragment',
   createElement(tag, props, ...children) {

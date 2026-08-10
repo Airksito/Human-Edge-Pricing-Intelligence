@@ -1,4 +1,4 @@
-// settings.jsx — Configuración: Seguimiento de negociaciones + Modelo IA
+// settings.jsx — Configuración: Seguimiento de negociaciones + Modelo de aceptación
 const { useState: useStateSt, useEffect: useEffectSt, useCallback: useCbSt } = React;
 
 /* ---- Toggle reutilizable ---- */
@@ -44,110 +44,6 @@ function SettingsSlider({ label, desc, min, max, step, defaultVal, unit }) {
       <div style={{ display: "flex", justifyContent: "space-between", marginTop: 4, fontSize: 10.5, color: "var(--muted-2)" }}>
         <span>{min}{unit}</span><span>{max}{unit}</span>
       </div>
-    </div>
-  );
-}
-
-/* ---- IA local ---- */
-const LOCAL_AI_PHASE_LABEL = {
-  "downloading-ollama": "Descargando Ollama…",
-  "installing-ollama": "Instalando Ollama…",
-  "pulling-model": "Descargando modelo (puede tardar varios minutos)…",
-};
-
-function LocalAIStatusCard() {
-  const [state, setState] = useStateSt(window.KYO.localAiState || {});
-  const [error, setError] = useStateSt("");
-  const [justTriggered, setJustTriggered] = useStateSt(false);
-
-  const load = async () => {
-    try { const next = await window.KYO.loadLocalAiStatus(); setState(next); return next; }
-    catch (e) { setError(e.message || "No se pudo leer la IA local."); }
-  };
-
-  const ready = !!state.ready;
-  const phase = (state.bootstrapPhase && state.bootstrapPhase.phase) || "idle";
-  const phaseDetail = (state.bootstrapPhase && state.bootstrapPhase.detail) || "";
-  const phaseLabel = LOCAL_AI_PHASE_LABEL[phase];
-  const inProgress = !!phaseLabel || justTriggered;
-
-  useEffectSt(() => {
-    const onUpdate = (e) => setState(e.detail || window.KYO.localAiState || {});
-    window.addEventListener("kyo:local-ai-updated", onUpdate);
-    load();
-    return () => window.removeEventListener("kyo:local-ai-updated", onUpdate);
-  }, []);
-
-  // Sondeo en vivo mientras la IA no esté lista (refleja la auto-instalación
-  // que corre en segundo plano en el primer arranque).
-  useEffectSt(() => {
-    if (ready) return;
-    const id = setInterval(load, 3000);
-    return () => clearInterval(id);
-  }, [ready]);
-
-  useEffectSt(() => { if (phaseLabel) setJustTriggered(false); }, [phaseLabel]);
-
-  const trigger = () => {
-    setError(""); setJustTriggered(true);
-    // Dispara la preparación (instala Ollama si falta + baja el modelo). El
-    // progreso se ve por el sondeo de fase; no bloqueamos la UI.
-    window.KYO.bootstrapLocalAi().then(setState).catch(e => { setError(e.message || "No se pudo preparar la IA local."); load(); });
-  };
-
-  return (
-    <div className="card" style={{ padding: 22 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
-        <div>
-          <h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 700 }}>IA local (Ollama)</h3>
-          <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)" }}>
-            Se instala y configura sola en el primer arranque (con internet). Potencia TradeSense y las Notas IA.
-          </p>
-        </div>
-        <span className="pill" style={{ background: ready ? "var(--green-soft)" : inProgress ? "var(--blue-tint)" : "var(--gold-soft)", color: ready ? "var(--green-700)" : inProgress ? "var(--blue)" : "var(--gold-600)" }}>
-          <Icon name={ready ? "check" : "alert"} size={13} strokeWidth={2.2} />{ready ? "Activo" : inProgress ? "Instalando…" : "Pendiente"}
-        </span>
-      </div>
-
-      {inProgress && (
-        <div style={{ marginTop: 14, padding: "11px 14px", borderRadius: 10, background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", display: "flex", alignItems: "center", gap: 10 }}>
-          <span className="spin"><Icon name="refresh" size={15} style={{ color: "var(--blue)" }} /></span>
-          <div style={{ fontSize: 12.5, color: "var(--blue)", fontWeight: 600 }}>
-            {phaseLabel || "Preparando IA local…"}
-            {phaseDetail && phaseDetail !== phaseLabel && <span style={{ display: "block", fontWeight: 400, color: "var(--muted)" }}>{phaseDetail}</span>}
-          </div>
-        </div>
-      )}
-      {phase === "error" && phaseDetail && !inProgress && (
-        <div style={{ marginTop: 12, fontSize: 12.5, color: "var(--reject)" }}>{phaseDetail}</div>
-      )}
-
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginTop: 16 }}>
-        {[
-          ["Modelo", state.model || "qwen3.5:4b"],
-          ["Servidor", state.serverReachable ? "Conectado" : "No conectado"],
-          ["Modelo local", state.modelInstalled ? "Descargado" : "Pendiente"],
-        ].map(([label, value]) => (
-          <div key={label} style={{ padding: 12, border: "1px solid var(--line)", borderRadius: 10, background: "var(--surface-2)" }}>
-            <div style={{ fontSize: 11.5, color: "var(--muted)", marginBottom: 4 }}>{label}</div>
-            <div style={{ fontSize: 13.5, fontWeight: 750 }}>{value}</div>
-          </div>
-        ))}
-      </div>
-
-      {error && <div style={{ marginTop: 10, fontSize: 12.5, color: "var(--reject)" }}>{error}</div>}
-
-      {!ready && (
-        <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-          <button onClick={load} className="ai-link-btn">
-            <Icon name="refresh" size={14} strokeWidth={2} />Verificar
-          </button>
-          <button onClick={trigger} className="ai-primary-btn" disabled={inProgress} style={{ opacity: inProgress ? .72 : 1 }}>
-            {inProgress ? <span className="spin"><Icon name="refresh" size={14} /></span> : <Icon name="download" size={14} strokeWidth={2} />}
-            {inProgress ? "Preparando…" : "Activar IA local ahora"}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -307,7 +203,7 @@ function SettingsView({ navigate, viewParams = {} }) {
   const [activeTab, setActiveTab] = useStateSt(viewParams.tab || "seguimiento");
   const tabs = [
     { id: "seguimiento", label: "Seguimiento", icon: "zap" },
-    { id: "model", label: "Modelo IA", icon: "sparkles" },
+    { id: "model", label: "Modelo", icon: "sliders" },
   ];
 
   React.useEffect(() => setActiveTab(["seguimiento", "model"].includes(viewParams.tab) ? viewParams.tab : "seguimiento"), [viewParams.tab]);
@@ -317,7 +213,7 @@ function SettingsView({ navigate, viewParams = {} }) {
       <div style={{ marginBottom: 22 }}>
         <div className="eyebrow">Configuración</div>
         <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Configuración</h1>
-        <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Seguimiento de negociaciones y ajustes del modelo IA.</p>
+        <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Seguimiento de negociaciones y ajustes del modelo de aceptación.</p>
       </div>
 
       <div style={{ display: "flex", gap: 4, marginBottom: 22, borderBottom: "1px solid var(--line)" }}>
@@ -342,7 +238,6 @@ function SettingsView({ navigate, viewParams = {} }) {
 
       {activeTab === "model" && (
         <div className="fade-up" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <LocalAIStatusCard />
           <div className="card" style={{ padding: "6px 24px" }}>
             <h3 style={{ margin: "18px 0 4px", fontSize: 16, fontWeight: 700 }}>Umbrales de probabilidad</h3>
             <p style={{ margin: "0 0 4px", fontSize: 12.5, color: "var(--muted)" }}>Niveles mínimos para las decisiones del simulador.</p>

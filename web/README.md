@@ -11,8 +11,8 @@ for data upload, pricing, TradeSense, Reporte FX y el calendario predictivo.
 - **Inicio** (`home.jsx`) — dashboard: KPIs, clientes destacados, accesos rápidos, top clientes y contexto de mercado
 - **Reporte FX** (`reports.jsx`) — análisis contra metas comerciales, historial local y exportación
 - **Calendario** (`calendar.jsx`) — vista operativa Día/Semana/Mes: anticipa qué clientes operarán y cuándo (probabilidad por día, filtros con rangos, vistas guardadas, export Excel)
-- **Clientes** (`client.jsx`) — roster + perfil conductual (editable, notas IA, zona de confort de spread) + pronóstico de operación por cliente
-- **Cotizador** (`simulator.jsx`) — deal-ticket → gauge de probabilidad, chip de decisión, spread en 3 tramos, revenue, contraoferta, riesgo de relación; reusa `ActivityHeatmap`/`AINotesSummary` de `client.jsx`
+- **Clientes** (`client.jsx`) — roster + perfil conductual (editable: nombre, sector, segmento y número de contacto; notas del equipo, zona de confort de spread) + pronóstico de operación por cliente
+- **Cotizador** (`simulator.jsx`) — deal-ticket → gauge de probabilidad, chip de decisión, spread en 3 tramos, revenue, contraoferta, riesgo de relación; reusa `ActivityHeatmap` de `client.jsx`
 - **Cotizaciones** (`quotes.jsx`) — captura/seguimiento de cotizaciones con estados
 - **Operaciones** (`operations.jsx`) — vista estilo Excel de transacciones ejecutadas (filtrable, paginada)
 - **Datos / Configuración / Cuenta** (`datasources.jsx` / `settings.jsx` / `account.jsx`) — fuentes de datos, ajustes, cuenta

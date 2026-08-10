@@ -54,6 +54,7 @@ const ICON_PATHS = {
   globe: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM2 12h20M12 2c2.5 2.7 4 6.1 4 10s-1.5 7.3-4 10c-2.5-2.7-4-6.1-4-10s1.5-7.3 4-10Z",
   external: "M15 3h6v6M21 3l-9 9M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5",
   calendar: "M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1ZM4 10h16M8 3v4M16 3v4",
+  phone: "M7.5 3.5h-3a1.5 1.5 0 0 0-1.5 1.6c.4 5.3 3.1 9.9 7.4 12.6 2 1.3 4.3 2.1 6.6 2.3a1.5 1.5 0 0 0 1.5-1.5v-2.6a1.5 1.5 0 0 0-1.3-1.5c-1-.1-1.9-.4-2.8-.7a1.5 1.5 0 0 0-1.6.4l-1 1a12.5 12.5 0 0 1-4.8-4.8l1-1a1.5 1.5 0 0 0 .4-1.6c-.3-.9-.6-1.8-.7-2.8a1.5 1.5 0 0 0-1.2-1.4Z",
 };
 
 function Icon({ name, size = 18, className = "", strokeWidth = 1.7, style }) {
@@ -178,9 +179,9 @@ function Stat({ label, value, sub, color }) {
 }
 
 /* ---------------- Minimal markdown renderer ----------------
-   For local-AI output (TradeSense / notes): headers, bullets,
-   numbered lists and **bold** / *italic* / `code` inline. Renders React nodes
-   directly — no innerHTML. */
+   Para textos generados por reglas (resúmenes TradeSense, notas): headers,
+   bullets, listas numeradas y **negrita** / *cursiva* / `código` inline.
+   Renderiza nodos React directamente — sin innerHTML. */
 function mdInline(text, keyBase) {
   const parts = [];
   let rest = String(text || "");

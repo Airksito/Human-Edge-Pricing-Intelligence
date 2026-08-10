@@ -537,7 +537,7 @@
     recentActivity: [
       { type: "quote", desc: "Cotización Alicorp USD/PEN $2M", time: "Hace 15 min", result: "Aceptada" },
       { type: "sim", desc: "Simulación Ferreycorp Forward 90D", time: "Hace 1h" },
-      { type: "chat", desc: "Escenario IA — Gloria spot", time: "Hace 2h" },
+      { type: "sim", desc: "Simulación Gloria spot", time: "Hace 2h" },
       { type: "quote", desc: "Cotización Belcorp Forward $1.5M", time: "Hace 3h", result: "Negociada" },
       { type: "data", desc: "Carga Excel — Transacciones Mayo", time: "Ayer" },
       { type: "quote", desc: "Cotización Ransa USD/PEN $800K", time: "Ayer", result: "Aceptada" },
@@ -1084,43 +1084,10 @@
   let tradeSenseLeads = [];
   let tradeSenseMeta = {
     generatedAt: null,
-    aiMode: "pending",
     summary: "",
     counts: { total: 0, p1: 0, p2: 0, p3: 0 },
     warnings: [],
   };
-  let localAiState = {
-    provider: "ollama",
-    runtime: "Ollama",
-    model: "qwen3.5:4b",
-    url: "http://localhost:11434",
-    ready: false,
-    serverReachable: false,
-    modelInstalled: false,
-    warnings: [],
-  };
-
-  function applyLocalAiState(state) {
-    localAiState = { ...localAiState, ...(state || {}) };
-    if (window.KYO) window.KYO.localAiState = localAiState;
-    window.dispatchEvent(new CustomEvent("kyo:local-ai-updated", { detail: localAiState }));
-    return localAiState;
-  }
-
-  async function loadLocalAiStatus() {
-    const resp = await fetch("/api/local-ai/status");
-    const data = await resp.json();
-    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo leer la IA local.");
-    return applyLocalAiState(data);
-  }
-
-  async function bootstrapLocalAi() {
-    const resp = await fetch("/api/local-ai/bootstrap", { method: "POST" });
-    const data = await resp.json();
-    if (data.status) applyLocalAiState(data.status);
-    if (!resp.ok || data.ok === false) throw new Error(data.error || "No se pudo preparar la IA local.");
-    return applyLocalAiState(data.status || data);
-  }
 
   /* ---- Engine result cache (localStorage) ----
      TradeSense results survive reloads. Cache is per data mode so demo
@@ -1156,7 +1123,7 @@
       localStorage.removeItem(ENGINE_CACHE_PREFIX + "tradesense");
     } catch (e) { /* noop */ }
     tradeSenseLeads = [];
-    tradeSenseMeta = { generatedAt: null, aiMode: "pending", summary: "", counts: { total: 0, p1: 0, p2: 0, p3: 0 }, warnings: [] };
+    tradeSenseMeta = { generatedAt: null, summary: "", counts: { total: 0, p1: 0, p2: 0, p3: 0 }, warnings: [] };
     if (window.KYO) {
       window.KYO.tradeSenseLeads = tradeSenseLeads;
       window.KYO.tradeSenseMeta = tradeSenseMeta;
@@ -1182,7 +1149,6 @@
     tradeSenseLeads = Array.isArray(state?.leads) ? state.leads : [];
     tradeSenseMeta = {
       generatedAt: state?.generatedAt || null,
-      aiMode: state?.aiMode || "rules",
       summary: state?.summary || "",
       counts: state?.counts || { total: tradeSenseLeads.length, p1: 0, p2: 0, p3: 0 },
       warnings: Array.isArray(state?.warnings) ? state.warnings : [],
@@ -1202,7 +1168,6 @@
       clients: options.clients || tradeSensePayloadClients(),
       operations: options.operations || getVisibleOperations(),
       quotes: options.quotes || getVisibleQuotes(),
-      useAI: options.useAI !== false,
     };
     payload.operations = payload.operations.filter(o => !o.cu || allowed.has(o.cu));
     payload.quotes = payload.quotes.filter(q => !q.cu || allowed.has(q.cu));
@@ -1630,10 +1595,10 @@
   }
 
   async function generateUnifiedLeads() {
-    // Make sure TradeSense state exists server-side (rules only, no quota) and
-    // index TradeSense in the unified store.
+    // Make sure TradeSense state exists server-side and index TradeSense in
+    // the unified store.
     try {
-      await refreshTradeSense({ useAI: false });
+      await refreshTradeSense();
     } catch (e) { /* engine state may already exist server-side */ }
     const resp = await fetch("/api/leads/unified/generate", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
@@ -1690,26 +1655,6 @@
     ].filter(t => allowed.has(t.cu));
   }
 
-  // ---- AI Notes Summary generator ----
-  function generateAINotesSummary(c) {
-    const notes = c.notes || [];
-    if (notes.length === 0) return null;
-    const themes = notes.flatMap(n => n.tags || []);
-    const unique = [...new Set(themes)];
-    const hasPrice = unique.includes("Precio") || unique.includes("Competencia");
-    const hasRel = unique.includes("Relación");
-    const hasUrg = unique.includes("Urgencia");
-    const hasProd = unique.includes("Producto");
-    const parts = [];
-    parts.push(c.name + " presenta un perfil " + c.archInfo.label.toLowerCase() + " con " + notes.length + " notas registradas.");
-    if (hasRel) parts.push("Se destaca la importancia de la relación comercial y la confianza en el equipo de mesa.");
-    if (hasPrice) parts.push("Hay sensibilidad competitiva: el cliente compara activamente con otros bancos.");
-    if (hasUrg) parts.push("La ventana horaria es relevante — prefiere operar temprano en la sesión.");
-    if (hasProd) parts.push("Existe apertura a productos de cobertura cuando se explica el beneficio.");
-    parts.push("Recomendación: " + (c.scores.price >= 70 ? "mantener spreads competitivos y justificar técnicamente." : c.scores.rel >= 75 ? "priorizar continuidad de servicio y ejecución confiable." : "monitorear oportunidades de cross-sell y profundizar la relación."));
-    return parts.join(" ");
-  }
-
   // ---- Per-client reminders (actionable, for the floating panel carousel) ----
   // Combines tracker tasks for the client + behavior-derived actions + recent
   // rejected quotes, into a navigable list of next actions.
@@ -1731,7 +1676,7 @@
       action: "Simular", view: "simulator", cu: c.cu, priority: "high" });
     if (s.rel >= 78) out.push({ id: "R-rel-" + c.cu, icon: "shield", tone: "var(--green-700)",
       title: "Fortalecer la relación", body: "Relación fuerte (" + s.rel + "/100). Agendar revisión y asegurar continuidad de servicio.",
-      action: "Abrir escenario", view: "chat", cu: c.cu, priority: "medium" });
+      action: "Agendar", view: "agenda", cu: c.cu, priority: "medium" });
     if (s.soph >= 80 && (c.productMix?.Forward || 0) < 25) out.push({ id: "R-prod-" + c.cu, icon: "layers", tone: "var(--blue)",
       title: "Proponer cobertura (Forward/NDF)", body: "Cliente sofisticado con bajo uso de forwards. Oportunidad de cross-sell.",
       action: "Simular", view: "simulator", cu: c.cu, priority: "medium" });
@@ -1748,13 +1693,6 @@
 
     return out;
   }
-
-  // Sugerencias de pre-carga del cotizador derivadas de las notas (por CU).
-  // Las llena AINotesSummary cuando el perfil pide /api/ai/notes-summary y las
-  // consume el Simulador para pre-cargar producto/dirección/spread.
-  const _quoteAutofill = {};
-  function setQuoteAutofill(cu, autofill) { if (cu) _quoteAutofill[cu] = autofill || null; }
-  function getQuoteAutofill(cu) { return cu ? (_quoteAutofill[cu] || null) : null; }
 
   // ---- Agenda comercial -------------------------------------------------
   // La agenda siempre pertenece al perfil local estable, no al nombre visible
@@ -1951,16 +1889,13 @@
     clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user,
     REJECTION_REASONS, NOTE_TAGS, operations, allQuotes, dataStore,
     tradeSenseLeads, tradeSenseMeta,
-    localAiState,
-    generateTracker, generateAINotesSummary,
-    setQuoteAutofill, getQuoteAutofill, exportClientProfile, exportPricing,
+    generateTracker, exportClientProfile, exportPricing,
     generateClientReminders,
     saveUserProfile, hasUserProfile, logoutUser, initials, agendaOwner,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
     dbQuoteToClientQuote, syncClientQuotes,
     clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
-    loadLocalAiStatus, bootstrapLocalAi,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
     getBankHierarchyConfig, currentHierarchyFilters, getHierarchyOptions, setActiveHierarchyFilter,

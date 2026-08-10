@@ -31,7 +31,6 @@ class TradeSenseTest(unittest.TestCase):
             [CLIENT],
             operations=[{"cu": CLIENT["cu"]}],
             quotes=[{"cu": CLIENT["cu"], "status": "Rechazada"}],
-            use_ai=False,
         )
         by_priority = {lead["priority"]: lead for lead in result["leads"]}
 
@@ -47,7 +46,7 @@ class TradeSenseTest(unittest.TestCase):
         client = TestClient(app)
         response = client.post(
             "/api/tradesense/refresh",
-            json={"clients": [CLIENT], "operations": [], "quotes": [], "useAI": False},
+            json={"clients": [CLIENT], "operations": [], "quotes": []},
         )
         self.assertEqual(200, response.status_code)
         self.assertTrue(response.json()["ok"])
@@ -55,7 +54,7 @@ class TradeSenseTest(unittest.TestCase):
 
         legacy = client.post(
             "/api/tradesense/refresh",
-            json={"clients": [CLIENT], "marketpulse": [], "useAI": False},
+            json={"clients": [CLIENT], "marketpulse": []},
         )
         self.assertEqual(422, legacy.status_code)
 
