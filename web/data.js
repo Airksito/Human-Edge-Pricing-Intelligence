@@ -480,9 +480,56 @@
     },
   };
 
+  const BANK_HIERARCHY_CONFIG = {
+    "Banca Empresa": [
+      { key: "trader", label: "Trader" },
+      { key: "cartera", label: "Nivel 1" },
+      { key: "level2", label: "Nivel 2" },
+      { key: "level3", label: "Nivel 3" },
+      { key: "ejecutivo", label: "Ejecutivo" },
+      { key: "structure", label: "Structure" },
+    ],
+    "Banca Corporativa": [
+      { key: "trader", label: "Trader" },
+      { key: "cartera", label: "Nivel 1" },
+      { key: "level2", label: "Nivel 2" },
+      { key: "ejecutivo", label: "Sectorista" },
+      { key: "structure", label: "Structure" },
+      { key: "typology_group", label: "Tipología" },
+    ],
+    "Banca Corpo": [
+      { key: "trader", label: "Trader" },
+      { key: "cartera", label: "Nivel 1" },
+      { key: "level2", label: "Nivel 2" },
+      { key: "ejecutivo", label: "Sectorista" },
+      { key: "structure", label: "Structure" },
+      { key: "typology_group", label: "Tipología" },
+    ],
+    "Banca Institucional": [
+      { key: "trader", label: "Trader / Sectorista" },
+      { key: "oficina", label: "Oficina" },
+      { key: "cartera", label: "Nivel 1" },
+      { key: "level2", label: "Nivel 2" },
+      { key: "structure", label: "Structure" },
+    ],
+    "Banca Negocio": [
+      { key: "trader", label: "Trader" },
+      { key: "cartera", label: "Nivel 1" },
+      { key: "level2", label: "Nivel 2" },
+      { key: "level3", label: "Nivel 3" },
+      { key: "ejecutivo", label: "Ejecutivo" },
+    ],
+    "Real Estate": [
+      { key: "trader", label: "Trader / Sectorista" },
+      { key: "grupo_economico", label: "Grupo Económico" },
+      { key: "cliente_legal", label: "Cliente / Proyecto" },
+    ],
+  };
+
   const DEFAULT_USER = {
     name: "", team: "Banca Empresa", position: "Trader", role: "Trader", desk: "Banca Empresa",
-    traderName: "", portfolioName: "", ejecutivoName: "", showOnlyOwn: true,
+    profileId: "", email: "",
+    traderName: "", portfolioName: "", ejecutivoName: "", hierarchyFilters: {}, showOnlyOwn: true,
     stats: { totalQuotes: 847, acceptanceRate: 72, totalRevenue: 2340000, avgSpread: 11.8, clientsAssigned: 8 },
     assignedClients: ["CU-10428","CU-30277","CU-70915","CU-11067"],
     pinnedClients: [],
@@ -497,13 +544,44 @@
     preferences: { language: "es", notifications: true, theme: "light" },
   };
 
+  function makeProfileId() {
+    try {
+      if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") return globalThis.crypto.randomUUID();
+      if (globalThis.crypto && typeof globalThis.crypto.getRandomValues === "function") {
+        const bytes = new Uint8Array(16);
+        globalThis.crypto.getRandomValues(bytes);
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        const hex = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+        return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+      }
+    } catch (_) { /* fall through to the compatibility generator */ }
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, token => {
+      const value = Math.floor(Math.random() * 16);
+      return (token === "x" ? value : (value & 3) | 8).toString(16);
+    });
+  }
+
+  function normalizedProfileId(value) {
+    const text = String(value || "").trim();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)
+      ? text
+      : makeProfileId();
+  }
+
   function loadUserProfile() {
     try {
       const raw = localStorage.getItem("kyo_user_profile");
-      if (!raw) return { ...DEFAULT_USER };
-      return { ...DEFAULT_USER, ...JSON.parse(raw) };
+      if (!raw) return { ...DEFAULT_USER, profileId: makeProfileId() };
+      const parsed = JSON.parse(raw);
+      const profileId = normalizedProfileId(parsed.profileId);
+      const migrated = { ...DEFAULT_USER, ...parsed, profileId, email: String(parsed.email || "").trim() };
+      if (parsed.profileId !== profileId || parsed.email == null) {
+        localStorage.setItem("kyo_user_profile", JSON.stringify({ ...parsed, profileId, email: migrated.email }));
+      }
+      return migrated;
     } catch (_) {
-      return { ...DEFAULT_USER };
+      return { ...DEFAULT_USER, profileId: makeProfileId() };
     }
   }
 
@@ -513,9 +591,15 @@
     const fallbackTrader = TRADERS[0] || "";
     const portfolio = next?.portfolioName != null ? next.portfolioName : next?.traderName;
     const allBooks = portfolio === "__all__";
+    const hierarchyFilters = { ...(next?.hierarchyFilters || {}) };
+    if (portfolio && portfolio !== "__all__") hierarchyFilters.cartera = portfolio;
+    else delete hierarchyFilters.cartera;
+    if (next?.ejecutivoName) hierarchyFilters.ejecutivo = next.ejecutivoName;
     const merged = {
       ...DEFAULT_USER,
       ...next,
+      profileId: normalizedProfileId(next?.profileId || window.KYO?.user?.profileId),
+      email: String(next?.email || "").trim(),
       role: position,
       position,
       desk: team,
@@ -523,10 +607,13 @@
       portfolioName: allBooks ? "__all__" : (portfolio || fallbackTrader),
       traderName: allBooks ? "" : (portfolio || fallbackTrader),
       ejecutivoName: next?.ejecutivoName || "",
+      hierarchyFilters,
       showOnlyOwn: allBooks ? false : next?.showOnlyOwn !== false,
     };
     localStorage.setItem("kyo_user_profile", JSON.stringify({
       name: merged.name,
+      profileId: merged.profileId,
+      email: merged.email,
       team: merged.team,
       position: merged.position,
       role: merged.role,
@@ -534,6 +621,7 @@
       portfolioName: merged.portfolioName,
       traderName: merged.traderName,
       ejecutivoName: merged.ejecutivoName,
+      hierarchyFilters: merged.hierarchyFilters,
       showOnlyOwn: merged.showOnlyOwn,
       assignedClients: merged.assignedClients,
       pinnedClients: merged.pinnedClients,
@@ -560,7 +648,7 @@
     localStorage.removeItem("kyo_data_filename");
     fetch("/api/data/reset", { method: "POST" }).catch(() => {});
     if (window.KYO?.dataStore) window.KYO.dataStore.resetDemo();
-    window.KYO.user = { ...DEFAULT_USER };
+    window.KYO.user = { ...DEFAULT_USER, profileId: makeProfileId() };
     window.dispatchEvent(new CustomEvent("kyo:logout"));
     window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: window.KYO.user }));
     return window.KYO.user;
@@ -598,6 +686,41 @@
 
   function getPortfolioOptions() {
     return getCarteraCatalog().map(c => c.cartera);
+  }
+
+  function getBankHierarchyConfig(team) {
+    const selectedTeam = team || window.KYO?.user?.team || window.KYO?.user?.desk || DEFAULT_USER.team;
+    return BANK_HIERARCHY_CONFIG[selectedTeam] || BANK_HIERARCHY_CONFIG["Banca Empresa"];
+  }
+
+  function hierarchyValue(client, field) {
+    if (field === "trader") return clientTrader(client);
+    if (field === "cartera") return clientCartera(client);
+    return String(client?.[field] || "").trim();
+  }
+
+  function currentHierarchyFilters() {
+    const u = window.KYO?.user || user;
+    const filters = { ...(u.hierarchyFilters || {}) };
+    const portfolio = String(u.portfolioName || u.traderName || "").trim();
+    if (portfolio && portfolio !== "__all__") filters.cartera = portfolio;
+    else delete filters.cartera;
+    if (u.ejecutivoName) filters.ejecutivo = String(u.ejecutivoName);
+    return filters;
+  }
+
+  function getHierarchyOptions(field, selectedFilters, team) {
+    const config = getBankHierarchyConfig(team);
+    const targetIndex = config.findIndex(item => item.key === field);
+    if (targetIndex < 0) return [];
+    const filters = selectedFilters || currentHierarchyFilters();
+    let candidates = allCurrentClients();
+    config.slice(0, targetIndex).forEach(item => {
+      const selected = String(filters[item.key] || "").trim().toLowerCase();
+      if (selected) candidates = candidates.filter(client => hierarchyValue(client, item.key).toLowerCase() === selected);
+    });
+    return [...new Set(candidates.map(client => hierarchyValue(client, field)).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b));
   }
 
   function getEjecutivoOptions(cartera) {
@@ -651,6 +774,7 @@
       portfolioName: portfolio,
       traderName: portfolio === "__all__" ? "" : portfolio,
       ejecutivoName: "", // changing cartera resets the ejecutivo sub-filter
+      hierarchyFilters: portfolio === "__all__" ? {} : { cartera: portfolio },
       showOnlyOwn: portfolio !== "__all__",
     });
     window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
@@ -658,28 +782,45 @@
   }
 
   function setActiveEjecutivo(name) {
-    const saved = saveUserProfile({ ...window.KYO.user, ejecutivoName: name || "" });
+    const hierarchyFilters = { ...currentHierarchyFilters(), ejecutivo: name || "" };
+    if (!name) delete hierarchyFilters.ejecutivo;
+    const saved = saveUserProfile({ ...window.KYO.user, ejecutivoName: name || "", hierarchyFilters });
+    window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
+    return saved;
+  }
+
+  function setActiveHierarchyFilter(field, value) {
+    const config = getBankHierarchyConfig();
+    const index = config.findIndex(item => item.key === field);
+    const filters = { ...currentHierarchyFilters() };
+    if (value) filters[field] = value;
+    else delete filters[field];
+    if (index >= 0) config.slice(index + 1).forEach(item => delete filters[item.key]);
+    const cartera = filters.cartera || "__all__";
+    const saved = saveUserProfile({
+      ...window.KYO.user,
+      hierarchyFilters: filters,
+      portfolioName: cartera,
+      traderName: cartera === "__all__" ? "" : cartera,
+      ejecutivoName: filters.ejecutivo || "",
+      showOnlyOwn: Object.keys(filters).length > 0,
+    });
     window.dispatchEvent(new CustomEvent("kyo:user-updated", { detail: saved }));
     return saved;
   }
 
   function getVisibleClients() {
-    const cartera = currentTraderName(); // "" cuando es __all__
-    const ejecutivo = currentEjecutivoName();
+    const filters = currentHierarchyFilters();
+    const config = getBankHierarchyConfig();
     let visible = allCurrentClients();
-    if (showOnlyOwnBook() && cartera) {
-      visible = visible.filter(c => clientCartera(c).toLowerCase() === cartera.toLowerCase());
-    }
-    if (ejecutivo) {
-      // Guard contra ejecutivo obsoleto: si el ejecutivo activo no existe en el
-      // libro actual (quedó de una sesión/demo previa), NO filtres a vacío
-      // —ignóralo— para no esconder clientes ni cotizaciones sin que el usuario
-      // pueda limpiarlo (el selector se oculta cuando no hay ejecutivos).
-      const ejeLc = ejecutivo.toLowerCase();
-      if (visible.some(c => String(c.ejecutivo || "").toLowerCase() === ejeLc)) {
-        visible = visible.filter(c => String(c.ejecutivo || "").toLowerCase() === ejeLc);
+    config.forEach(item => {
+      const selected = String(filters[item.key] || "").trim().toLowerCase();
+      if (!selected) return;
+      // Ignore stale filters left by another dataset instead of hiding all data.
+      if (visible.some(client => hierarchyValue(client, item.key).toLowerCase() === selected)) {
+        visible = visible.filter(client => hierarchyValue(client, item.key).toLowerCase() === selected);
       }
-    }
+    });
     const pins = new Set((window.KYO?.user?.pinnedClients || user.pinnedClients || []));
     return [...visible].sort((a, b) => {
       const ap = pins.has(a.cu) ? 1 : 0;
@@ -1148,29 +1289,138 @@
     return data.clients.filter(r => allowed.has(r.cu));
   }
 
+  function calendarRequestAnchor(view, dateIso) {
+    const raw = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || ""))
+      ? String(dateIso).slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    if (view === "month") return raw.slice(0, 7) + "-01";
+    const date = new Date(raw + "T00:00:00");
+    date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+    return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+  }
+
+  function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function isValidCalendarPayload(data) {
+    if (!isRecord(data) || data.ok !== true || !isRecord(data.days)) return false;
+    return Object.entries(data.days).every(([iso, rows]) => (
+      /^\d{4}-\d{2}-\d{2}$/.test(iso)
+      && Array.isArray(rows)
+      && rows.every(row => isRecord(row))
+    ));
+  }
+
   /* ---- Calendario predictivo (semanal Lun–Vie / mensual) ----
      GET /api/featured/calendar?view=week|month&date=ISO. Devuelve, por cada día
-     hábil, los clientes con P(opera ese día) ≥ 0.5. Cache por vista+ancla+modo
-     porque el cálculo mensual recorre todo el libro. */
+     hábil, los clientes con P(opera ese día) ≥ 0.4. La clave mensual usa
+     YYYY-MM y la semanal el lunes, para que cambiar la selección local no vuelva
+     a ejecutar el mismo cálculo del backend. */
   async function loadFeaturedCalendar(view = "week", dateIso) {
     if (dataStore.mode !== "uploaded") {
       return { ok: false, view, days: {}, demo: true };
     }
-    const anchor = dateIso || new Date().toISOString().slice(0, 10);
+    const safeView = view === "month" ? "month" : "week";
+    const anchor = calendarRequestAnchor(safeView, dateIso);
     const cache = (window.KYO.calendarCache = window.KYO.calendarCache || {});
-    const key = view + ":" + anchor + ":" + (dataStore.mode || "demo");
+    const period = safeView === "month" ? anchor.slice(0, 7) : anchor;
+    const key = safeView + ":" + period + ":" + (dataStore.mode || "demo");
     if (cache[key]) return cache[key];
-    const qs = new URLSearchParams({ view });
+    const qs = new URLSearchParams({ view: safeView });
     qs.set("date", anchor);
     qs.set("threshold", "0.4");
     const resp = await fetch("/api/featured/calendar?" + qs.toString());
-    const data = await resp.json();
-    if (!data || data.ok === false) {
-      if (data && data.status === "no_data") return { ok: false, view, days: {}, status: "no_data" };
-      throw new Error((data && data.error) || "Calendario no disponible.");
+    if (!resp.ok) {
+      const failure = await resp.json().catch(error => {
+        if (error && error.name === "AbortError") throw error;
+        return null;
+      });
+      const detail = failure && (failure.detail || failure.error);
+      throw new Error(detail || "Calendario no disponible (HTTP " + (resp.status || "error") + ").");
+    }
+    const data = await resp.json().catch(error => {
+      if (error && error.name === "AbortError") throw error;
+      return null;
+    });
+    if (!isValidCalendarPayload(data)) {
+      throw new Error((data && (data.detail || data.error)) || "Respuesta inválida del Calendario.");
     }
     cache[key] = data;
     return data;
+  }
+
+  function isFiniteNumber(value) {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+
+  function isValidPricingResult(result, item) {
+    if (!isRecord(result) || !isRecord(item)) return false;
+    const id = item.id == null ? "" : String(item.id);
+    const cu = item.cu == null ? "" : String(item.cu).trim();
+    if (result.id == null || String(result.id) !== id) return false;
+    if (typeof result.cu !== "string" || result.cu !== cu) return false;
+
+    const numericFields = [
+      "conservative", "recommended", "aggressive", "benchmark",
+      "recommendedProbability", "confidence",
+    ];
+    if (!numericFields.every(field => isFiniteNumber(result[field]))) return false;
+    if (result.conservative <= 0 || result.recommended <= 0
+        || result.aggressive <= 0 || result.benchmark <= 0) return false;
+    if (result.conservative > result.recommended
+        || result.recommended > result.aggressive) return false;
+    if (result.recommendedProbability < 0 || result.recommendedProbability > 1
+        || result.confidence < 0 || result.confidence > 1) return false;
+    if (typeof result.benchmarkSource !== "string" || !result.benchmarkSource.trim()) return false;
+    if (typeof result.acceptanceSource !== "string" || !result.acceptanceSource.trim()) return false;
+    return true;
+  }
+
+  /* Cotizador batch compartido por Calendario. El llamador entrega ofertas ya
+     deduplicadas; este helper solo respeta el límite del endpoint y conserva el
+     orden/ID a través de todos los chunks. Un fallo rechaza la operación completa
+     para que la UI muestre "Resultado no disponible" sin fabricar rangos. */
+  async function simulatePricingBatch(items, options = {}) {
+    const source = Array.isArray(items) ? items : [];
+    if (!source.length) return [];
+    const results = [];
+    for (let start = 0; start < source.length; start += 500) {
+      const chunk = source.slice(start, start + 500);
+      const response = await fetch("/api/pricing/simulate-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: options.signal,
+        body: JSON.stringify({ items: chunk }),
+      });
+      const data = await response.json().catch(error => {
+        if (error && error.name === "AbortError") throw error;
+        return {};
+      });
+      if (!response.ok || !isRecord(data) || data.ok !== true || !Array.isArray(data.results)) {
+        const detail = isRecord(data) && (data.detail || data.error);
+        throw new Error(detail || "Resultado del Cotizador no disponible.");
+      }
+      const expectedIds = chunk.map(item => item && item.id != null ? String(item.id) : "");
+      const expected = new Set(expectedIds);
+      const byId = new Map();
+      const malformedRequest = expected.size !== chunk.length || expectedIds.some(id => !id);
+      const malformedResults = data.results.some(result => {
+        if (!isRecord(result) || result.id == null) return true;
+        const id = String(result.id);
+        if (!expected.has(id) || byId.has(id)) return true;
+        byId.set(id, result);
+        return false;
+      });
+      const invalidContract = !malformedRequest && !malformedResults
+        && chunk.some(item => !isValidPricingResult(byId.get(String(item.id)), item));
+      if (malformedRequest || malformedResults || invalidContract
+          || byId.size !== expected.size || data.results.length !== chunk.length) {
+        throw new Error("Respuesta incompleta o inválida del Cotizador.");
+      }
+      results.push(...expectedIds.map(id => byId.get(id)));
+    }
+    return results;
   }
 
   /* Pronóstico por día para UN cliente (perfil): probabilidad de operar cada día
@@ -1230,10 +1480,32 @@
 
   const CALENDAR_VIEWS_KEY = "kyo_calendar_views";
 
+  function migrateCalendarVisibleColumns(visibleColumns) {
+    if (!visibleColumns || typeof visibleColumns !== "object" || Array.isArray(visibleColumns)) return visibleColumns;
+    const clean = columns => Array.isArray(columns)
+      ? [...new Set(columns.filter(column => typeof column === "string" && column !== "spread"))]
+      : columns;
+    const migrated = { ...visibleColumns };
+    if (Array.isArray(migrated.week)) migrated.week = clean(migrated.week);
+    const monthSource = Array.isArray(migrated.month)
+      ? migrated.month
+      : Array.isArray(migrated.day) ? migrated.day : null;
+    if (monthSource) migrated.month = clean(monthSource);
+    delete migrated.day;
+    return migrated;
+  }
+
   function getSavedCalendarViews() {
     try {
       const rows = JSON.parse(localStorage.getItem(CALENDAR_VIEWS_KEY) || "[]");
-      return Array.isArray(rows) ? rows : [];
+      if (!Array.isArray(rows)) return [];
+      // `day` existió hasta 2026: se conserva la vista del usuario, pero se abre
+      // en Mes. La selección concreta se valida contra el mes al restaurarla.
+      return rows.map(row => ({
+        ...row,
+        view: row && row.view === "week" ? "week" : "month",
+        ...(row && row.visibleColumns ? { visibleColumns: migrateCalendarVisibleColumns(row.visibleColumns) } : {}),
+      }));
     } catch (e) {
       return [];
     }
@@ -1245,6 +1517,11 @@
     const next = {
       ...viewState,
       name,
+      view: viewState && viewState.view === "week" ? "week" : "month",
+      visibleColumns: migrateCalendarVisibleColumns(viewState && viewState.visibleColumns),
+      selectedDays: Array.isArray(viewState && viewState.selectedDays)
+        ? [...new Set(viewState.selectedDays.map(value => String(value).slice(0, 10)))].sort()
+        : [],
       updatedAt: new Date().toISOString(),
     };
     const rows = getSavedCalendarViews().filter(v => String(v.name).toLowerCase() !== name.toLowerCase());
@@ -1478,6 +1755,196 @@
   function setQuoteAutofill(cu, autofill) { if (cu) _quoteAutofill[cu] = autofill || null; }
   function getQuoteAutofill(cu) { return cu ? (_quoteAutofill[cu] || null) : null; }
 
+  // ---- Agenda comercial -------------------------------------------------
+  // La agenda siempre pertenece al perfil local estable, no al nombre visible
+  // (que el usuario puede editar). Todos los helpers consultan al servidor: no
+  // hay cache local que pueda dejar badges o compromisos desactualizados.
+  function agendaOwner() {
+    const current = window.KYO?.user || user || {};
+    const ownerId = normalizedProfileId(current.profileId);
+    if (current.profileId !== ownerId) {
+      current.profileId = ownerId;
+      try {
+        const raw = JSON.parse(localStorage.getItem("kyo_user_profile") || "null");
+        if (raw) localStorage.setItem("kyo_user_profile", JSON.stringify({ ...raw, profileId: ownerId }));
+      } catch (_) { /* an in-memory owner is still valid for this session */ }
+    }
+    return {
+      id: ownerId,
+      ownerId,
+      name: String(current.name || "Usuario Human Edge").trim(),
+      email: String(current.email || "").trim(),
+    };
+  }
+
+  function agendaOwnerId(explicit) {
+    return String(explicit || agendaOwner().ownerId || "").trim();
+  }
+
+  function agendaQuery(params) {
+    const search = new URLSearchParams();
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value == null || value === "") return;
+      search.set(key, typeof value === "boolean" ? String(value) : String(value));
+    });
+    const text = search.toString();
+    return text ? "?" + text : "";
+  }
+
+  async function agendaJsonRequest(path, options = {}) {
+    const fetchOptions = { method: options.method || "GET", signal: options.signal };
+    if (Object.prototype.hasOwnProperty.call(options, "body")) {
+      fetchOptions.headers = { "Content-Type": "application/json" };
+      fetchOptions.body = JSON.stringify(options.body);
+    }
+    const response = await fetch(path, fetchOptions);
+    let data;
+    try { data = await response.json(); }
+    catch (_) { throw new Error("La Agenda devolvió una respuesta inválida."); }
+    if (!response.ok || !data || typeof data !== "object" || Array.isArray(data) || data.ok !== true) {
+      const detail = data && (data.detail || data.error);
+      const message = typeof detail === "string"
+        ? detail
+        : Array.isArray(detail) && detail.length
+          ? detail.map(entry => entry?.msg || String(entry)).join(" · ")
+          : "No se pudo completar la operación de Agenda.";
+      throw new Error(message);
+    }
+    return data;
+  }
+
+  function agendaMutationDone(detail) {
+    window.dispatchEvent(new CustomEvent("kyo:agenda-updated", { detail: detail || {} }));
+    return detail;
+  }
+
+  async function loadAgendaItems(filters = {}) {
+    const date = filters.date ? String(filters.date).slice(0, 10) : "";
+    const query = {
+      ownerId: agendaOwnerId(filters.ownerId),
+      cu: filters.cu == null || filters.cu === "" ? undefined : String(filters.cu),
+      dateFrom: filters.dateFrom || date || undefined,
+      dateTo: filters.dateTo || date || undefined,
+      status: filters.status || undefined,
+      includeCompleted: filters.includeCompleted === true,
+    };
+    return agendaJsonRequest("/api/agenda/items" + agendaQuery(query), { signal: filters.signal });
+  }
+
+  async function loadAgendaItem(id, options = {}) {
+    const itemId = String(id || "").trim();
+    if (!itemId) throw new Error("Falta el identificador del compromiso.");
+    return agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { signal: options.signal });
+  }
+
+  async function createAgendaItem(item = {}, options = {}) {
+    const body = { ...item, ownerId: agendaOwnerId(item.ownerId || options.ownerId) };
+    if (Object.prototype.hasOwnProperty.call(body, "cu") && body.cu != null) body.cu = String(body.cu);
+    const data = await agendaJsonRequest("/api/agenda/items", { method: "POST", body, signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function updateAgendaItem(id, changes = {}, options = {}) {
+    const itemId = String(id || "").trim();
+    if (!itemId) throw new Error("Falta el identificador del compromiso.");
+    const body = { ...changes, ownerId: agendaOwnerId(changes.ownerId || options.ownerId) };
+    if (Object.prototype.hasOwnProperty.call(body, "cu") && body.cu != null) body.cu = String(body.cu);
+    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId), { method: "PATCH", body, signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function cancelAgendaItem(id, options = {}) {
+    const itemId = String(id || "").trim();
+    if (!itemId) throw new Error("Falta el identificador del compromiso.");
+    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { method: "DELETE", signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function addAgendaInteraction(id, interaction = {}, options = {}) {
+    const itemId = String(id || "").trim();
+    if (!itemId) throw new Error("Falta el identificador del compromiso.");
+    const body = { ...interaction, ownerId: agendaOwnerId(interaction.ownerId || options.ownerId) };
+    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + "/interactions", { method: "POST", body, signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function loadAgendaContacts(filters = {}) {
+    return agendaJsonRequest("/api/agenda/contacts" + agendaQuery({
+      ownerId: agendaOwnerId(filters.ownerId),
+      scope: filters.scope || undefined,
+      cu: filters.cu == null || filters.cu === "" ? undefined : String(filters.cu),
+    }), { signal: filters.signal });
+  }
+
+  async function saveAgendaContact(contact = {}, options = {}) {
+    const id = String(contact.id || "").trim();
+    const body = { ...contact, ownerId: agendaOwnerId(contact.ownerId || options.ownerId) };
+    delete body.id;
+    if (Object.prototype.hasOwnProperty.call(body, "cu") && body.cu != null) body.cu = String(body.cu);
+    const path = id ? "/api/agenda/contacts/" + encodeURIComponent(id) : "/api/agenda/contacts";
+    const data = await agendaJsonRequest(path, { method: id ? "PATCH" : "POST", body, signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function deleteAgendaContact(id, options = {}) {
+    const contactId = String(id || "").trim();
+    if (!contactId) throw new Error("Falta el identificador del contacto.");
+    const data = await agendaJsonRequest("/api/agenda/contacts/" + encodeURIComponent(contactId) + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { method: "DELETE", signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function loadAgendaCounts(options = {}) {
+    const data = await agendaJsonRequest("/api/agenda/counts" + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { signal: options.signal });
+    if (!data.counts || typeof data.counts !== "object" || Array.isArray(data.counts)) throw new Error("Los contadores de Agenda son inválidos.");
+    return data;
+  }
+
+  async function exportAgendaIcs(itemOrItems, options = {}) {
+    const rawIds = Array.isArray(itemOrItems)
+      ? itemOrItems
+      : itemOrItems && typeof itemOrItems === "object"
+        ? (itemOrItems.itemIds || [itemOrItems.id])
+        : [itemOrItems];
+    const itemIds = rawIds.map(value => String(value || "").trim()).filter(Boolean);
+    if (!itemIds.length) throw new Error("Selecciona al menos un compromiso para exportar.");
+    const response = await fetch("/api/agenda/export-ics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: options.signal,
+      body: JSON.stringify({ ownerId: agendaOwnerId(options.ownerId), itemIds }),
+    });
+    if (!response.ok) {
+      let detail = {};
+      try { detail = await response.json(); } catch (_) { /* use default */ }
+      const message = detail.detail || detail.error;
+      throw new Error(typeof message === "string" ? message : "No se pudo crear el calendario de Outlook/Teams.");
+    }
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    if (!contentType.includes("text/calendar") && !contentType.includes("application/octet-stream")) {
+      throw new Error("El archivo de calendario recibido es inválido.");
+    }
+    const blob = await response.blob();
+    const disposition = String(response.headers.get("content-disposition") || "");
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    const plain = /filename="?([^";]+)"?/i.exec(disposition);
+    let filename = "agenda-human-edge.ics";
+    try { filename = decodeURIComponent((encoded && encoded[1]) || (plain && plain[1]) || filename); } catch (_) { /* default filename */ }
+    let downloaded = false;
+    if (globalThis.URL && typeof globalThis.URL.createObjectURL === "function" && globalThis.document?.body) {
+      const url = globalThis.URL.createObjectURL(blob);
+      const anchor = globalThis.document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = "none";
+      globalThis.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      globalThis.URL.revokeObjectURL(url);
+      downloaded = true;
+    }
+    return { blob, filename, downloaded };
+  }
+
   window.KYO = {
     brand: BRAND,
     clients, market, fmt, fx, ARCHS, PRODUCTS, CHANNELS, TIPO, TRADERS, user,
@@ -1487,7 +1954,7 @@
     generateTracker, generateAINotesSummary,
     setQuoteAutofill, getQuoteAutofill, exportClientProfile, exportPricing,
     generateClientReminders,
-    saveUserProfile, hasUserProfile, logoutUser, initials,
+    saveUserProfile, hasUserProfile, logoutUser, initials, agendaOwner,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
     dbQuoteToClientQuote, syncClientQuotes,
     clearEngineCaches,
@@ -1495,7 +1962,12 @@
     loadLocalAiStatus, bootstrapLocalAi,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
+    getBankHierarchyConfig, currentHierarchyFilters, getHierarchyOptions, setActiveHierarchyFilter,
     loadFeatured, getVisibleFeatured, loadFeaturedCalendar, getVisibleFeaturedCalendar, loadClientCalendar,
+    simulatePricingBatch,
+    loadAgendaItems, loadAgendaItem, createAgendaItem, updateAgendaItem, cancelAgendaItem,
+    addAgendaInteraction, loadAgendaContacts, saveAgendaContact, deleteAgendaContact,
+    exportAgendaIcs, loadAgendaCounts,
     getSavedCalendarViews, saveCalendarView, deleteCalendarView, exportCalendar,
     loadUnifiedLeads, generateUnifiedLeads, updateUnifiedLead, getVisibleUnifiedLeads,
     featuredCache: {},

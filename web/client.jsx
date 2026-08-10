@@ -1899,6 +1899,110 @@ function ClientSimDash({ c, navigate }) {
   );
 }
 
+function clientAgendaDate(item) {
+  return String(item?.dueDate || item?.scheduledDate || item?.date || "").slice(0, 10);
+}
+
+function clientAgendaTime(item) {
+  return String(item?.dueTime || item?.scheduledTime || "");
+}
+
+function clientAgendaVisual(item) {
+  const status = String(item?.status || "pending").toLowerCase();
+  const contactState = String(item?.contactState || "").toLowerCase();
+  if (["completed", "contacted", "done"].includes(status) || ["contacted", "promise_confirmed", "will_not_operate"].includes(contactState)) return { label: "Contactado", tone: "var(--green-700)", bg: "var(--green-soft)" };
+  const today = new Date();
+  const localToday = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  if (item?.isOverdue || (clientAgendaDate(item) && clientAgendaDate(item) < localToday && !["cancelled", "canceled"].includes(status))) return { label: "Vencido", tone: "var(--reject)", bg: "var(--reject-soft)" };
+  return { label: "Contactar", tone: "var(--blue)", bg: "var(--blue-tint)" };
+}
+
+function ClientAgendaPanel({ c, navigate }) {
+  const [items, setItems] = useStateCl([]);
+  const [loading, setLoading] = useStateCl(true);
+  const [error, setError] = useStateCl("");
+  const [revision, setRevision] = useStateCl(0);
+  const todayDate = (() => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })();
+
+  useEffectCl(() => {
+    const refresh = () => setRevision(value => value + 1);
+    window.addEventListener("kyo:agenda-updated", refresh);
+    return () => window.removeEventListener("kyo:agenda-updated", refresh);
+  }, []);
+
+  useEffectCl(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    if (!window.KYO.loadAgendaItems) {
+      setItems([]);
+      setLoading(false);
+      return () => { cancelled = true; };
+    }
+    window.KYO.loadAgendaItems({ cu: String(c.cu), includeCompleted: true }).then(data => {
+      if (!cancelled) setItems(Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : []);
+    }).catch(loadError => {
+      if (!cancelled) { setItems([]); setError(loadError.message || "No se pudo cargar la Agenda del cliente."); }
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [c.cu, revision]);
+
+  const active = items.filter(item => !["completed", "contacted", "done", "cancelled", "canceled"].includes(String(item.status || "").toLowerCase()));
+  const next = [...active].sort((a, b) => (clientAgendaDate(a) + " " + String(clientAgendaTime(a) || "00:00")).localeCompare(clientAgendaDate(b) + " " + String(clientAgendaTime(b) || "00:00")))[0] || null;
+  const timeline = [...items].sort((a, b) => (clientAgendaDate(b) + " " + clientAgendaTime(b)).localeCompare(clientAgendaDate(a) + " " + clientAgendaTime(a)));
+  const create = () => navigate("agenda", { action: "create", source: "client-profile", cu: String(c.cu), date: todayDate });
+
+  return (
+    <div className="fade-up" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div className="card" style={{ padding: 20, display: "flex", justifyContent: "space-between", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ minWidth: 240, flex: 1 }}>
+          <div className="eyebrow" style={{ marginBottom: 5 }}>Próxima acción comercial</div>
+          {next ? (() => {
+            const visual = clientAgendaVisual(next);
+            return <div style={{ display: "flex", alignItems: "center", gap: 9, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 16 }}>{next.title || "Contactar a " + c.name}</strong>
+              <span className="pill" style={{ background: visual.bg, color: visual.tone, fontSize: 10, padding: "3px 7px", fontWeight: 900 }}>{visual.label}</span>
+              <span className="mono" style={{ color: "var(--muted)", fontSize: 12 }}>{window.KYO.fmt.date(clientAgendaDate(next))}{clientAgendaTime(next) ? " · " + clientAgendaTime(next) : ""}</span>
+            </div>;
+          })() : <div style={{ color: "var(--muted)", fontSize: 13.5 }}>No hay un seguimiento pendiente para este cliente.</div>}
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {next && <button type="button" onClick={() => navigate("agenda", { item: next.id, cu: String(c.cu), date: clientAgendaDate(next) })} style={{ height: 38, padding: "0 13px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--blue)", fontSize: 12.5, fontWeight: 850 }}>Abrir en Agenda</button>}
+          <button type="button" onClick={create} style={{ height: 38, padding: "0 14px", borderRadius: 9, background: "var(--green)", color: "#fff", display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 850 }}><Icon name="calendar" size={14} strokeWidth={2.2} />Agendar contacto</button>
+        </div>
+      </div>
+
+      <div className="card" style={{ padding: 20 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>Timeline de contactos y compromisos</h3>
+          <span className="pill mono" style={{ background: "var(--surface-3)", color: "var(--muted)", fontSize: 10.5, padding: "3px 8px" }}>{items.length}</span>
+        </div>
+        {loading && <div style={{ padding: 16, color: "var(--muted)", fontSize: 13 }}>Cargando Agenda…</div>}
+        {error && <div style={{ padding: 11, borderRadius: 9, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12.5, fontWeight: 700 }}>{error}</div>}
+        {!loading && !error && !timeline.length && <div style={{ padding: 22, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>Aún no se registraron contactos ni compromisos para este CU.</div>}
+        {!loading && timeline.length > 0 && <div style={{ display: "flex", flexDirection: "column" }}>
+          {timeline.map((item, index) => {
+            const visual = clientAgendaVisual(item);
+            const interactions = Array.isArray(item.interactions) ? item.interactions : [];
+            return <button key={item.id} type="button" onClick={() => navigate("agenda", { item: item.id, cu: String(c.cu), date: clientAgendaDate(item) })}
+              style={{ padding: "12px 2px", borderBottom: index < timeline.length - 1 ? "1px solid var(--line-2)" : "none", display: "grid", gridTemplateColumns: "12px minmax(0,1fr) auto", gap: 10, textAlign: "left", alignItems: "start" }}>
+              <span style={{ width: 9, height: 9, marginTop: 5, borderRadius: 99, background: visual.tone }} />
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 13, fontWeight: 850 }}>{item.title || "Seguimiento comercial"}</span>
+                <span style={{ display: "block", marginTop: 3, fontSize: 11.5, color: "var(--muted)" }}>{item.notes || item.latestContact?.notes || (interactions.length ? interactions.length + " interacciones registradas" : "Sin notas")}</span>
+              </span>
+              <span style={{ textAlign: "right" }}>
+                <span className="pill" style={{ background: visual.bg, color: visual.tone, fontSize: 9.5, padding: "2px 6px", fontWeight: 900 }}>{visual.label}</span>
+                <span className="mono" style={{ display: "block", marginTop: 4, fontSize: 10.5, color: "var(--muted)" }}>{window.KYO.fmt.date(clientAgendaDate(item))}{clientAgendaTime(item) ? " · " + clientAgendaTime(item) : ""}</span>
+              </span>
+            </button>;
+          })}
+        </div>}
+      </div>
+    </div>
+  );
+}
+
 /* =========================== PROFILE =========================== */
 function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   const { fmt } = window.KYO;
@@ -1915,7 +2019,7 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   const [, setQuotesSynced] = useStateCl(0);
 
   useEffectCl(() => {
-    setProfileTab(["overview", "sim", "quotes", "notes"].includes(viewParams.tab) ? viewParams.tab : "overview");
+    setProfileTab(["overview", "sim", "quotes", "notes", "agenda"].includes(viewParams.tab) ? viewParams.tab : "overview");
   }, [viewParams.tab, initialC.cu]);
 
   useEffectCl(() => {
@@ -1969,6 +2073,7 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
     { id: "sim", label: "Simulador", icon: "sliders" },
     { id: "quotes", label: "Cotizaciones", icon: "gauge", badge: (c.quotes || []).length + (c.rejectedQuoteNotes || []).length },
     { id: "notes", label: "Notas", icon: "note", badge: notes.length },
+    { id: "agenda", label: "Agenda", icon: "calendar" },
   ];
 
   return (
@@ -2030,6 +2135,9 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
             <button onClick={() => navigate("simulator", { cu: c.cu })} style={{ display: "flex", alignItems: "center", gap: 8, background: "var(--green)", color: "#fff", fontWeight: 700, fontSize: 13.5, padding: "11px 18px", borderRadius: 11, boxShadow: "0 4px 12px rgba(5,190,80,.25)" }}>
               <Icon name="sliders" size={16} strokeWidth={2.2} />Simular precio
+            </button>
+            <button onClick={() => navigate("agenda", { action: "create", source: "client-profile", cu: String(c.cu), date: (() => { const now = new Date(); return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })() })} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", color: "var(--blue)", fontWeight: 750, fontSize: 13, padding: "10px 16px", borderRadius: 11 }}>
+              <Icon name="calendar" size={15} strokeWidth={2.2} />Agendar contacto
             </button>
             <div style={{ display: "flex", gap: 9 }}>
               <button onClick={openNotes} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, background: "var(--surface)", border: "1px solid var(--line)", color: "var(--ink-2)", fontWeight: 700, fontSize: 13.5, padding: "11px 14px", borderRadius: 11 }}>
@@ -2141,6 +2249,8 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
           <NotesTab c={c} notes={notes} onAdd={addNote} initialOpen={notesInitOpen} />
         </div>
       )}
+
+      {profileTab === "agenda" && <ClientAgendaPanel c={c} navigate={navigate} />}
     </div>
   );
 }

@@ -44,7 +44,7 @@ function Logo({ collapsed }) {
   );
 }
 
-function NavItem({ icon, label, active, onClick, badge }) {
+function NavItem({ icon, label, active, onClick, badge, badgeTone, badgeTitle }) {
   return (
     <button onClick={onClick} style={{
       display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left",
@@ -58,7 +58,7 @@ function NavItem({ icon, label, active, onClick, badge }) {
       {active && <span style={{ position: "absolute", left: -12, top: 9, bottom: 9, width: 3, borderRadius: 9, background: "var(--green)" }} />}
       <Icon name={icon} size={19} strokeWidth={active ? 2 : 1.7} />
       <span style={{ flex: 1 }}>{label}</span>
-      {badge != null && <span className="pill mono" style={{ background: active ? "var(--green-soft)" : "var(--surface-3)", color: active ? "var(--green-700)" : "var(--muted)", fontSize: 11, padding: "2px 8px" }}>{badge}</span>}
+      {badge != null && <span className="pill mono" title={badgeTitle} style={{ background: badgeTone === "danger" ? "var(--reject-soft)" : active ? "var(--green-soft)" : "var(--surface-3)", color: badgeTone === "danger" ? "var(--reject)" : active ? "var(--green-700)" : "var(--muted)", fontSize: 11, padding: "2px 8px", whiteSpace: "nowrap" }}>{badge}</span>}
     </button>
   );
 }
@@ -71,19 +71,48 @@ function Sidebar({ view, navigate, insightCount }) {
 
   // Badge de negociaciones pendientes en el item Configuración.
   const [pendingNeg, setPendingNeg] = useStateSh(window.KYO.pendingNegCount || 0);
+  const [agendaCounts, setAgendaCounts] = useStateSh({ pending: 0, overdue: 0 });
   useEffectSh(() => {
     const onUpdate = (e) => setPendingNeg(e.detail || 0);
     window.addEventListener("kyo:pending-neg-updated", onUpdate);
     return () => window.removeEventListener("kyo:pending-neg-updated", onUpdate);
   }, []);
 
+  useEffectSh(() => {
+    let active = true;
+    let request = 0;
+    const refresh = () => {
+      if (!window.KYO.loadAgendaCounts) return;
+      const current = ++request;
+      window.KYO.loadAgendaCounts().then(data => {
+        if (!active || current !== request) return;
+        const counts = data?.counts || data || {};
+        setAgendaCounts({ pending: Number(counts.pending || 0), overdue: Number(counts.overdue || 0) });
+      }).catch(() => { if (active && current === request) setAgendaCounts({ pending: 0, overdue: 0 }); });
+    };
+    refresh();
+    window.addEventListener("kyo:agenda-updated", refresh);
+    window.addEventListener("kyo:user-updated", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("kyo:agenda-updated", refresh);
+      window.removeEventListener("kyo:user-updated", refresh);
+    };
+  }, []);
+
   const nav = [
     { id: "home", icon: "home", label: "Inicio" },
     { id: "clients", icon: "users", label: "Clientes" },
-    { id: "calendar", icon: "calendar", label: "Calendario" },
     { id: "quotes", icon: "doc", label: "Cotizaciones" },
-    { id: "simulator", icon: "gauge", label: "Cotizador", badge: "IA" },
     { id: "reports", icon: "compare", label: "Reporte FX" },
+  ];
+  const agendaBadge = agendaCounts.pending || agendaCounts.overdue
+    ? agendaCounts.pending + (agendaCounts.overdue ? " · " + agendaCounts.overdue + " venc." : "")
+    : undefined;
+  const commercial = [
+    { id: "calendar", icon: "calendar", label: "Calendario", badge: "IA" },
+    { id: "agenda", icon: "clock", label: "Agenda", badge: agendaBadge, badgeTone: agendaCounts.overdue ? "danger" : undefined, badgeTitle: agendaCounts.pending + " pendientes · " + agendaCounts.overdue + " vencidos" },
+    { id: "simulator", icon: "gauge", label: "Cotizador", badge: "IA" },
   ];
   const sec = [
     { id: "data", icon: "database", label: "Datos" },
@@ -95,6 +124,12 @@ function Sidebar({ view, navigate, insightCount }) {
 
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         {nav.map(n => <NavItem key={n.id} {...n} active={view === n.id} onClick={() => navigate(n.id)} />)}
+      </div>
+
+      <div style={{ height: 1, background: "var(--line)", margin: "16px 6px" }} />
+      <div className="eyebrow" style={{ padding: "0 12px 8px", fontSize: 10 }}>Inteligencia comercial</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        {commercial.map(n => <NavItem key={n.id} {...n} active={view === n.id} onClick={() => navigate(n.id)} />)}
       </div>
 
       <div style={{ height: 1, background: "var(--line)", margin: "16px 6px" }} />
@@ -155,17 +190,14 @@ function Ticker() {
    Se propaga a TODA la app (Home, Leads, Clientes, Cotizador)
    vía kyo:user-updated → getVisibleClients(). */
 function PortfolioSelector({ compact }) {
-  const [portfolio, setPortfolio] = useStateSh(window.KYO.currentPortfolioName ? window.KYO.currentPortfolioName() : "");
-  const [ejecutivo, setEjecutivo] = useStateSh(window.KYO.currentEjecutivoName ? window.KYO.currentEjecutivoName() : "");
-  const [options, setOptions] = useStateSh(window.KYO.getPortfolioOptions ? window.KYO.getPortfolioOptions() : []);
-  const [ejecutivos, setEjecutivos] = useStateSh(window.KYO.getEjecutivoOptions ? window.KYO.getEjecutivoOptions() : []);
+  const [filters, setFilters] = useStateSh(window.KYO.currentHierarchyFilters ? window.KYO.currentHierarchyFilters() : {});
+  const [open, setOpen] = useStateSh(false);
+  const [revision, setRevision] = useStateSh(0);
 
   useEffectSh(() => {
     const sync = () => {
-      setPortfolio(window.KYO.currentPortfolioName ? window.KYO.currentPortfolioName() : "");
-      setEjecutivo(window.KYO.currentEjecutivoName ? window.KYO.currentEjecutivoName() : "");
-      setOptions(window.KYO.getPortfolioOptions ? window.KYO.getPortfolioOptions() : []);
-      setEjecutivos(window.KYO.getEjecutivoOptions ? window.KYO.getEjecutivoOptions() : []);
+      setFilters(window.KYO.currentHierarchyFilters ? window.KYO.currentHierarchyFilters() : {});
+      setRevision(value => value + 1);
     };
     window.addEventListener("kyo:user-updated", sync);
     window.addEventListener("kyo:data-updated", sync);
@@ -175,14 +207,14 @@ function PortfolioSelector({ compact }) {
     };
   }, []);
 
-  const change = (value) => {
-    setPortfolio(value);
-    setEjecutivo("");
-    if (window.KYO.setActivePortfolio) window.KYO.setActivePortfolio(value);
-  };
-  const changeEjecutivo = (value) => {
-    setEjecutivo(value);
-    if (window.KYO.setActiveEjecutivo) window.KYO.setActiveEjecutivo(value);
+  const config = window.KYO.getBankHierarchyConfig ? window.KYO.getBankHierarchyConfig() : [{ key: "cartera", label: "Cartera" }];
+  const fields = config.map(item => ({
+    ...item,
+    options: window.KYO.getHierarchyOptions ? window.KYO.getHierarchyOptions(item.key, filters) : [],
+  })).filter(item => item.options.length > 0 || filters[item.key]);
+  const activeCount = fields.filter(item => filters[item.key]).length;
+  const change = (field, value) => {
+    if (window.KYO.setActiveHierarchyFilter) window.KYO.setActiveHierarchyFilter(field, value);
   };
   const selStyle = {
     height: compact ? 34 : 36,
@@ -196,24 +228,39 @@ function PortfolioSelector({ compact }) {
     fontFamily: "var(--font)",
     color: "var(--ink-2)",
   };
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: compact ? 6 : 9 }}>
-      {!compact && <span style={{ fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>Cartera</span>}
-      <select value={portfolio || (options[0] || "")} onChange={e => change(e.target.value)} style={selStyle}>
-        {/* Always offer the full view: after an Excel upload the active demo
-            portfolio may not exist in the real book, and the trader needs a
-            way to see everything and pick their real portfolio. */}
-        <option value="__all__">Todas las carteras</option>
-        {options.map(t => <option key={t} value={t}>{t}</option>)}
+  const controls = fields.map(item => (
+    <label key={item.key} style={{ display: "flex", flexDirection: "column", gap: compact ? 4 : 5, minWidth: 0 }}>
+      {!compact && <span style={{ fontSize: 10.5, color: "var(--muted)", fontWeight: 800, textTransform: "uppercase", letterSpacing: ".04em" }}>{item.label}</span>}
+      <select value={filters[item.key] || ""} onChange={e => change(item.key, e.target.value)} title={item.label} style={{ ...selStyle, minWidth: compact ? 180 : 150, width: "100%", color: filters[item.key] ? "var(--blue)" : "var(--muted)" }}>
+        <option value="">Todos · {item.label}</option>
+        {item.options.map(value => <option key={value} value={value}>{value}</option>)}
       </select>
-      {ejecutivos.length > 0 && (
-        <select value={ejecutivo} onChange={e => changeEjecutivo(e.target.value)} title="Sub-cartera por ejecutivo" style={{ ...selStyle, minWidth: compact ? 120 : 150, color: ejecutivo ? "var(--blue)" : "var(--muted)" }}>
-          <option value="">Todos los ejecutivos</option>
-          {ejecutivos.map(t => <option key={t} value={t}>{t}</option>)}
-        </select>
-      )}
-    </div>
-  );
+    </label>
+  ));
+
+  if (compact) {
+    return (
+      <div style={{ position: "relative" }} data-revision={revision}>
+        <button onClick={() => setOpen(value => !value)} aria-expanded={open} style={{ height: 36, display: "flex", alignItems: "center", gap: 7, padding: "0 11px", borderRadius: 10, border: "1px solid var(--line)", background: activeCount ? "var(--blue-tint)" : "var(--surface)", color: activeCount ? "var(--blue)" : "var(--ink-2)", fontSize: 12.5, fontWeight: 750, whiteSpace: "nowrap" }}>
+          <Icon name="filter" size={14} strokeWidth={2} />Filtros {activeCount ? `(${activeCount})` : ""}
+        </button>
+        {open && (
+          <div className="card fade-up" style={{ position: "absolute", right: 0, top: 42, zIndex: 120, width: 290, padding: 14, display: "flex", flexDirection: "column", gap: 10, boxShadow: "var(--sh-3)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 850 }}>{window.KYO.user?.team || "Perfil de banca"}</div>
+                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>Filtros jerárquicos de la sesión</div>
+              </div>
+              {activeCount > 0 && <button onClick={() => fields.forEach(item => filters[item.key] && change(item.key, ""))} style={{ fontSize: 11.5, color: "var(--blue)", fontWeight: 750 }}>Limpiar</button>}
+            </div>
+            {controls}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return <div style={{ display: "flex", alignItems: "flex-end", gap: 9, flexWrap: "wrap" }} data-revision={revision}>{controls}</div>;
 }
 
 function Topbar({ navigate, onOpenSearch }) {

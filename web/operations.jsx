@@ -29,6 +29,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
   const [filterClient, setFilterClient] = useStateOp("");
   const [filterProduct, setFilterProduct] = useStateOp("");
   const [filterTrader, setFilterTrader] = useStateOp("");
+  const [filterHierarchy, setFilterHierarchy] = useStateOp({});
   const [sortCol, setSortCol] = useStateOp("fecha");
   const [sortDir, setSortDir] = useStateOp("desc");
   const [page, setPage] = useStateOp(0);
@@ -55,6 +56,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
         ...(filterClient && { cu: filterClient }),
         ...(filterProduct && { producto: filterProduct }),
         ...(filterTrader && { trader: filterTrader }),
+        ...Object.fromEntries(Object.entries(filterHierarchy).filter(([, value]) => value)),
         ...(search && { search }),
       });
       const res = await fetch("/api/operations?" + params.toString(), { signal: controller.signal });
@@ -75,12 +77,25 @@ function OperationsView({ navigate, embedded, initialSearch }) {
       serverRequestIdRef.current += 1;
       controller.abort();
     };
-  }, [isUploaded, filterClient, filterProduct, filterTrader, search, page, PAGE_SIZE]);
+  }, [isUploaded, filterClient, filterProduct, filterTrader, filterHierarchy, search, page, PAGE_SIZE]);
 
   // Demo mode: read from window.KYO.operations
   const allDemoOps = window.KYO.getVisibleOperations ? window.KYO.getVisibleOperations() : window.KYO.operations;
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const { PRODUCTS, TRADERS, fmt } = window.KYO;
+  const bankHierarchy = window.KYO.getBankHierarchyConfig ? window.KYO.getBankHierarchyConfig() : [];
+  const hierarchyColumns = bankHierarchy.filter(item => item.key !== "trader" && (filterHierarchy[item.key] || clients.some(client => String(client?.[item.key] || "").trim())));
+  const hierarchyOptions = {};
+  let hierarchyCandidates = filterTrader
+    ? clients.filter(client => String(client?.trader || client?.stats?.mainTrader || "") === filterTrader)
+    : clients;
+  hierarchyColumns.forEach(item => {
+    hierarchyOptions[item.key] = [...new Set(hierarchyCandidates.map(client => String(client?.[item.key] || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const selected = filterHierarchy[item.key];
+    if (selected) hierarchyCandidates = hierarchyCandidates.filter(client => String(client?.[item.key] || "") === selected);
+  });
+  const opGridTemplate = `96px minmax(180px,1.2fr) 100px 90px 70px 110px 80px 80px 100px 90px 120px ${hierarchyColumns.map(() => "minmax(115px,.75fr)").join(" ")} 90px`;
+  const opGridMinWidth = 1260 + hierarchyColumns.length * 125;
 
   const filteredDemo = useMemoOp(() => {
     if (isUploaded) return serverOps;
@@ -92,6 +107,9 @@ function OperationsView({ navigate, embedded, initialSearch }) {
     if (filterClient) r = r.filter(o => o.cu === filterClient);
     if (filterProduct) r = r.filter(o => o.producto === filterProduct);
     if (filterTrader) r = r.filter(o => o.trader === filterTrader);
+    Object.entries(filterHierarchy).forEach(([field, value]) => {
+      if (value) r = r.filter(o => String(o?.[field] || "") === value);
+    });
     r.sort((a, b) => {
       let va, vb;
       if (sortCol === "fecha") { va = a.fechaSort || a.fecha; vb = b.fechaSort || b.fecha; }
@@ -104,7 +122,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
       return 0;
     });
     return r;
-  }, [isUploaded, serverOps, allDemoOps, search, filterClient, filterProduct, filterTrader, sortCol, sortDir]);
+  }, [isUploaded, serverOps, allDemoOps, search, filterClient, filterProduct, filterTrader, filterHierarchy, sortCol, sortDir]);
 
   const totalCount = isUploaded ? serverTotal : filteredDemo.length;
   const totalPages = isUploaded ? serverPages : Math.ceil(filteredDemo.length / PAGE_SIZE);
@@ -176,10 +194,16 @@ function OperationsView({ navigate, embedded, initialSearch }) {
           <option value="">Todos los productos</option>
           {(window.KYO.PRODUCTS || PRODUCTS || ["Spot","Forward","Swap"]).map(p => <option key={p} value={p}>{p}</option>)}
         </select>
-        <select value={filterTrader} onChange={e => { setFilterTrader(e.target.value); setPage(0); }} style={opSelStyle}>
+        <select value={filterTrader} onChange={e => { setFilterTrader(e.target.value); setFilterHierarchy({}); setPage(0); }} style={opSelStyle}>
           <option value="">Todos los traders</option>
           {(window.KYO.TRADERS || TRADERS || []).map(t => <option key={t} value={t}>{t}</option>)}
         </select>
+        {hierarchyColumns.map(item => (
+          <select key={item.key} value={filterHierarchy[item.key] || ""} onChange={e => { const value = e.target.value; const index = hierarchyColumns.findIndex(column => column.key === item.key); setFilterHierarchy(prev => { const next = { ...prev }; if (value) next[item.key] = value; else delete next[item.key]; hierarchyColumns.slice(index + 1).forEach(column => delete next[column.key]); return next; }); setPage(0); }} style={opSelStyle}>
+            <option value="">Todos · {item.label}</option>
+            {(hierarchyOptions[item.key] || []).map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        ))}
       </div>
 
       {/* Loading spinner */}
@@ -198,8 +222,8 @@ function OperationsView({ navigate, embedded, initialSearch }) {
       )}
 
       {/* Table */}
-      {!isLoading && <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "96px 1.2fr 0.7fr 0.55fr 0.45fr 0.65fr 0.6fr 0.6fr 0.65fr 0.5fr 0.55fr 0.45fr", padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
+      {!isLoading && <div className="card" style={{ overflowX: "auto" }}>
+        <div style={{ display: "grid", gridTemplateColumns: opGridTemplate, minWidth: opGridMinWidth, padding: "12px 16px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
           <SortHeader col="fecha" label="Fecha" />
           <SortHeader col="nombre" label="Cliente" />
           <span className="eyebrow" style={{ fontSize: 10.5 }}>CU</span>
@@ -211,6 +235,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Canal</span>
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Ticket</span>
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Trader</span>
+          {hierarchyColumns.map(item => <span key={item.key} className="eyebrow" style={{ fontSize: 10.5 }}>{item.label}</span>)}
           <span className="eyebrow" style={{ fontSize: 10.5 }}>ROF</span>
         </div>
         {pageData.length === 0 ? (
@@ -219,7 +244,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
           </div>
         ) : pageData.map((op, i) => (
           <div key={(op.ticket || op.fecha || i) + ":" + i} style={{
-            display: "grid", gridTemplateColumns: "96px 1.2fr 0.7fr 0.55fr 0.45fr 0.65fr 0.6fr 0.6fr 0.65fr 0.5fr 0.55fr 0.45fr",
+            display: "grid", gridTemplateColumns: opGridTemplate, minWidth: opGridMinWidth,
             alignItems: "center", padding: "10px 16px", gap: 8,
             borderBottom: i < pageData.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s",
           }}
@@ -236,6 +261,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
             <span style={{ fontSize: 11, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.canal || "—"}</span>
             <span className="mono" style={{ fontSize: 11, color: op.ticket && op.ticket !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.ticket && op.ticket !== "0" ? op.ticket : "—"}</span>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>{op.trader}</span>
+            {hierarchyColumns.map(item => <span key={item.key} style={{ fontSize: 11.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={op[item.key] || ""}>{op[item.key] || "—"}</span>)}
             <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{op.rof ? fmt.usd(op.rof) : "—"}</span>
           </div>
         ))}

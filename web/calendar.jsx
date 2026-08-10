@@ -1,5 +1,5 @@
 // calendar.jsx — pagina independiente de Calendario operativo
-const { useMemo: useMemoCal, useState: useStateCal, useEffect: useEffectCal } = React;
+const { useMemo: useMemoCal, useState: useStateCal, useEffect: useEffectCal, useRef: useRefCal } = React;
 
 const CAL_WEEK_DAYS = [
   { key: "mon", label: "Lun", full: "Lunes", idx: 0 },
@@ -39,18 +39,6 @@ const CAL_DEFAULT_FILTERS = {
 };
 
 const CAL_COLUMNS = {
-  day: [
-    { id: "name", label: "Cliente" },
-    { id: "cu", label: "CU" },
-    { id: "ejecutivo", label: "Ejecutivo" },
-    { id: "product", label: "Producto esperado" },
-    { id: "direction", label: "Compra/Venta" },
-    { id: "moneda", label: "Moneda" },
-    { id: "amountUsd", label: "Volumen esperado" },
-    { id: "spread", label: "Spread esperado" },
-    { id: "rof", label: "ROF esperado" },
-    { id: "weekProb", label: "Probabilidad (L-V)" },
-  ],
   week: [
     { id: "date", label: "Fecha" },
     { id: "weekday", label: "Dia" },
@@ -59,12 +47,16 @@ const CAL_COLUMNS = {
     { id: "ejecutivo", label: "Ejecutivo" },
     { id: "product", label: "Producto esperado" },
     { id: "direction", label: "Compra/Venta" },
+    { id: "moneda", label: "Moneda" },
     { id: "amountUsd", label: "Volumen esperado" },
-    { id: "spread", label: "Spread esperado" },
+    { id: "pricingResult", label: "Cotizador" },
+    { id: "historicalSpread", label: "Spread historico / 3M" },
     { id: "rof", label: "ROF esperado" },
-    { id: "probability", label: "Probabilidad" },
+    { id: "probability", label: "Probabilidad de operacion" },
   ],
   month: [
+    { id: "date", label: "Fecha" },
+    { id: "weekday", label: "Dia" },
     { id: "name", label: "Cliente" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
@@ -72,18 +64,50 @@ const CAL_COLUMNS = {
     { id: "direction", label: "Compra/Venta" },
     { id: "moneda", label: "Moneda" },
     { id: "amountUsd", label: "Volumen esperado" },
-    { id: "spread", label: "Spread esperado" },
+    { id: "pricingResult", label: "Cotizador" },
+    { id: "historicalSpread", label: "Spread historico / 3M" },
     { id: "rof", label: "ROF esperado" },
-    { id: "weekProb", label: "Probabilidad (L-V)" },
+    { id: "probability", label: "Probabilidad de operacion" },
   ],
+};
+
+const CAL_PRIMARY_COLUMNS = ["date", "name", "direction", "moneda", "amountUsd", "pricingResult", "historicalSpread"];
+const CAL_COLUMN_WIDTHS = {
+  date: 72,
+  weekday: 92,
+  name: 170,
+  cu: 118,
+  ejecutivo: 150,
+  product: 130,
+  direction: 112,
+  moneda: 90,
+  amountUsd: 126,
+  pricingResult: 222,
+  historicalSpread: 238,
+  rof: 116,
+  probability: 138,
 };
 
 function calDefaultVisibleColumns() {
   return {
-    day: CAL_COLUMNS.day.filter(c => c.id !== "actions").map(c => c.id),
-    week: CAL_COLUMNS.week.filter(c => c.id !== "actions").map(c => c.id),
-    month: CAL_COLUMNS.month.filter(c => c.id !== "actions").map(c => c.id),
+    week: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.week.some(column => column.id === id)),
+    month: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.month.some(column => column.id === id)),
   };
+}
+
+function calVisibleColumnsFor(view, savedColumns) {
+  const safeView = view === "week" ? "week" : "month";
+  if (!Array.isArray(savedColumns)) return calDefaultVisibleColumns()[safeView];
+  const allowed = new Set(CAL_COLUMNS[safeView].map(column => column.id));
+  const migrated = [...new Set(savedColumns)].filter(id => id !== "spread" && allowed.has(id));
+  return migrated.length ? migrated : calDefaultVisibleColumns()[safeView];
+}
+
+function calCompactDate(iso) {
+  if (!calIsValidIso(iso)) return "—";
+  const date = calDate(iso);
+  const months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  return String(date.getDate()).padStart(2, "0") + " " + months[date.getMonth()];
 }
 
 function calIso(d) {
@@ -96,6 +120,68 @@ function calToday() {
 
 function calDate(iso) {
   return new Date(String(iso || calToday()).slice(0, 10) + "T00:00:00");
+}
+
+function calAgendaDate(item) {
+  return String(item?.dueDate || item?.scheduledDate || item?.date || "").slice(0, 10);
+}
+
+function calAgendaTime(item) {
+  return String(item?.dueTime || item?.scheduledTime || "");
+}
+
+function calAgendaStatus(item) {
+  const status = String(item?.status || "pending").toLowerCase();
+  const contactState = String(item?.contactState || "").toLowerCase();
+  if (["completed", "contacted", "done"].includes(status)
+      || ["contacted", "promise_confirmed", "will_not_operate"].includes(contactState)) {
+    return { label: "Contactado", tone: "var(--green-700)", bg: "var(--green-soft)" };
+  }
+  const due = calAgendaDate(item);
+  if (item?.isOverdue || (due && due < calToday() && !["cancelled", "canceled"].includes(status))) {
+    return { label: "Vencido", tone: "var(--reject)", bg: "var(--reject-soft)" };
+  }
+  return { label: "Contactar", tone: "var(--blue)", bg: "var(--blue-tint)" };
+}
+
+function calActiveAgendaItems(items) {
+  return (items || []).filter(item => !["cancelled", "canceled"].includes(String(item?.status || "").toLowerCase()));
+}
+
+function calAgendaByDate(items) {
+  const grouped = {};
+  calActiveAgendaItems(items).forEach(item => {
+    const date = calAgendaDate(item);
+    if (date) (grouped[date] = grouped[date] || []).push(item);
+  });
+  Object.values(grouped).forEach(rows => rows.sort((a, b) => String(calAgendaTime(a) || "00:00").localeCompare(String(calAgendaTime(b) || "00:00"))));
+  return grouped;
+}
+
+function calAgendaByClientDate(items) {
+  const grouped = {};
+  calActiveAgendaItems(items).forEach(item => {
+    const date = calAgendaDate(item);
+    const cu = item?.cu == null ? "" : String(item.cu);
+    if (date && cu) (grouped[date + ":" + cu] = grouped[date + ":" + cu] || []).push(item);
+  });
+  return grouped;
+}
+
+function calAgendaCreateParams(row) {
+  const params = {
+    action: "create",
+    source: "calendar",
+    cu: row?.cu == null ? "" : String(row.cu),
+    date: String(row?.date || "").slice(0, 10),
+    product: row?.product || "",
+    direction: row?.direction || "",
+    currency: row?.moneda || row?.pair || "",
+    volumeUSD: row?.amountUsd == null ? "" : row.amountUsd,
+    spread: row?.pricing?.recommended == null ? "" : row.pricing.recommended,
+    operationProbability: Number.isFinite(Number(row?.probability)) && Number(row.probability) >= 0 && Number(row.probability) <= 1 ? Number(row.probability) : "",
+  };
+  return Object.fromEntries(Object.entries(params).filter(([, value]) => value != null && value !== ""));
 }
 
 function calWeekStart(iso) {
@@ -126,6 +212,55 @@ function calMonthIsos(anchor) {
   return out;
 }
 
+function calMonthKey(iso) {
+  return /^\d{4}-\d{2}/.test(String(iso || "")) ? String(iso).slice(0, 7) : calToday().slice(0, 7);
+}
+
+function calIsValidIso(iso) {
+  const text = String(iso || "").slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return false;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return calIso(date) === text;
+}
+
+function calIsBusinessIso(iso, monthKey) {
+  const text = String(iso || "").slice(0, 10);
+  if (!calIsValidIso(text) || (monthKey && text.slice(0, 7) !== monthKey)) return false;
+  const date = calDate(text);
+  return date.getDay() >= 1 && date.getDay() <= 5;
+}
+
+function calNearestBusinessDay(anchor) {
+  const raw = calIsValidIso(anchor) ? String(anchor).slice(0, 10) : calToday();
+  const month = calMonthKey(raw);
+  if (calIsBusinessIso(raw, month)) return raw;
+  const base = calDate(raw);
+  for (let distance = 1; distance <= 7; distance++) {
+    for (const direction of [1, -1]) {
+      const candidate = new Date(base);
+      candidate.setDate(candidate.getDate() + distance * direction);
+      const iso = calIso(candidate);
+      if (calIsBusinessIso(iso, month)) return iso;
+    }
+  }
+  return calMonthIsos(month + "-01")[0] || month + "-01";
+}
+
+function calValidateSelectedDays(days, anchor) {
+  const month = calMonthKey(anchor);
+  return [...new Set((Array.isArray(days) ? days : []).map(value => String(value).slice(0, 10)))]
+    .filter(iso => calIsBusinessIso(iso, month))
+    .sort();
+}
+
+function calToggleSelectedDays(days, iso, anchor) {
+  if (!calIsBusinessIso(iso, calMonthKey(anchor || iso))) return calValidateSelectedDays(days, anchor || iso);
+  const next = new Set(calValidateSelectedDays(days, anchor || iso));
+  if (next.has(iso)) next.delete(iso); else next.add(iso);
+  return [...next].sort();
+}
+
 function calNum(v) {
   if (v === "" || v == null) return null;
   const n = Number(String(v).replace(/,/g, ""));
@@ -136,10 +271,6 @@ function calSafe(v, fallback = "Sin datos") {
   return v == null || v === "" ? fallback : v;
 }
 
-function calClientByCu(cu) {
-  return (window.KYO.clients || []).find(c => c.cu === cu) || null;
-}
-
 function calMoneySpot() {
   const live = Number(window.KYO.liveSpot);
   if (Number.isFinite(live) && live > 0) return live;
@@ -148,40 +279,158 @@ function calMoneySpot() {
 }
 
 function calEstimateRof(row) {
-  const spread = calNum(row.medianSpread);
+  const spread = calNum(row.pricing && row.pricing.recommended);
   const amount = calNum(row.amountUsd);
   const spot = calMoneySpot();
   if (spread == null || amount == null || spot == null) return null;
   return amount * (spread / 10000) * spot;
 }
 
-function calNormalizeRow(row, iso, dayRowsByCu) {
-  const c = calClientByCu(row.cu);
-  const dayRow = dayRowsByCu && dayRowsByCu[row.cu] ? dayRowsByCu[row.cu] : {};
-  const medianSpread = row.medianSpread ?? dayRow.medianSpread ?? (c && c.stats ? c.stats.medianAccepted : null);
-  const amountUsd = row.amountUsd ?? dayRow.amountUsd ?? (c && c.stats ? c.stats.avgTicketUSD : null);
+function calPricingSignature(row) {
+  const spread = calNum(row.medianSpread);
+  if (spread == null || spread <= 0) return "";
+  const amount = calNum(row.amountUsd);
+  const payload = [
+    String(row.cu == null ? "" : row.cu),
+    spread,
+    amount != null && amount > 0 ? amount : null,
+    String(row.product || ""),
+    String(row.direction || ""),
+  ];
+  return JSON.stringify(payload);
+}
+
+function calPricingOffer(row) {
+  const id = calPricingSignature(row);
+  if (!id) return null;
+  const amount = calNum(row.amountUsd);
+  const item = {
+    id,
+    cu: String(row.cu == null ? "" : row.cu),
+    proposedSpread: calNum(row.medianSpread),
+    product: row.product || undefined,
+    tipo: row.direction || undefined,
+  };
+  if (amount != null && amount > 0) item.volumeUSD = amount;
+  return item;
+}
+
+function calBuildPricingOffers(rows) {
+  const unique = new Map();
+  (rows || []).forEach(row => {
+    const offer = calPricingOffer(row);
+    if (offer && !unique.has(offer.id)) unique.set(offer.id, offer);
+  });
+  return [...unique.values()];
+}
+
+function calUniqueClientDates(rows) {
+  const unique = new Map();
+  (rows || []).forEach(row => {
+    const key = String(row.date || "") + ":" + String(row.cu == null ? "" : row.cu);
+    const previous = unique.get(key);
+    if (!previous || Number(row.probability || 0) > Number(previous.probability || 0)) unique.set(key, row);
+  });
+  return [...unique.values()];
+}
+
+function calCalendarKpis(rows) {
+  const source = rows || [];
+  const count = source.length;
+  const vol = source.reduce((sum, row) => sum + (Number(row.amountUsd) || 0), 0);
+  const rofAggregate = calAggregateRof(source);
+  const prob = count
+    ? source.reduce((sum, row) => sum + (Number(row.probability) || 0), 0) / count
+    : 0;
+  return { count, vol, rof: rofAggregate.value, rofAggregate, prob };
+}
+
+function calAggregateRof(rows) {
+  const source = rows || [];
+  let value = 0;
+  let available = 0;
+  let loading = 0;
+  source.forEach(row => {
+    const rof = calNum(row && row.rofEsperado);
+    if (rof != null) {
+      value += rof;
+      available += 1;
+    } else if (row && (row.pricingStatus === "loading" || row.pricingStatus === "pending")) {
+      loading += 1;
+    }
+  });
+  const count = source.length;
+  const status = !count
+    ? "empty"
+    : available === count
+      ? "complete"
+      : loading > 0
+        ? "loading"
+        : available > 0 ? "partial" : "unavailable";
+  return {
+    value: available ? value : null,
+    status,
+    available,
+    count,
+  };
+}
+
+function calRofAggregateLabel(aggregate) {
+  const summary = aggregate || { status: "unavailable", value: null };
+  if (summary.status === "loading") return "Calculando...";
+  if (summary.status === "unavailable") return "No disponible";
+  if (summary.status === "empty") return "Sin filas";
+  const amount = "S/ " + Math.round(Number(summary.value) || 0).toLocaleString();
+  return summary.status === "partial" ? "Parcial · " + amount : amount;
+}
+
+function calRofAggregateSub(aggregate) {
+  const summary = aggregate || { status: "unavailable", available: 0, count: 0 };
+  if (summary.status === "loading") return "pricing en proceso";
+  if (summary.status === "partial") return summary.available + "/" + summary.count + " filas con pricing";
+  if (summary.status === "unavailable") return "sin pricing disponible";
+  if (summary.status === "empty") return "sin filas";
+  return "estimado";
+}
+
+function calRofRowLabel(row) {
+  const value = calNum(row && row.rofEsperado);
+  if (value != null) return "S/ " + Math.round(value).toLocaleString();
+  if (row && (row.pricingStatus === "loading" || row.pricingStatus === "pending")) return "Calculando...";
+  return "No disponible";
+}
+
+function calNormalizeRow(row, iso, clientsByCu) {
+  const c = clientsByCu && clientsByCu.get(String(row.cu == null ? "" : row.cu));
+  const medianSpread = row.medianSpread ?? (c && c.stats ? c.stats.medianAccepted : null);
+  const amountUsd = row.amountUsd ?? (c && c.stats ? c.stats.avgTicketUSD : null);
   const base = {
-    ...dayRow,
     ...row,
-    date: iso || row.date || dayRow.date || calToday(),
-    name: row.name || dayRow.name || (c && c.name) || row.cu,
-    ejecutivo: row.ejecutivo || dayRow.ejecutivo || (c && c.ejecutivo) || "",
-    cartera: row.cartera || dayRow.cartera || (window.KYO.clientCartera && c ? window.KYO.clientCartera(c) : ""),
-    trader: row.trader || dayRow.trader || (c && (c.trader || (c.stats && c.stats.mainTrader))) || "",
-    segment: row.segment || dayRow.segment || (c && (c.segment || c.arch)) || "",
-    moneda: row.moneda || dayRow.moneda || (c && (c.main_moneda || c.pair)) || "USD/PEN",
-    canal: row.canal || dayRow.canal || "",
+    date: iso || row.date || calToday(),
+    name: row.name || (c && c.name) || row.cu,
+    cu: String(row.cu == null ? "" : row.cu),
+    ejecutivo: row.ejecutivo || (c && c.ejecutivo) || "",
+    cartera: row.cartera || (window.KYO.clientCartera && c ? window.KYO.clientCartera(c) : ""),
+    trader: row.trader || (c && (c.trader || (c.stats && c.stats.mainTrader))) || "",
+    segment: row.segment || (c && (c.segment || c.arch)) || "",
+    moneda: row.moneda || (c && (c.main_moneda || c.pair)) || "USD/PEN",
+    product: row.product || (c && (c.product || (c.stats && c.stats.mainProduct))) || "",
+    direction: row.direction || "",
+    canal: row.canal || "",
     medianSpread,
     amountUsd,
-    avgTicket: row.avgTicket ?? dayRow.avgTicket ?? (c && c.stats ? c.stats.avgTicketUSD : null),
-    totalVolumeUSD: row.totalVolumeUSD ?? dayRow.totalVolumeUSD ?? (c && c.stats ? c.stats.totalVolumeUSD : null),
-    opsHist: row.opsHist ?? dayRow.opsHist ?? (c && c.stats ? c.stats.totalTransactions : null),
-    quotesHist: row.quotesHist ?? dayRow.quotesHist ?? (c && Array.isArray(c.quotes) ? c.quotes.length : null),
-    lastOp: row.lastOp ?? dayRow.lastOp ?? (c && c.activity ? c.activity.lastOp : null),
-    lastQuote: row.lastQuote ?? dayRow.lastQuote ?? (c && Array.isArray(c.quotes) && c.quotes.length ? c.quotes[0].date : null),
-    monthsSinceLast: row.monthsSinceLast ?? dayRow.monthsSinceLast ?? (c && c.activity ? c.activity.monthsSinceLast : null),
-    riskFlag: !!(row.riskFlag || dayRow.riskFlag || (c && c.activity && c.activity.risk)),
-    signal: row.signal || dayRow.signal || "debil",
+    avgTicket: row.avgTicket ?? (c && c.stats ? c.stats.avgTicketUSD : null),
+    totalVolumeUSD: row.totalVolumeUSD ?? (c && c.stats ? c.stats.totalVolumeUSD : null),
+    opsHist: row.opsHist ?? (c && c.stats ? c.stats.totalTransactions : null),
+    quotesHist: row.quotesHist ?? (c && Array.isArray(c.quotes) ? c.quotes.length : null),
+    lastOp: row.lastOp ?? (c && c.activity ? c.activity.lastOp : null),
+    lastQuote: row.lastQuote ?? (c && Array.isArray(c.quotes) && c.quotes.length ? c.quotes[0].date : null),
+    monthsSinceLast: row.monthsSinceLast ?? (c && c.activity ? c.activity.monthsSinceLast : null),
+    riskFlag: !!(row.riskFlag || (c && c.activity && c.activity.risk)),
+    signal: row.signal || "debil",
+    activity: (c && c.activity) || null,
+    pricing: null,
+    pricingStatus: "pending",
   };
   base.rofEsperado = calEstimateRof(base);
   return base;
@@ -202,10 +451,11 @@ function calField(row, id, fmt) {
   if (id === "direction") return calSafe(row.direction);
   if (id === "moneda") return calSafe(row.moneda);
   if (id === "amountUsd") return row.amountUsd != null ? fmt.usd(row.amountUsd) : "Sin datos";
-  if (id === "spread") return row.medianSpread != null ? Number(row.medianSpread).toFixed(1) + " bps" : "Sin datos";
-  if (id === "rof") return row.rofEsperado != null ? "S/ " + Math.round(row.rofEsperado).toLocaleString() : "Sin datos";
+  if (id === "spread") return row.pricing && row.pricing.recommended != null ? Number(row.pricing.recommended).toFixed(1) + " bps" : "Resultado no disponible";
+  if (id === "rof") return calRofRowLabel(row);
   if (id === "probability") return pct + "%";
-  if (id === "weeklyProb") return pct + "%";
+  if (id === "pricingResult") return row.pricing ? [row.pricing.conservative, row.pricing.recommended, row.pricing.aggressive].map(v => v == null ? "-" : Number(v).toFixed(1)).join(" / ") : "Resultado no disponible";
+  if (id === "historicalSpread") return row.activity && row.activity.spreadAvg?.bps != null ? Number(row.activity.spreadAvg.bps).toFixed(1) + " bps" : "Sin datos";
   if (id === "hour") return row.peakHour != null ? String(row.peakHour).padStart(2, "0") + ":00" : "Sin datos";
   if (id === "canal") return calSafe(row.canal);
   return row[id] == null || row[id] === "" ? "Sin datos" : row[id];
@@ -236,11 +486,7 @@ function applyCalendarFilters(rows, filters) {
     if (filters.segment !== "all" && String(row.segment || "Sin datos") !== filters.segment) return false;
     if (filters.weekday !== "all") {
       const wd = Number(filters.weekday);
-      // Filas agregadas (vista Dia / detalle Mes): pasan si el cliente tiene senal
-      // ESE dia de la semana en su dayMap, no segun un dia representativo arbitrario.
-      if (row.dayMap) {
-        if (!Object.keys(row.dayMap).some(iso => calDate(iso).getDay() === wd)) return false;
-      } else if (calDate(row.date).getDay() !== wd) return false;
+      if (calDate(row.date).getDay() !== wd) return false;
     }
     if (filters.risk === "risk" && !row.riskFlag) return false;
     if (filters.risk === "none" && row.riskFlag) return false;
@@ -248,7 +494,7 @@ function applyCalendarFilters(rows, filters) {
     if (filters.recurrence === "stable" && !(Number(row.avgGapDays || 999) <= 35 || row.signal === "media")) return false;
     if (filters.recurrence === "weak" && row.signal !== "debil") return false;
     if (!calPassRange(row.amountUsd, filters.volumeMin, filters.volumeMax)) return false;
-    if (!calPassRange(row.medianSpread, filters.spreadMin, filters.spreadMax)) return false;
+    if (!calPassRange(row.pricing && row.pricing.recommended, filters.spreadMin, filters.spreadMax)) return false;
     if (!calPassRange(row.rofEsperado, filters.rofMin, filters.rofMax)) return false;
     if (!calPassRange((row.probability || 0) * 100, filters.probMin, filters.probMax)) return false;
     if (!calPassRange(row.monthsSinceLast, filters.lastOpMin, filters.lastOpMax)) return false;
@@ -258,13 +504,24 @@ function applyCalendarFilters(rows, filters) {
   });
 }
 
+function calMonthFilteredRows(rows, selectedDays, anchor, filters) {
+  // La grilla conserva todo el mes, pero usa exactamente el mismo universo
+  // filtrado que el detalle/KPI/export. La selección solo recorta el detalle.
+  const gridRows = applyCalendarFilters(rows || [], filters || CAL_DEFAULT_FILTERS);
+  const selected = new Set(calValidateSelectedDays(selectedDays, anchor));
+  return {
+    gridRows,
+    detailRows: gridRows.filter(row => selected.has(row.date)),
+  };
+}
+
 function calSortValue(row, key) {
-  if (key === "prob" || key === "probability" || key === "weekProb") {
+  if (key === "prob" || key === "probability") {
     return Number(row.probability ?? row.weeklyProb ?? 0);
   }
   if (key === "rof") return Number(row.rofEsperado || 0);
   if (key === "volume" || key === "amountUsd") return Number(row.amountUsd || 0);
-  if (key === "spread") return Number(row.medianSpread || 0);
+  if (key === "spread") return Number(row.pricing && row.pricing.recommended || 0);
   if (key === "date" || key === "weekday") return String(row.date || "");
   if (key === "product") return String(row.product || "");
   if (key === "direction") return String(row.direction || "");
@@ -316,12 +573,12 @@ function calFilterChips(filters) {
     recurrence: "Recurrencia",
     volumeMin: "Volumen min",
     volumeMax: "Volumen max",
-    spreadMin: "Spread min",
-    spreadMax: "Spread max",
+    spreadMin: "Spread recomendado min",
+    spreadMax: "Spread recomendado max",
     rofMin: "ROF min",
     rofMax: "ROF max",
-    probMin: "Prob. min",
-    probMax: "Prob. max",
+    probMin: "Prob. operacion min",
+    probMax: "Prob. operacion max",
     lastOpMin: "Ultima op. min",
     lastOpMax: "Ultima op. max",
     opsHistMin: "Ops hist. min",
@@ -377,9 +634,9 @@ function CalendarFilterPanel({ filters, setFilter, resetFilters, options, showMo
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(150px,1fr))", gap: 8, marginTop: 10 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Volumen esperado</span>{range("volumeMin", "volumeMax", "Min", "Max")}</div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Spread esperado</span>{range("spreadMin", "spreadMax", "Min bps", "Max bps")}</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Spread recomendado</span>{range("spreadMin", "spreadMax", "Min bps", "Max bps")}</div>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>ROF esperado</span>{range("rofMin", "rofMax", "Min S/", "Max S/")}</div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Probabilidad</span>{range("probMin", "probMax", "Min %", "Max %")}</div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Prob. de operacion</span>{range("probMin", "probMax", "Min %", "Max %")}</div>
       </div>
 
       {showMore && (
@@ -432,17 +689,18 @@ function CalendarChips({ chips, remove, clear }) {
 
 function CalendarColumnPicker({ view, visibleColumns, setVisibleColumns }) {
   const cols = CAL_COLUMNS[view].filter(c => c.id !== "actions");
-  const active = new Set(visibleColumns[view] || cols.map(c => c.id));
+  const active = new Set(calVisibleColumnsFor(view, visibleColumns[view]));
   const toggle = (id) => {
     const next = new Set(active);
     if (next.has(id)) next.delete(id); else next.add(id);
     if (!next.size) next.add(cols[0].id);
     setVisibleColumns(prev => ({ ...prev, [view]: [...next] }));
   };
+  const restore = () => setVisibleColumns(prev => ({ ...prev, [view]: calDefaultVisibleColumns()[view] }));
   return (
     <details style={{ position: "relative" }}>
-      <summary style={{ listStyle: "none", cursor: "pointer", height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, color: "var(--ink-2)" }}>
-        <Icon name="filter" size={14} strokeWidth={2} />Columnas
+      <summary aria-label={active.size + " columnas visibles. Abrir selector de columnas"} style={{ listStyle: "none", cursor: "pointer", height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, color: "var(--ink-2)" }}>
+        <Icon name="filter" size={14} strokeWidth={2} />Columnas <span className="mono" style={{ color: "var(--green-700)", fontSize: 11 }}>{active.size}</span>
       </summary>
       <div className="card" style={{ position: "absolute", right: 0, top: 42, zIndex: 20, width: 240, padding: 10, boxShadow: "var(--sh-2)", display: "flex", flexDirection: "column", gap: 6 }}>
         {cols.map(c => (
@@ -451,19 +709,103 @@ function CalendarColumnPicker({ view, visibleColumns, setVisibleColumns }) {
             {c.label}
           </label>
         ))}
+        <button type="button" onClick={restore} style={{ marginTop: 4, padding: "7px 8px", borderTop: "1px solid var(--line-2)", color: "var(--green-700)", fontSize: 11.5, fontWeight: 850, textAlign: "left" }}>Restablecer principales</button>
       </div>
     </details>
   );
 }
 
-function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, navigate, sort, sortDir, onSort }) {
-  const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id) || c.id === "weekProb");
-  const sortable = new Set(["date", "weekday", "name", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "spread", "rof", "probability", "weekProb"]);
-  const activeKey = sort === "prob" ? (schema === "week" ? "probability" : "weekProb") : sort === "volume" ? "amountUsd" : sort;
+function CalendarPricingCell({ row }) {
+  if (row.pricingStatus === "loading" || row.pricingStatus === "pending") {
+    return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Calculando...</span>;
+  }
+  const result = row.pricing;
+  if (!result) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Resultado no disponible</span>;
+  const boxes = [
+    ["Conservador", result.conservative, "var(--green-700)"],
+    ["Recomendado", result.recommended, "var(--ink)"],
+    ["Agresivo", result.aggressive, "var(--gold-600)"],
+  ];
+  const acceptance = result.recommendedProbability == null ? null : Math.round(Number(result.recommendedProbability) * 100);
+  return (
+    <div title={"Benchmark: " + (result.benchmarkSource || "sin fuente") + " · Modelo: " + (result.acceptanceSource || "sin fuente") + " · Confianza: " + (result.confidence || "sin datos")} style={{ minWidth: 0 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,minmax(58px,1fr))", gap: 4 }}>
+        {boxes.map(([label, value, color]) => (
+          <div key={label} style={{ padding: "5px 6px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line)", textAlign: "center" }}>
+            <div style={{ fontSize: 7.8, color: "var(--muted)", fontWeight: 900, textTransform: "uppercase" }}>{label}</div>
+            <div className="mono" style={{ marginTop: 2, fontSize: 11.5, color, fontWeight: 900, whiteSpace: "nowrap" }}>{value == null ? "-" : Number(value).toFixed(1) + " bps"}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ marginTop: 4, fontSize: 9.5, color: "var(--muted)", fontWeight: 700 }}>
+        Prob. aceptacion: <span className="mono" style={{ color: "var(--blue)", fontWeight: 900 }}>{acceptance == null ? "-" : acceptance + "%"}</span>
+      </div>
+    </div>
+  );
+}
+
+function CalendarHistoricalSpreadCell({ activity }) {
+  if (!activity || activity.spreadAvg?.bps == null) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Sin datos</span>;
+  return <SpreadRangeCell activity={activity} />;
+}
+
+function CalendarAgendaTag({ item, navigate, compact = false }) {
+  const visual = calAgendaStatus(item);
+  const date = calAgendaDate(item);
+  return (
+    <button type="button" onClick={event => {
+      event.preventDefault();
+      event.stopPropagation();
+      navigate("agenda", { item: item.id, date, cu: item.cu });
+    }} title={item.title || "Abrir compromiso en Agenda"}
+      className="pill" style={{ fontSize: compact ? 9 : 9.5, padding: compact ? "2px 5px" : "2px 6px", background: visual.bg, color: visual.tone, fontWeight: 900, whiteSpace: "nowrap" }}>
+      {visual.label}
+    </button>
+  );
+}
+
+function CalendarClientAgendaCell({ row, fmt, navigate }) {
+  const items = row.agendaItems || [];
+  return (
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{calField(row, "name", fmt)}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", marginTop: 3 }}>
+        {items.slice(0, 2).map(item => <CalendarAgendaTag key={item.id} item={item} navigate={navigate} compact />)}
+        {items.length > 2 && <span className="pill mono" style={{ fontSize: 9, padding: "2px 5px", background: "var(--surface-3)", color: "var(--muted)" }}>+{items.length - 2}</span>}
+        <button type="button" onClick={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          navigate("agenda", calAgendaCreateParams(row));
+        }} title="Agendar seguimiento" style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "var(--blue)", fontSize: 9.5, fontWeight: 850 }}>
+          <Icon name="calendar" size={10} strokeWidth={2.2} />Agendar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CalendarDetailCell({ row, column, fmt, navigate }) {
+  if (column === "pricingResult") return <CalendarPricingCell row={row} />;
+  if (column === "historicalSpread") return <CalendarHistoricalSpreadCell activity={row.activity} />;
+  if (column === "date") {
+    const fullDate = calField(row, column, fmt);
+    return <time className="mono" dateTime={String(row.date || "").slice(0, 10)} aria-label={"Fecha " + fullDate} title={fullDate} style={{ fontSize: 11.5, fontWeight: 850, whiteSpace: "nowrap" }}>{calCompactDate(row.date)}</time>;
+  }
+  if (column === "direction") return <DirectionPill direction={row.direction} />;
+  if (column === "probability") return <div title="Probabilidad de operacion para esta fecha"><ProbabilityPill p={row.probability} /></div>;
+  if (column === "name") return <CalendarClientAgendaCell row={row} fmt={fmt} navigate={navigate} />;
+  return calField(row, column, fmt);
+}
+
+function CalendarDetailTable({ rows, columns, schema = "month", fmt, navigate, sort, sortDir, onSort, emptyMessage }) {
+  const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id));
+  const sortable = new Set(["date", "weekday", "name", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "rof", "probability"]);
+  const activeKey = sort === "prob" ? "probability" : sort === "volume" ? "amountUsd" : sort;
+  const tableMinWidth = visible.reduce((total, column) => total + (CAL_COLUMN_WIDTHS[column.id] || 120), 0);
   return (
     <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-      <div style={{ overflowX: "auto" }}>
-        <table style={{ width: "100%", minWidth: 1120, borderCollapse: "collapse" }}>
+      <div style={{ overflowX: "auto", maxWidth: "100%" }}>
+        <table style={{ width: "100%", minWidth: tableMinWidth, borderCollapse: "collapse", tableLayout: "fixed" }}>
           <thead>
             <tr style={{ background: "var(--surface-2)" }}>
               {visible.map(c => {
@@ -471,10 +813,10 @@ function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, naviga
                 const active = activeKey === c.id;
                 return (
                   <th key={c.id} aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
-                    style={{ textAlign: c.id === "weekProb" ? "center" : "left", padding: 0, fontSize: 10.5, color: active ? "var(--green-700)" : "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)" }}>
+                    style={{ width: CAL_COLUMN_WIDTHS[c.id] || 120, minWidth: CAL_COLUMN_WIDTHS[c.id] || 120, maxWidth: CAL_COLUMN_WIDTHS[c.id] || 120, textAlign: "left", padding: 0, fontSize: 10.5, color: active ? "var(--green-700)" : "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", borderBottom: "1px solid var(--line)", whiteSpace: "nowrap" }}>
                     <button type="button" disabled={!canSort} onClick={() => canSort && onSort(c.id)}
                       title={canSort ? "Ordenar por " + c.label : ""}
-                      style={{ width: "100%", padding: "11px 12px", display: "inline-flex", alignItems: "center", justifyContent: c.id === "weekProb" ? "center" : "flex-start", gap: 5, color: "inherit", background: "transparent", border: 0, font: "inherit", fontWeight: active ? 900 : 800, textTransform: "inherit", letterSpacing: "inherit", cursor: canSort ? "pointer" : "default" }}>
+                      style={{ width: "100%", padding: c.id === "date" ? "9px 8px" : "9px 10px", display: "inline-flex", alignItems: "center", justifyContent: "flex-start", gap: 4, color: "inherit", background: "transparent", border: 0, font: "inherit", fontWeight: active ? 900 : 800, textTransform: "inherit", letterSpacing: "inherit", cursor: canSort ? "pointer" : "default" }}>
                       {c.label}
                       {canSort && <span aria-hidden="true" style={{ fontSize: 11, opacity: active ? 1 : 0.35 }}>{active ? (sortDir === "asc" ? "↑" : "↓") : "↕"}</span>}
                     </button>
@@ -485,19 +827,21 @@ function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, naviga
           </thead>
           <tbody>
             {rows.map(r => (
-              <tr key={r.cu} onClick={() => navigate("clients", { cu: r.cu })} title={"Abrir perfil de " + (r.name || r.cu)}
+              <tr key={String(r.date || "") + ":" + String(r.cu)} role="link" tabIndex={0}
+                onClick={() => navigate("clients", { cu: String(r.cu) })}
+                onKeyDown={event => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    navigate("clients", { cu: String(r.cu) });
+                  }
+                }}
+                title={"Abrir perfil de " + (r.name || r.cu)}
                 style={{ borderBottom: "1px solid var(--line-2)", cursor: "pointer" }}
                 onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
                 onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-                {visible.map(c => c.id === "weekProb" ? (
-                  <td key={c.id} style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>
-                    <WeekProbSquares weekIsos={weekIsos} dayMap={r.dayMap} />
-                  </td>
-                ) : (
-                  <td key={c.id} style={{ padding: "10px 12px", fontSize: 12.5, color: "var(--ink)", maxWidth: 190, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={calField(r, c.id, fmt)}>
-                    {c.id === "direction" ? <DirectionPill direction={r.direction} />
-                      : c.id === "name" ? <span style={{ fontWeight: 800 }}>{calField(r, c.id, fmt)}</span>
-                      : calField(r, c.id, fmt)}
+                {visible.map(c => (
+                  <td key={c.id} style={{ width: CAL_COLUMN_WIDTHS[c.id] || 120, minWidth: CAL_COLUMN_WIDTHS[c.id] || 120, maxWidth: CAL_COLUMN_WIDTHS[c.id] || 120, padding: c.id === "date" ? "7px 8px" : "7px 10px", fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: c.id === "historicalSpread" || c.id === "pricingResult" ? "normal" : "nowrap", verticalAlign: "middle" }} title={["date", "pricingResult", "historicalSpread"].includes(c.id) ? undefined : calField(r, c.id, fmt)}>
+                    <CalendarDetailCell row={r} column={c.id} fmt={fmt} navigate={navigate} />
                   </td>
                 ))}
               </tr>
@@ -505,38 +849,7 @@ function CalendarDayTable({ rows, columns, schema = "day", weekIsos, fmt, naviga
           </tbody>
         </table>
       </div>
-      {!rows.length && <div style={{ padding: 28, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>Sin clientes para la fecha y filtros seleccionados.</div>}
-    </div>
-  );
-}
-
-/* Columna de probabilidad: 5 cuadrados Lun–Vie coloreados por P(opera ese dia)
-   con tooltip del % exacto. Semaforo 70/40 (verde/amarillo/gris). */
-function WeekProbSquares({ weekIsos, dayMap }) {
-  const labels = ["L", "M", "M", "J", "V"];
-  const full = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
-  const vals = (weekIsos || []).slice(0, 5).map(iso => {
-    const dr = dayMap && dayMap[iso];
-    return dr ? (dr.probability || 0) : null;
-  }).filter(v => v != null);
-  const peak = vals.length ? Math.max.apply(null, vals) : null;
-  return (
-    <div style={{ display: "inline-flex", gap: 4 }}>
-      {(weekIsos || []).slice(0, 5).map((iso, i) => {
-        const dr = dayMap && dayMap[iso];
-        const pct = dr ? Math.round((dr.probability || 0) * 100) : null;
-        const has = pct != null;
-        const isPeak = has && peak != null && Math.abs((dr.probability || 0) - peak) < 0.00001;
-        const bg = !has ? "var(--surface-3)" : pct >= 70 ? "var(--green-soft)" : pct >= 40 ? "var(--gold-soft)" : "var(--surface-3)";
-        const fg = !has ? "var(--muted-2)" : pct >= 70 ? "var(--green-700)" : pct >= 40 ? "var(--gold-600)" : "var(--muted)";
-        return (
-          <div key={iso || i} title={full[i] + ": " + (has ? pct + "%" + (isPeak ? " · pico" : "") : "sin senal")}
-            style={{ width: 36, height: 34, borderRadius: 7, background: bg, color: fg, border: isPeak ? "1.6px solid var(--ink)" : "1px solid var(--line-2)", boxShadow: isPeak ? "0 0 0 2px color-mix(in srgb, var(--gold-600) 16%, transparent)" : "none", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.05 }}>
-            <span style={{ fontSize: 8, fontWeight: 800, opacity: 0.75 }}>{labels[i]}</span>
-            <span className="mono" style={{ fontSize: 10.5, fontWeight: 900 }}>{has ? pct : "–"}</span>
-          </div>
-        );
-      })}
+      {!rows.length && <div style={{ padding: 30, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>{emptyMessage || "Sin clientes para las fechas y filtros seleccionados."}</div>}
     </div>
   );
 }
@@ -583,10 +896,14 @@ function calBusinessDayDistance(aIso, bIso) {
 }
 
 function calDedupeClientDates(rows) {
-  const grouped = {};
-  (rows || []).forEach(r => { (grouped[r.cu] = grouped[r.cu] || []).push(r); });
+  const grouped = new Map();
+  (rows || []).forEach(row => {
+    const key = String(row.cu == null ? "" : row.cu);
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(row);
+  });
   const picked = [];
-  Object.values(grouped).forEach(list => {
+  grouped.forEach(list => {
     const sorted = [...list].sort((a, b) => (b.probability || 0) - (a.probability || 0) || String(a.date).localeCompare(String(b.date)));
     const peak = sorted[0];
     if (!peak) return;
@@ -600,30 +917,7 @@ function calDedupeClientDates(rows) {
   return picked;
 }
 
-/* Agrupa las filas por-dia en una fila por cliente con dayMap[iso] -> fila del
-   dia, y agrega probability (pico de la semana) + weeklyProb (promedio). Es la
-   base de la columna de 5 cuadrados en las vistas Dia y detalle de Mes. */
-function buildSquareRows(calRows, weekIsos) {
-  const byCu = {};
-  (calRows || []).forEach(r => {
-    const rec = byCu[r.cu] || { dayMap: {}, _maxP: -1 };
-    rec.dayMap[r.date] = r;
-    if ((r.probability || 0) > rec._maxP) {
-      const dayMap = rec.dayMap;
-      Object.assign(rec, r, { dayMap, _maxP: r.probability || 0 });
-    }
-    byCu[r.cu] = rec;
-  });
-  return Object.values(byCu).map(rec => {
-    const probs = (weekIsos || []).map(iso => (rec.dayMap[iso] && rec.dayMap[iso].probability) || 0);
-    const peak = probs.length ? Math.max.apply(null, probs) : 0;
-    const weekly = probs.length ? probs.reduce((s, p) => s + p, 0) / probs.length : 0;
-    const { _maxP, ...rest } = rec;
-    return { ...rest, probability: peak, weeklyProb: weekly };
-  });
-}
-
-function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate }) {
+function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate, agendaItems = [] }) {
   const byDay = {};
   weekIsos.forEach(iso => { byDay[iso] = []; });
   rows.forEach(r => {
@@ -633,7 +927,8 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
   const maxVisible = 5;
   const toggleDay = (iso) => setExpandedDays(prev => ({ ...prev, [iso]: !prev[iso] }));
   const weekVol = rows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
-  const weekRof = rows.reduce((s, r) => s + (Number(r.rofEsperado) || 0), 0);
+  const weekRof = calAggregateRof(rows);
+  const agendaByDay = calAgendaByDate(agendaItems);
 
   return (
     <div className="card" style={{ padding: 0, overflow: "hidden" }}>
@@ -641,7 +936,8 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
         {weekIsos.map((iso, i) => {
           const dayRows = byDay[iso] || [];
           const vol = dayRows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
-          const rof = dayRows.reduce((s, r) => s + (Number(r.rofEsperado) || 0), 0);
+          const rof = calAggregateRof(dayRows);
+          const dayAgenda = agendaByDay[iso] || [];
           return (
             <div key={iso} style={{ padding: "10px 12px", borderRight: i < 4 ? "1px solid var(--line)" : "none" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
@@ -649,11 +945,14 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                   <div className="mono" style={{ fontSize: 17, fontWeight: 900, color: "var(--green-700)", lineHeight: 1 }}>{iso.slice(8, 10)}</div>
                   <div style={{ fontSize: 11.5, fontWeight: 800, color: "var(--ink-2)", marginTop: 2 }}>{CAL_WEEK_DAYS[i].full}</div>
                 </div>
-                <span className="pill mono" style={{ background: dayRows.length ? "var(--gold-soft)" : "var(--surface-3)", color: dayRows.length ? "var(--gold-600)" : "var(--muted)", fontSize: 10.5, padding: "2px 7px", fontWeight: 900 }}>{dayRows.length}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  {dayAgenda.length > 0 && <button type="button" onClick={() => navigate("agenda", { date: iso, item: dayAgenda[0].id, cu: dayAgenda[0].cu })} title="Abrir compromisos" className="pill mono" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 9.5, padding: "2px 6px", fontWeight: 900 }}>{dayAgenda.length} agenda</button>}
+                  <span className="pill mono" style={{ background: dayRows.length ? "var(--gold-soft)" : "var(--surface-3)", color: dayRows.length ? "var(--gold-600)" : "var(--muted)", fontSize: 10.5, padding: "2px 7px", fontWeight: 900 }}>{dayRows.length}</span>
+                </div>
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 7, fontSize: 10.5, color: "var(--muted)" }}>
                 <span>{fmt.usd(vol)}</span>
-                <span style={{ color: "var(--green-700)", fontWeight: 800 }}>S/ {Math.round(rof).toLocaleString()}</span>
+                <span style={{ color: rof.status === "complete" ? "var(--green-700)" : "var(--muted)", fontWeight: 800 }}>{calRofAggregateLabel(rof)}</span>
               </div>
             </div>
           );
@@ -663,10 +962,25 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
       <div style={{ display: "grid", gridTemplateColumns: "repeat(5,minmax(190px,1fr))", minHeight: 520 }}>
         {weekIsos.map((iso, i) => {
           const dayRows = byDay[iso] || [];
+          const dayAgenda = agendaByDay[iso] || [];
           const visible = expandedDays[iso] ? dayRows : dayRows.slice(0, maxVisible);
           return (
             <div key={iso} style={{ borderRight: i < 4 ? "1px solid var(--line)" : "none", padding: 8, minWidth: 0 }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                {dayAgenda.slice(0, 3).map(item => {
+                  const visual = calAgendaStatus(item);
+                  return (
+                    <button key={"agenda:" + item.id} type="button" onClick={() => navigate("agenda", { item: item.id, date: iso, cu: item.cu })}
+                      style={{ padding: 8, borderRadius: 8, border: "1px solid color-mix(in srgb," + visual.tone + " 24%, #fff)", background: visual.bg, textAlign: "left" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 6, alignItems: "center" }}>
+                        <span style={{ minWidth: 0, fontSize: 11.5, fontWeight: 900, color: "var(--ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.clientName || item.title || item.cu || "Compromiso"}</span>
+                        <span className="pill" style={{ flexShrink: 0, fontSize: 8.5, padding: "2px 5px", background: "var(--surface)", color: visual.tone, fontWeight: 900 }}>{visual.label}</span>
+                      </div>
+                      <div className="mono" style={{ marginTop: 3, fontSize: 9.5, color: "var(--muted)" }}>{calAgendaTime(item) || "Todo el día"} · Agenda</div>
+                    </button>
+                  );
+                })}
+                {dayAgenda.length > 3 && <button type="button" onClick={() => navigate("agenda", { date: iso, item: dayAgenda[3].id, cu: dayAgenda[3].cu })} style={{ fontSize: 10.5, color: "var(--blue)", fontWeight: 850 }}>+{dayAgenda.length - 3} compromisos</button>}
                 {visible.map((r, idx) => (
                   <div key={r.date + ":" + r.cu + ":" + idx} role="button" tabIndex={0} onClick={() => navigate("clients", { cu: r.cu })}
                     onKeyDown={e => { if (e.key === "Enter") navigate("clients", { cu: r.cu }); }}
@@ -684,13 +998,15 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                       <span className="pill" style={{ fontSize: 10.5, padding: "3px 7px", background: "var(--surface-2)", color: "var(--ink-2)", border: "1px solid var(--line-2)", fontWeight: 800 }}>{r.product || "Sin datos"}</span>
                       <CadenceChip cadence={r.cadenceLabel} />
                       {r.isSecondaryDate && <span className="pill" style={{ fontSize: 10, padding: "2px 7px", background: "var(--blue-tint)", color: "var(--blue)", fontWeight: 900 }}>2da fecha</span>}
+                      {(r.agendaItems || []).slice(0, 1).map(item => <CalendarAgendaTag key={item.id} item={item} navigate={navigate} compact />)}
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5, fontSize: 10.5 }}>
                       <span className="mono" style={{ color: "var(--ink-2)", fontWeight: 800 }}>{calField(r, "amountUsd", fmt)}</span>
-                      <span className="mono" style={{ color: "var(--muted)" }}>{calField(r, "spread", fmt)}</span>
+                      <span className="mono" style={{ color: "var(--muted)" }}>{calField(r, "moneda", fmt)}</span>
                       <span className="mono" style={{ color: "var(--green-700)", fontWeight: 900 }}>{calField(r, "rof", fmt)}</span>
                       <span style={{ color: "var(--muted)" }}>{r.ejecutivo || "Sin ejecutivo"}</span>
                     </div>
+                    <button type="button" onClick={event => { event.preventDefault(); event.stopPropagation(); navigate("agenda", calAgendaCreateParams(r)); }} style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, fontWeight: 850, color: "var(--blue)" }}><Icon name="calendar" size={11} strokeWidth={2.2} />Agendar</button>
                   </div>
                 ))}
                 {!dayRows.length && <div style={{ padding: "12px 8px", textAlign: "center", color: "var(--muted-2)", fontSize: 12 }}>Sin operaciones esperadas</div>}
@@ -705,14 +1021,14 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
         })}
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", padding: "10px 13px", borderTop: "1px solid var(--line)", background: "var(--surface-2)", fontSize: 11.5, color: "var(--muted)" }}>
-        <span>{rows.length} predicciones en la semana seleccionada.</span>
-        <span>Volumen {fmt.usd(weekVol)} · ROF S/ {Math.round(weekRof).toLocaleString()}</span>
+        <span>{rows.length} predicciones · {calActiveAgendaItems(agendaItems).length} compromisos en la semana seleccionada.</span>
+        <span>Volumen {fmt.usd(weekVol)} · ROF {calRofAggregateLabel(weekRof)}</span>
       </div>
     </div>
   );
 }
 
-function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
+function CalendarMonthGrid({ anchor, rows, selectedDays, onToggleDay, fmt, agendaItems = [], navigate }) {
   const a = calDate(anchor);
   const year = a.getFullYear(), month = a.getMonth();
   const first = new Date(year, month, 1);
@@ -721,6 +1037,8 @@ function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
   const last = new Date(year, month + 1, 0);
   const byDay = {};
   rows.forEach(r => { (byDay[r.date] = byDay[r.date] || []).push(r); });
+  const agendaByDay = calAgendaByDate(agendaItems);
+  const selected = new Set(selectedDays || []);
   const weeks = [];
   let cur = new Date(start);
   while (cur <= last || cur.getDay() !== 1) {
@@ -747,21 +1065,28 @@ function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
               const inMonth = d.getMonth() === month;
               const dayRows = byDay[iso] || [];
               const vol = dayRows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
-              const rof = dayRows.reduce((s, r) => s + (Number(r.rofEsperado) || 0), 0);
-              const active = selectedDay === iso;
+              const rof = calAggregateRof(dayRows);
+              const dayAgenda = agendaByDay[iso] || [];
+              const active = selected.has(iso);
               return (
-                <button key={iso} onClick={() => inMonth && setSelectedDay(iso)} className="card" style={{ minHeight: 106, padding: 8, textAlign: "left", boxShadow: "none", border: active ? "1.5px solid var(--green)" : "1px solid var(--line)", background: inMonth ? "var(--surface)" : "var(--surface-2)", opacity: inMonth ? 1 : 0.45, cursor: inMonth ? "pointer" : "default" }}>
+                <button key={iso} type="button" disabled={!inMonth} aria-pressed={active}
+                  aria-label={(active ? "Deseleccionar " : "Seleccionar ") + iso}
+                  onClick={() => inMonth && onToggleDay(iso)} className="card"
+                  style={{ minHeight: 106, padding: 8, textAlign: "left", boxShadow: active ? "0 0 0 2px color-mix(in srgb, var(--green) 12%, transparent)" : "none", border: active ? "1.5px solid var(--green)" : "1px solid var(--line)", background: active ? "var(--green-soft)" : inMonth ? "var(--surface)" : "var(--surface-2)", opacity: inMonth ? 1 : 0.45, cursor: inMonth ? "pointer" : "default" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                     <span style={{ fontSize: 12, fontWeight: 900, color: active ? "var(--green-700)" : "var(--ink-2)" }}>{d.getDate()}</span>
-                    {dayRows.length > 0 && <span className="pill mono" style={{ fontSize: 9.5, padding: "1px 6px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{dayRows.length}</span>}
+                    <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
+                      {dayAgenda.length > 0 && <span role="link" tabIndex={0} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); navigate("agenda", { date: iso, item: dayAgenda[0].id, cu: dayAgenda[0].cu }); } }} onClick={event => { event.preventDefault(); event.stopPropagation(); navigate("agenda", { date: iso, item: dayAgenda[0].id, cu: dayAgenda[0].cu }); }} title={dayAgenda.length + " compromisos en Agenda"} className="pill mono" style={{ fontSize: 9, padding: "1px 5px", background: "var(--blue-tint)", color: "var(--blue)", fontWeight: 900 }}>{dayAgenda.length} agenda</span>}
+                      {dayRows.length > 0 && <span className="pill mono" style={{ fontSize: 9.5, padding: "1px 6px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{dayRows.length}</span>}
+                    </div>
                   </div>
                   {inMonth && dayRows.length > 0 ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                       <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.usd(vol)}</span>
-                      <span style={{ fontSize: 10.5, color: "var(--green-700)", fontWeight: 800 }}>S/ {Math.round(rof).toLocaleString()}</span>
+                      <span style={{ fontSize: 10.5, color: rof.status === "complete" ? "var(--green-700)" : "var(--muted)", fontWeight: 800 }}>{calRofAggregateLabel(rof)}</span>
                       <span style={{ fontSize: 10.5, color: "var(--muted-2)" }}>{dayRows.slice(0, 2).map(r => r.name).join(", ")}{dayRows.length > 2 ? " +" + (dayRows.length - 2) : ""}</span>
                     </div>
-                  ) : inMonth ? <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Sin señal</span> : null}
+                  ) : inMonth ? <span style={{ fontSize: 11, color: "var(--muted-2)" }}>{dayAgenda.length ? "Compromiso sin señal predictiva" : "Sin señal"}</span> : null}
                 </button>
               );
             })}
@@ -772,104 +1097,220 @@ function CalendarMonthGrid({ anchor, rows, selectedDay, setSelectedDay, fmt }) {
   );
 }
 
-const CAL_EXPORT_DAY_NAMES = ["Lunes", "Martes", "Miercoles", "Jueves", "Viernes"];
+function CalendarAgendaSummary({ items, selectedDays, navigate, fmt }) {
+  const selected = new Set(selectedDays || []);
+  const visible = calActiveAgendaItems(items)
+    .filter(item => selected.has(calAgendaDate(item)))
+    .sort((a, b) => (calAgendaDate(a) + " " + String(calAgendaTime(a) || "00:00")).localeCompare(calAgendaDate(b) + " " + String(calAgendaTime(b) || "00:00")));
+  if (!selected.size) return null;
+  return (
+    <div className="card" style={{ marginTop: 10, padding: 12, boxShadow: "none" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginBottom: visible.length ? 9 : 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 900 }}>
+          <Icon name="clock" size={15} strokeWidth={2.1} style={{ color: "var(--blue)" }} />Compromisos en los días seleccionados
+          <span className="pill mono" style={{ background: visible.length ? "var(--blue-tint)" : "var(--surface-3)", color: visible.length ? "var(--blue)" : "var(--muted)", fontSize: 10, padding: "2px 7px" }}>{visible.length}</span>
+        </div>
+        <button type="button" onClick={() => navigate("agenda", visible.length ? { date: calAgendaDate(visible[0]), item: visible[0].id, cu: visible[0].cu } : {})} style={{ color: "var(--blue)", fontSize: 11.5, fontWeight: 850 }}>Abrir Agenda</button>
+      </div>
+      {visible.length ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))", gap: 7 }}>
+          {visible.map(item => {
+            const visual = calAgendaStatus(item);
+            return (
+              <button key={item.id} type="button" onClick={() => navigate("agenda", { item: item.id, date: calAgendaDate(item), cu: item.cu })}
+                style={{ minWidth: 0, padding: "8px 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface-2)", textAlign: "left", display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ width: 7, height: 28, borderRadius: 9, background: visual.tone, flexShrink: 0 }} />
+                <span style={{ minWidth: 0, flex: 1 }}>
+                  <span style={{ display: "block", fontSize: 11.5, fontWeight: 900, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.clientName || item.title || item.cu || "Compromiso"}</span>
+                  <span className="mono" style={{ display: "block", marginTop: 2, fontSize: 9.5, color: "var(--muted)" }}>{fmt.date(calAgendaDate(item))} · {calAgendaTime(item) || "Todo el día"}</span>
+                </span>
+                <span className="pill" style={{ fontSize: 9, padding: "2px 5px", background: visual.bg, color: visual.tone, fontWeight: 900 }}>{visual.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : <div style={{ fontSize: 11.5, color: "var(--muted)" }}>No hay compromisos agendados para esta selección.</div>}
+    </div>
+  );
+}
 
 // Tipo de cada columna, para que el Excel pinte el semáforo de probabilidad y
 // los colores de Compra/Venta igual que en pantalla.
 function calColType(id) {
-  if (id === "probability" || id === "weeklyProb" || id === "weekProb") return "prob";
+  if (id === "probability") return "prob";
   if (id === "direction") return "direction";
   return "text";
 }
 
-function buildCalendarExport({ view, rows, weekIsos, visibleColumns, fmt, savedViewName }) {
-  if (view === "week") {
-    const cols = CAL_COLUMNS.week.filter(c => visibleColumns.week.includes(c.id));
-    const source = [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)) || (b.probability || 0) - (a.probability || 0));
+function calExportColumn(column, row, fmt) {
+  if (column.id === "date") {
+    return { headers: [column.label], types: [calColType(column.id)], values: [String(row.date || "").slice(0, 10)] };
+  }
+  if (column.id === "rof" && calNum(row.rofEsperado) == null) {
+    return { headers: [column.label], types: [calColType(column.id)], values: ["Sin datos"] };
+  }
+  if (column.id === "pricingResult") {
+    const pricing = row.pricing || {};
+    const acceptance = pricing.recommendedProbability == null ? "-" : Math.round(Number(pricing.recommendedProbability) * 100) + "%";
     return {
-      view,
-      savedViewName,
-      headers: cols.map(c => c.label),
-      cellTypes: cols.map(c => calColType(c.id)),
-      rows: source.map(r => cols.map(c => calField(r, c.id, fmt))),
+      headers: ["Spread conservador", "Spread recomendado", "Spread agresivo", "Probabilidad de aceptacion", "Confianza", "Benchmark", "Fuente benchmark", "Fuente modelo aceptacion"],
+      types: ["text", "text", "text", "prob", "text", "text", "text", "text"],
+      values: [pricing.conservative, pricing.recommended, pricing.aggressive].map(value => value == null ? "Resultado no disponible" : Number(value).toFixed(1) + " bps")
+        .concat([acceptance, pricing.confidence || "Sin datos", pricing.benchmark == null ? "Sin datos" : Number(pricing.benchmark).toFixed(1) + " bps", pricing.benchmarkSource || "Sin datos", pricing.acceptanceSource || "Sin datos"]),
     };
   }
-  // Dia y detalle de Mes: expandir la columna de cuadrados a 5 columnas (Lun–Vie)
-  // con el % de cada dia, para que el Excel refleje exactamente lo visible.
-  const cols = CAL_COLUMNS[view].filter(c => visibleColumns[view].includes(c.id) || c.id === "weekProb");
-  const isos = (weekIsos || []).slice(0, 5);
+  if (column.id === "historicalSpread") {
+    const activity = row.activity || {};
+    const keys = ["spreadMin", "spreadAvg", "spreadMax", "spreadMin3m", "spreadAvg3m", "spreadMax3m"];
+    return {
+      headers: ["Historico minimo", "Historico promedio", "Historico maximo", "3M minimo", "3M promedio", "3M maximo"],
+      types: keys.map(() => "text"),
+      values: keys.map(key => activity[key]?.bps == null ? "Sin datos" : Number(activity[key].bps).toFixed(1) + " bps"),
+    };
+  }
+  return { headers: [column.label], types: [calColType(column.id)], values: [calField(row, column.id, fmt)] };
+}
+
+function calExportColumnMeta(column) {
+  if (column.id === "pricingResult") return {
+    headers: ["Spread conservador", "Spread recomendado", "Spread agresivo", "Probabilidad de aceptacion", "Confianza", "Benchmark", "Fuente benchmark", "Fuente modelo aceptacion"],
+    types: ["text", "text", "text", "prob", "text", "text", "text", "text"],
+  };
+  if (column.id === "historicalSpread") return {
+    headers: ["Historico minimo", "Historico promedio", "Historico maximo", "3M minimo", "3M promedio", "3M maximo"],
+    types: ["text", "text", "text", "text", "text", "text"],
+  };
+  return { headers: [column.label], types: [calColType(column.id)] };
+}
+
+function buildCalendarExport({ view, rows, visibleColumns, fmt, savedViewName }) {
+  const safeView = view === "week" ? "week" : "month";
+  const selectedColumns = calVisibleColumnsFor(safeView, visibleColumns && visibleColumns[safeView]);
+  const cols = CAL_COLUMNS[safeView].filter(column => selectedColumns.includes(column.id));
   const headers = [];
   const cellTypes = [];
-  cols.forEach(c => {
-    if (c.id === "weekProb") CAL_EXPORT_DAY_NAMES.forEach(d => { headers.push("Prob " + d); cellTypes.push("prob"); });
-    else { headers.push(c.label); cellTypes.push(calColType(c.id)); }
+  cols.forEach(column => {
+    const spec = calExportColumnMeta(column);
+    headers.push(...spec.headers);
+    cellTypes.push(...spec.types);
   });
-  const rowsOut = (rows || []).map(r => {
+  const rowsOut = calUniqueClientDates(rows).map(row => {
     const out = [];
-    cols.forEach(c => {
-      if (c.id === "weekProb") {
-        isos.forEach(iso => {
-          const dr = r.dayMap && r.dayMap[iso];
-          out.push(dr ? Math.round((dr.probability || 0) * 100) + "%" : "-");
-        });
-      } else out.push(calField(r, c.id, fmt));
-    });
+    cols.forEach(column => out.push(...calExportColumn(column, row, fmt).values));
     return out;
   });
-  return { view, savedViewName, headers, cellTypes, rows: rowsOut };
+  return { view: safeView, savedViewName, headers, cellTypes, rows: rowsOut };
 }
 
 function CalendarView({ navigate, viewParams }) {
   const { fmt } = window.KYO;
-  const initialView = ["day", "week", "month"].includes(viewParams && viewParams.view) ? viewParams.view : "day";
+  const initialView = viewParams && viewParams.view === "week" ? "week" : "month";
+  const initialAnchor = calIsValidIso(viewParams && viewParams.date)
+    ? String(viewParams.date).slice(0, 10)
+    : calToday();
   let pendingQuery = "";
   try { pendingQuery = sessionStorage.getItem("kyo_calendar_pending_query") || ""; sessionStorage.removeItem("kyo_calendar_pending_query"); } catch (e) {}
   const initialFilters = { ...CAL_DEFAULT_FILTERS, query: pendingQuery };
   const [view, setView] = useStateCal(initialView);
-  const [anchor, setAnchor] = useStateCal(viewParams && viewParams.date ? String(viewParams.date).slice(0, 10) : calToday());
+  const [anchor, setAnchor] = useStateCal(initialAnchor);
   const [filters, setFilters] = useStateCal(initialFilters);
   const [sort, setSort] = useStateCal("prob");
   const [sortDir, setSortDir] = useStateCal("desc");
-  const [dayData, setDayData] = useStateCal(null);
   const [calendarData, setCalendarData] = useStateCal(null);
   const [loading, setLoading] = useStateCal(true);
   const [error, setError] = useStateCal("");
+  const [pricingById, setPricingById] = useStateCal({});
+  const [pricingLoading, setPricingLoading] = useStateCal(false);
+  const [pricingError, setPricingError] = useStateCal("");
   const [showMore, setShowMore] = useStateCal(false);
   const [savedViews, setSavedViews] = useStateCal(() => window.KYO.getSavedCalendarViews ? window.KYO.getSavedCalendarViews() : []);
   const [activeSaved, setActiveSaved] = useStateCal("");
   const [visibleColumns, setVisibleColumns] = useStateCal(calDefaultVisibleColumns);
-  const [selectedDay, setSelectedDay] = useStateCal(anchor);
+  const [selectedDays, setSelectedDays] = useStateCal(() => [calNearestBusinessDay(initialAnchor)]);
   const [expandedDays, setExpandedDays] = useStateCal({});
   const [notice, setNotice] = useStateCal("");
+  const [agendaItems, setAgendaItems] = useStateCal([]);
+  const [agendaError, setAgendaError] = useStateCal("");
+  const [agendaRevision, setAgendaRevision] = useStateCal(0);
   const [version, setVersion] = useStateCal(0);
   const [showAllDates, setShowAllDates] = useStateCal(false);
+  const selectionMonthRef = useRefCal(calMonthKey(initialAnchor));
+  const pendingSelectionRef = useRefCal(null);
+  const pricingRequestRef = useRefCal(0);
+  const pricingAbortRef = useRefCal(null);
 
   useEffectCal(() => {
-    const nextView = ["day", "week", "month"].includes(viewParams?.view) ? viewParams.view : "day";
-    const nextAnchor = /^\d{4}-\d{2}-\d{2}$/.test(String(viewParams?.date || "")) ? String(viewParams.date) : calToday();
+    const nextView = viewParams?.view === "week" ? "week" : "month";
+    const nextAnchor = calIsValidIso(viewParams?.date) ? String(viewParams.date) : calToday();
     setView(nextView);
     setAnchor(nextAnchor);
-    if (nextView === "month") setSelectedDay(nextAnchor);
+    setExpandedDays({});
+    if (nextView === "month") {
+      const nextMonth = calMonthKey(nextAnchor);
+      const pending = pendingSelectionRef.current;
+      if (pending && pending.month === nextMonth) {
+        setSelectedDays(pending.days);
+        pendingSelectionRef.current = null;
+      } else if (selectionMonthRef.current !== nextMonth) {
+        setSelectedDays([calNearestBusinessDay(nextAnchor)]);
+      }
+      selectionMonthRef.current = nextMonth;
+    }
   }, [viewParams?.view, viewParams?.date]);
 
+  const calendarPeriod = view === "month" ? calMonthKey(anchor) : calIso(calWeekStart(anchor));
+  const agendaRange = useMemoCal(() => {
+    if (view === "week") {
+      const dates = calWeekIsos(anchor);
+      return { dateFrom: dates[0], dateTo: dates[dates.length - 1] };
+    }
+    const date = calDate(anchor);
+    const first = new Date(date.getFullYear(), date.getMonth(), 1);
+    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0);
+    return { dateFrom: calIso(first), dateTo: calIso(last) };
+  }, [view, calendarPeriod]);
   useEffectCal(() => {
     let cancelled = false;
     setLoading(true);
     setError("");
-    const calView = view === "month" ? "month" : "week";
-    Promise.all([
-      window.KYO.loadFeatured("day").catch(e => ({ ok: false, error: e.message })),
-      window.KYO.loadFeaturedCalendar(calView, anchor).catch(e => ({ ok: false, error: e.message })),
-    ]).then(([d, c]) => {
+    setCalendarData(null);
+    window.KYO.loadFeaturedCalendar(view, anchor).then(c => {
       if (cancelled) return;
-      setDayData(d);
       setCalendarData(c);
       if (c && c.error) setError(c.error);
-      else if (c && c.demo && view !== "day") setError("El calendario predictivo requiere un libro cargado (Excel).");
-      else if (c && c.status === "no_data" && view !== "day") setError("Sin datos cargados para el calendario predictivo.");
+      else if (c && c.demo) setError("El calendario predictivo mensual requiere un libro cargado (Excel).");
+      else if (c && c.status === "no_data") setError("Sin datos cargados para el calendario predictivo.");
+    }).catch(fetchError => {
+      if (cancelled) return;
+      setCalendarData({ ok: false, days: {} });
+      setError(fetchError.message || "Calendario no disponible.");
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [view, anchor]);
+  }, [view, calendarPeriod, version]);
+
+  useEffectCal(() => {
+    let cancelled = false;
+    setAgendaError("");
+    if (!window.KYO.loadAgendaItems) {
+      setAgendaItems([]);
+      return () => { cancelled = true; };
+    }
+    window.KYO.loadAgendaItems({ ...agendaRange, includeCompleted: true }).then(data => {
+      if (cancelled) return;
+      setAgendaItems(Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : []);
+    }).catch(loadError => {
+      if (cancelled) return;
+      setAgendaItems([]);
+      setAgendaError(loadError.message || "No se pudieron cargar los compromisos de Agenda.");
+    });
+    return () => { cancelled = true; };
+  }, [agendaRange.dateFrom, agendaRange.dateTo, agendaRevision, version]);
+
+  useEffectCal(() => {
+    const refresh = () => setAgendaRevision(value => value + 1);
+    window.addEventListener("kyo:agenda-updated", refresh);
+    return () => window.removeEventListener("kyo:agenda-updated", refresh);
+  }, []);
 
   useEffectCal(() => {
     const onUser = () => setVersion(v => v + 1);
@@ -881,37 +1322,60 @@ function CalendarView({ navigate, viewParams }) {
     };
   }, []);
 
-  useEffectCal(() => { setSelectedDay(anchor); setExpandedDays({}); }, [anchor, view]);
-
-  const dayRowsByCu = useMemoCal(() => {
-    const out = {};
-    (window.KYO.getVisibleFeatured(dayData) || []).forEach(r => { out[r.cu] = r; });
-    return out;
-  }, [dayData, version]);
-
-  const calendarRows = useMemoCal(() => {
+  const calendarRowsBase = useMemoCal(() => {
     const days = window.KYO.getVisibleFeaturedCalendar(calendarData);
+    const clientsByCu = new Map((window.KYO.clients || []).map(client => [String(client.cu == null ? "" : client.cu), client]));
     const rows = [];
-    Object.entries(days || {}).forEach(([iso, list]) => (list || []).forEach(r => rows.push(calNormalizeRow(r, iso, dayRowsByCu))));
-    return rows;
-  }, [calendarData, dayRowsByCu, version]);
+    Object.entries(days || {}).forEach(([iso, list]) => (list || []).forEach(r => rows.push(calNormalizeRow(r, iso, clientsByCu))));
+    return calUniqueClientDates(rows);
+  }, [calendarData, version]);
 
-  const fallbackDayRows = useMemoCal(() =>
-    (window.KYO.getVisibleFeatured(dayData) || []).map(r => calNormalizeRow(r, anchor, dayRowsByCu))
-  , [dayData, anchor, dayRowsByCu, version]);
+  const pricingOffers = useMemoCal(() => calBuildPricingOffers(calendarRowsBase), [calendarRowsBase]);
+  const pricingOfferKey = useMemoCal(() => JSON.stringify(pricingOffers.map(item => item.id)), [pricingOffers]);
+
+  useEffectCal(() => {
+    pricingAbortRef.current?.abort();
+    const controller = new AbortController();
+    pricingAbortRef.current = controller;
+    const requestId = ++pricingRequestRef.current;
+    setPricingById({});
+    setPricingError("");
+    if (!pricingOffers.length || !calendarData || calendarData.demo || calendarData.ok === false) {
+      setPricingLoading(false);
+      return () => controller.abort();
+    }
+    setPricingLoading(true);
+    window.KYO.simulatePricingBatch(pricingOffers, { signal: controller.signal }).then(results => {
+      if (requestId !== pricingRequestRef.current || controller.signal.aborted) return;
+      const mapped = {};
+      (results || []).forEach(result => { if (result && result.id != null) mapped[String(result.id)] = result; });
+      setPricingById(mapped);
+    }).catch(batchError => {
+      if (requestId !== pricingRequestRef.current || batchError.name === "AbortError") return;
+      setPricingById({});
+      setPricingError(batchError.message || "Resultado del Cotizador no disponible.");
+    }).finally(() => {
+      if (requestId === pricingRequestRef.current && !controller.signal.aborted) setPricingLoading(false);
+    });
+    return () => controller.abort();
+  }, [pricingOfferKey, calendarData]);
+
+  const agendaByClientDate = useMemoCal(() => calAgendaByClientDate(agendaItems), [agendaItems]);
+  const calendarRows = useMemoCal(() => calendarRowsBase.map(row => {
+    const id = calPricingSignature(row);
+    const pricing = id ? pricingById[id] || null : null;
+    const enriched = {
+      ...row,
+      agendaItems: agendaByClientDate[String(row.date || "") + ":" + String(row.cu == null ? "" : row.cu)] || [],
+      pricing,
+      pricingStatus: pricing ? "ready" : pricingLoading && id ? "loading" : "unavailable",
+    };
+    enriched.rofEsperado = calEstimateRof(enriched);
+    return enriched;
+  }), [calendarRowsBase, pricingById, pricingLoading, agendaByClientDate]);
 
   const weekIsos = useMemoCal(() => calWeekIsos(anchor), [anchor]);
-  const monthWeekIsos = useMemoCal(() => calWeekIsos(selectedDay || anchor), [selectedDay, anchor]);
 
-  // Vista Dia: una fila por cliente con dayMap de la semana del ancla (cuadrados L–V).
-  const dayBase = useMemoCal(() => {
-    const hasCalendar = calendarData && calendarData.ok && !calendarData.demo;
-    if (!hasCalendar) return buildSquareRows(fallbackDayRows, [anchor]);
-    const set = new Set(weekIsos);
-    return buildSquareRows(calendarRows.filter(r => set.has(r.date)), weekIsos);
-  }, [calendarData, calendarRows, fallbackDayRows, weekIsos, anchor]);
-
-  // Vista Semana (agenda) y Mes (rejilla): filas por-dia del rango.
   const weekBase = useMemoCal(() => {
     const set = new Set(weekIsos);
     const rows = calendarRows.filter(r => set.has(r.date));
@@ -920,26 +1384,15 @@ function CalendarView({ navigate, viewParams }) {
 
   const monthBase = useMemoCal(() => {
     const set = new Set(calMonthIsos(anchor));
-    const rows = calendarRows.filter(r => set.has(r.date));
-    return showAllDates ? rows : calDedupeClientDates(rows);
-  }, [calendarRows, anchor, showAllDates]);
+    return calUniqueClientDates(calendarRows.filter(r => set.has(r.date)));
+  }, [calendarRows, anchor]);
 
-  // Detalle de Mes (bajo la rejilla): igual que Dia, para la semana del dia elegido,
-  // limitado a los clientes con senal ese dia.
-  const monthDetailBase = useMemoCal(() => {
-    if (!selectedDay) return [];
-    const set = new Set(monthWeekIsos);
-    const built = buildSquareRows(calendarRows.filter(r => set.has(r.date)), monthWeekIsos);
-    const onDay = new Set(monthBase.filter(r => r.date === selectedDay).map(r => r.cu));
-    return built.filter(r => onDay.has(r.cu));
-  }, [calendarRows, monthBase, selectedDay, monthWeekIsos]);
-
-  const dayRows = useMemoCal(() => calSortRows(applyCalendarFilters(dayBase, filters), sort, sortDir), [dayBase, filters, sort, sortDir]);
   const weekAgendaRows = useMemoCal(() => calSortRows(applyCalendarFilters(weekBase, filters), sort, sortDir), [weekBase, filters, sort, sortDir]);
-  const monthGridRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthBase, filters), sort, sortDir), [monthBase, filters, sort, sortDir]);
-  const monthDetailRows = useMemoCal(() => calSortRows(applyCalendarFilters(monthDetailBase, filters), sort, sortDir), [monthDetailBase, filters, sort, sortDir]);
-  const currentRows = view === "day" ? dayRows : view === "week" ? weekAgendaRows : monthGridRows;
-  const optionBase = view === "day" ? dayBase : view === "week" ? weekBase : monthBase;
+  const monthFiltered = useMemoCal(() => calMonthFilteredRows(monthBase, selectedDays, anchor, filters), [monthBase, selectedDays, anchor, filters]);
+  const monthGridRows = monthFiltered.gridRows;
+  const monthDetailRows = useMemoCal(() => calSortRows(monthFiltered.detailRows, sort, sortDir), [monthFiltered, sort, sortDir]);
+  const currentRows = view === "week" ? weekAgendaRows : monthDetailRows;
+  const optionBase = view === "week" ? weekBase : monthBase;
   const options = useMemoCal(() => calFilterOptions(optionBase), [optionBase]);
   const chips = useMemoCal(() => calFilterChips(filters), [filters]);
 
@@ -951,9 +1404,7 @@ function CalendarView({ navigate, viewParams }) {
     setSortDir(["name", "cu", "ejecutivo", "product", "direction", "moneda", "date", "weekday"].includes(key) ? "asc" : "desc");
   };
   const sortFromColumn = (column) => {
-    const key = column === "weekProb" || column === "probability"
-      ? "prob"
-      : column === "amountUsd" ? "volume" : column;
+    const key = column === "probability" ? "prob" : column === "amountUsd" ? "volume" : column;
     if (sort === key) {
       setSortDir(current => current === "desc" ? "asc" : "desc");
     } else {
@@ -964,14 +1415,14 @@ function CalendarView({ navigate, viewParams }) {
   const shift = (amount) => {
     const d = calDate(anchor);
     if (view === "month") d.setMonth(d.getMonth() + amount, 1);
-    else d.setDate(d.getDate() + amount * (view === "week" ? 7 : 1));
+    else d.setDate(d.getDate() + amount * 7);
     navigate("calendar", { view, date: calIso(d) });
   };
 
-  const changeRoute = (nextView, nextDate) => navigate("calendar", { view: nextView, date: nextDate });
+  const changeRoute = (nextView, nextDate) => navigate("calendar", { view: nextView === "week" ? "week" : "month", date: nextDate });
+  const toggleSelectedDay = (iso) => setSelectedDays(days => calToggleSelectedDays(days, iso, anchor));
 
   const title = useMemoCal(() => {
-    if (view === "day") return fmt.date(anchor);
     if (view === "week") {
       const isos = calWeekIsos(anchor);
       return fmt.date(isos[0]) + " - " + fmt.date(isos[4]);
@@ -991,6 +1442,7 @@ function CalendarView({ navigate, viewParams }) {
       sortDir,
       visibleColumns,
       showAllDates,
+      selectedDays: view === "month" ? calValidateSelectedDays(selectedDays, anchor) : [],
     });
     setSavedViews(rows);
     setActiveSaved(name);
@@ -1001,17 +1453,28 @@ function CalendarView({ navigate, viewParams }) {
     const v = savedViews.find(x => x.name === name);
     setActiveSaved(name || "");
     if (!v) return;
-    changeRoute(v.view || "day", v.anchor || calToday());
+    const nextView = v.view === "week" ? "week" : "month";
+    const nextAnchor = calIsValidIso(v.anchor) ? String(v.anchor).slice(0, 10) : calToday();
+    if (nextView === "month") {
+      const hasSavedSelection = Object.prototype.hasOwnProperty.call(v, "selectedDays");
+      const restored = hasSavedSelection
+        ? calValidateSelectedDays(v.selectedDays, nextAnchor)
+        : [calNearestBusinessDay(nextAnchor)];
+      pendingSelectionRef.current = nextView !== view || nextAnchor !== anchor
+        ? { month: calMonthKey(nextAnchor), days: restored }
+        : null;
+      setSelectedDays(restored);
+    } else pendingSelectionRef.current = null;
+    changeRoute(nextView, nextAnchor);
     setFilters({ ...CAL_DEFAULT_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "prob");
     setSortDir(v.sortDir === "asc" ? "asc" : "desc");
     setShowAllDates(!!v.showAllDates);
-    const def = calDefaultVisibleColumns();
     const vc = v.visibleColumns || {};
+    const savedMonthSource = Array.isArray(vc.month) ? vc.month : (Array.isArray(vc.day) ? vc.day : []);
     setVisibleColumns({
-      day: Array.isArray(vc.day) ? vc.day : def.day,
-      week: Array.isArray(vc.week) ? vc.week : def.week,
-      month: Array.isArray(vc.month) ? vc.month : def.month,
+      week: calVisibleColumnsFor("week", vc.week),
+      month: calVisibleColumnsFor("month", savedMonthSource),
     });
   };
 
@@ -1024,22 +1487,18 @@ function CalendarView({ navigate, viewParams }) {
   };
 
   const exportPayload = async () => {
-    const base = view === "day"
-      ? buildCalendarExport({ view: "day", rows: dayRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
-      : view === "week"
-        ? buildCalendarExport({ view: "week", rows: weekAgendaRows, weekIsos, visibleColumns, fmt, savedViewName: activeSaved })
-        : buildCalendarExport({ view: "month", rows: monthDetailRows, weekIsos: monthWeekIsos, visibleColumns, fmt, savedViewName: activeSaved });
+    const base = buildCalendarExport({ view, rows: currentRows, visibleColumns, fmt, savedViewName: activeSaved });
     // Metadatos de la vista para que el Excel documente qué se está viendo:
     // título (rango de fechas), filtros activos y KPIs — igual que en pantalla.
-    const viewLabel = { day: "Día", week: "Semana", month: "Mes" }[view] || view;
+    const viewLabel = { week: "Semana", month: "Mes" }[view] || view;
     const payload = {
       ...base,
       title: "Calendario · " + viewLabel + " · " + title,
       filters: chips.map(ch => ch.label),
       kpis: [
-        ["Clientes visibles", String(kpis.count)],
+        ["Filas visibles", String(kpis.count)],
         ["Volumen esperado", fmt.usd(kpis.vol)],
-        ["ROF esperado", "S/ " + Math.round(kpis.rof).toLocaleString()],
+        ["ROF esperado", calRofAggregateLabel(kpis.rofAggregate)],
         ["Prob. promedio", Math.round(kpis.prob * 100) + "%"],
       ],
     };
@@ -1047,14 +1506,7 @@ function CalendarView({ navigate, viewParams }) {
     setNotice("Excel exportado: " + filename);
   };
 
-  const kpis = useMemoCal(() => {
-    const rows = currentRows;
-    const count = rows.length;
-    const vol = rows.reduce((s, r) => s + (Number(r.amountUsd) || 0), 0);
-    const rof = rows.reduce((s, r) => s + (Number(r.rofEsperado) || 0), 0);
-    const prob = rows.length ? rows.reduce((s, r) => s + (Number(r.probability) || Number(r.weeklyProb) || 0), 0) / rows.length : 0;
-    return { count, vol, rof, prob };
-  }, [view, dayRows, weekAgendaRows, monthGridRows]);
+  const kpis = useMemoCal(() => calCalendarKpis(currentRows), [currentRows]);
 
   const segBtn = (on) => ({ height: 36, padding: "0 13px", borderRadius: 9, border: "1px solid " + (on ? "var(--green)" : "var(--line)"), background: on ? "var(--green)" : "var(--surface)", color: on ? "#fff" : "var(--ink-2)", fontSize: 12.5, fontWeight: 900 });
   const navBtn = { height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 800 };
@@ -1065,8 +1517,7 @@ function CalendarView({ navigate, viewParams }) {
         <div>
           <div className="eyebrow">Pricing Intelligence</div>
           <h1 style={{ margin: "5px 0 4px", fontSize: 29, fontWeight: 900, letterSpacing: "-0.02em", display: "flex", alignItems: "center", gap: 10 }}>
-            Calendario
-            {dayData && <span className="pill" style={{ fontSize: 11, padding: "4px 9px", background: "var(--gold-soft)", color: "var(--gold-600)" }}>{dayData.modelTrained ? "LogReg + Gradient Boosting" : "Heuristico"}</span>}
+            Calendario <span className="pill mono" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 10.5, padding: "3px 8px", letterSpacing: 0 }}>IA</span>
           </h1>
           <p style={{ margin: 0, fontSize: 13.5, color: "var(--muted)" }}>Anticipa cuando podrian operar los clientes de la cartera activa.</p>
         </div>
@@ -1079,20 +1530,20 @@ function CalendarView({ navigate, viewParams }) {
           <button onClick={() => saveView()} style={navBtn}><Icon name="check" size={14} strokeWidth={2.4} />Guardar vista</button>
           <button onClick={() => activeSaved && saveView(activeSaved)} disabled={!activeSaved} style={{ ...navBtn, opacity: activeSaved ? 1 : 0.5 }}>Actualizar</button>
           <button onClick={deleteSaved} disabled={!activeSaved} title="Eliminar vista" style={{ ...navBtn, width: 36, padding: 0, justifyContent: "center", opacity: activeSaved ? 1 : 0.5 }}><Icon name="trash" size={14} strokeWidth={2} /></button>
-          <CalendarColumnPicker view={view} visibleColumns={visibleColumns} setVisibleColumns={setVisibleColumns} />
-          <button onClick={() => exportPayload()} style={{ ...navBtn, background: "var(--green)", color: "#fff", border: "1px solid var(--green)" }}><Icon name="download" size={14} strokeWidth={2.2} />Exportar Excel</button>
+          {view === "month" && <CalendarColumnPicker view="month" visibleColumns={visibleColumns} setVisibleColumns={setVisibleColumns} />}
+          <button onClick={() => exportPayload()} disabled={pricingLoading} style={{ ...navBtn, background: "var(--green)", color: "#fff", border: "1px solid var(--green)", opacity: pricingLoading ? 0.55 : 1 }}><Icon name="download" size={14} strokeWidth={2.2} />Exportar Excel</button>
         </div>
       </div>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
         <div style={{ display: "flex", gap: 6 }}>
-          {[["day", "Dia"], ["week", "Semana"], ["month", "Mes"]].map(([k, label]) => <button key={k} onClick={() => changeRoute(k, anchor)} style={segBtn(view === k)}>{label}</button>)}
+          {[["month", "Mes"], ["week", "Semana"]].map(([k, label]) => <button key={k} onClick={() => changeRoute(k, anchor)} style={segBtn(view === k)}>{label}</button>)}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-          <label style={{ height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid " + (showAllDates ? "var(--blue)" : "var(--line)"), background: showAllDates ? "var(--blue-tint)" : "var(--surface)", color: showAllDates ? "var(--blue)" : "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, cursor: "pointer", userSelect: "none" }}>
+          {view === "week" && <label style={{ height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid " + (showAllDates ? "var(--blue)" : "var(--line)"), background: showAllDates ? "var(--blue-tint)" : "var(--surface)", color: showAllDates ? "var(--blue)" : "var(--ink-2)", display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, cursor: "pointer", userSelect: "none" }}>
             <input type="checkbox" checked={showAllDates} onChange={e => setShowAllDates(e.target.checked)} style={{ accentColor: "var(--green)" }} />
             Mostrar todas las fechas
-          </label>
+          </label>}
           <select value={sort} onChange={e => chooseSort(e.target.value)} style={{ height: 36, borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", padding: "0 10px", fontSize: 12.5, fontWeight: 800 }}>
             <option value="prob">Orden: probabilidad</option>
             <option value="rof">Orden: ROF</option>
@@ -1117,10 +1568,10 @@ function CalendarView({ navigate, viewParams }) {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 10, marginBottom: 12 }}>
-        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Clientes visibles" value={kpis.count.toLocaleString()} sub={view === "week" ? "filas semanales" : "predicciones"} /></div>
+        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Predicciones visibles" value={kpis.count.toLocaleString()} sub={view === "week" ? "filas semanales" : "cliente por dia"} /></div>
         <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Volumen esperado" value={fmt.usd(kpis.vol)} sub="filtrado" /></div>
-        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="ROF esperado" value={"S/ " + Math.round(kpis.rof).toLocaleString()} sub="estimado" /></div>
-        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Prob. promedio" value={Math.round(kpis.prob * 100) + "%"} sub={view === "week" ? "semanal" : "vista actual"} /></div>
+        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="ROF esperado" value={calRofAggregateLabel(kpis.rofAggregate)} sub={calRofAggregateSub(kpis.rofAggregate)} /></div>
+        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Prob. operacion promedio" value={Math.round(kpis.prob * 100) + "%"} sub="dias seleccionados" /></div>
       </div>
 
       <CalendarFilterPanel filters={filters} setFilter={setFilter} resetFilters={clearFilters} options={options} showMore={showMore} setShowMore={setShowMore} />
@@ -1128,19 +1579,24 @@ function CalendarView({ navigate, viewParams }) {
 
       {notice && <div style={{ marginBottom: 12, padding: "9px 12px", borderRadius: 9, background: "var(--green-soft)", color: "var(--green-700)", fontSize: 12.5, fontWeight: 800, display: "flex", justifyContent: "space-between", alignItems: "center" }}>{notice}<button onClick={() => setNotice("")} title="Cerrar"><Icon name="x" size={13} strokeWidth={2.2} /></button></div>}
       {error && <div style={{ marginBottom: 12, padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13, fontWeight: 700 }}>{error}</div>}
+      {pricingError && <div style={{ marginBottom: 12, padding: "10px 13px", borderRadius: 10, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 12.5, fontWeight: 750 }}>El calendario sigue disponible. {pricingError} Las filas muestran "Resultado no disponible".</div>}
+      {agendaError && <div style={{ marginBottom: 12, padding: "10px 13px", borderRadius: 10, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 12.5, fontWeight: 750 }}>Las predicciones siguen disponibles. {agendaError}</div>}
       {loading && <div style={{ padding: 18, fontSize: 13, color: "var(--muted)" }}>Calculando calendario...</div>}
 
-      {!loading && view === "day" && (
-        <CalendarDayTable rows={dayRows} weekIsos={weekIsos} columns={visibleColumns.day} fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn} />
-      )}
       {!loading && view === "week" && (
-        <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} />
+        <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} agendaItems={agendaItems} />
       )}
       {!loading && view === "month" && (
         <>
-          <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDay={selectedDay} setSelectedDay={iso => changeRoute("month", iso)} fmt={fmt} />
+          <div className="card" style={{ padding: "10px 12px", marginBottom: 8, boxShadow: "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12.5, color: "var(--ink-2)", fontWeight: 800 }}><span className="mono" style={{ color: "var(--green-700)", fontWeight: 900 }}>{selectedDays.length}</span> {selectedDays.length === 1 ? "dia seleccionado" : "dias seleccionados"}. Haz clic en un dia habil para agregarlo o retirarlo.</span>
+            <button type="button" onClick={() => setSelectedDays([])} disabled={!selectedDays.length} style={{ ...navBtn, height: 32, opacity: selectedDays.length ? 1 : 0.45 }}>Limpiar seleccion</button>
+          </div>
+          <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDays={selectedDays} onToggleDay={toggleSelectedDay} fmt={fmt} agendaItems={agendaItems} navigate={navigate} />
+          <CalendarAgendaSummary items={agendaItems} selectedDays={selectedDays} navigate={navigate} fmt={fmt} />
           <div style={{ marginTop: 12 }}>
-            <CalendarDayTable rows={monthDetailRows} weekIsos={monthWeekIsos} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn} />
+            <CalendarDetailTable rows={monthDetailRows} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn}
+              emptyMessage={!selectedDays.length ? "Selecciona uno o mas dias habiles del calendario para ver el detalle." : "Sin clientes para los dias y filtros seleccionados."} />
           </div>
         </>
       )}
@@ -1148,4 +1604,19 @@ function CalendarView({ navigate, viewParams }) {
   );
 }
 
-Object.assign(window, { CalendarView });
+Object.assign(window, {
+  CalendarView,
+  buildCalendarExport,
+  calAggregateRof,
+  calBuildPricingOffers,
+  calCalendarKpis,
+  calCompactDate,
+  calDefaultVisibleColumns,
+  calMonthFilteredRows,
+  calNearestBusinessDay,
+  calRofAggregateLabel,
+  calToggleSelectedDays,
+  calUniqueClientDates,
+  calValidateSelectedDays,
+  calVisibleColumnsFor,
+});

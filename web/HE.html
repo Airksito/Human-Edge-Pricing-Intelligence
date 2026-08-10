@@ -39,6 +39,7 @@
   <!-- Views -->
   <script type="text/babel" src="client.jsx"></script>
   <script type="text/babel" src="calendar.jsx"></script>
+  <script type="text/babel" src="agenda.jsx"></script>
   <script type="text/babel" src="home.jsx"></script>
   <script type="text/babel" src="simulator.jsx"></script>
   <script type="text/babel" src="account.jsx"></script>
@@ -58,13 +59,15 @@
     function ProfileOnboarding({ onDone }) {
       const defaultTrader = (window.KYO.TRADERS || [])[0] || "";
       const [step, setStep] = React.useState(1); // 1=fuente de datos, 2=perfil/cartera
-      const [form, setForm] = React.useState({ name: "", team: "Banca Corporativa", position: "Trader", portfolioName: defaultTrader });
+      const [form, setForm] = React.useState({ name: "", email: "", team: "Banca Corporativa", position: "Trader", portfolioName: defaultTrader, hierarchyFilters: {} });
       const [uploading, setUploading] = React.useState(false);
       const [uploadError, setUploadError] = React.useState(null);
       const [uploadSchema, setUploadSchema] = React.useState("auto");
+      const [activeSchema, setActiveSchema] = React.useState("");
       const [dragOver, setDragOver] = React.useState(false);
       const [loadedData, setLoadedData] = React.useState(null); // datos reales ya cargados en el server
       const fileInputRef = React.useRef(null);
+      const realEstateFileInputRef = React.useRef(null);
 
       // Al abrir, detectar si el server ya tiene un dataset real listo (restaurado
       // de una carga previa) para ofrecer "Continuar con los datos cargados".
@@ -76,7 +79,9 @@
               const state = await fetch("/api/data/state").then(r => r.json());
               meta = state.meta || {};
             } catch (e) {}
-            setLoadedData({ filename: d.filename, latestDate: meta.latest_date, rows: meta.clean_rows });
+            const schema = meta.effective_schema || meta.detected_schema || "";
+            setActiveSchema(schema);
+            setLoadedData({ filename: d.filename, latestDate: meta.latest_date, rows: meta.clean_rows, schema });
           }
         }).catch(() => {});
       }, []);
@@ -86,18 +91,50 @@
         if (loadedData && loadedData.filename) localStorage.setItem("kyo_data_filename", loadedData.filename);
         if (window.KYO.dataStore) window.KYO.dataStore.mode = "uploaded";
         window.KYO.uploadProcessing = true;
-        setForm(prev => ({ ...prev, portfolioName: "__all__" }));
+        setForm(prev => ({
+          ...prev,
+          team: loadedData && loadedData.schema === "banca_negocio_real_estate" ? "Real Estate" : prev.team,
+          portfolioName: "__all__",
+          hierarchyFilters: {},
+        }));
         setStep(2);
       };
 
       const update = (k, v) => setForm(prev => {
         const next = { ...prev, [k]: v };
+        if (k === "team") {
+          next.portfolioName = "__all__";
+          next.hierarchyFilters = {};
+        }
         if (k === "position" && v === "Analista" && !next.portfolioName) next.portfolioName = "__all__";
         if (k === "position" && v === "Trader" && next.portfolioName === "__all__") next.portfolioName = defaultTrader;
         return next;
       });
       const portfolioOptions = window.KYO.getPortfolioOptions ? window.KYO.getPortfolioOptions() : (window.KYO.TRADERS || []);
-      const canSave = form.name.trim().length >= 2 && !!form.portfolioName;
+      const hierarchyConfig = window.KYO.getBankHierarchyConfig ? window.KYO.getBankHierarchyConfig(form.team) : [{ key: "cartera", label: "Cartera" }];
+      const selectedHierarchy = {
+        ...(form.hierarchyFilters || {}),
+        ...(form.portfolioName && form.portfolioName !== "__all__" ? { cartera: form.portfolioName } : {}),
+      };
+      const hierarchyFields = hierarchyConfig.map(item => ({
+        ...item,
+        options: window.KYO.getHierarchyOptions ? window.KYO.getHierarchyOptions(item.key, selectedHierarchy, form.team) : (item.key === "cartera" ? portfolioOptions : []),
+      })).filter(item => item.options.length > 0 || selectedHierarchy[item.key]);
+      const updateHierarchy = (field, value) => setForm(prev => {
+        const config = window.KYO.getBankHierarchyConfig ? window.KYO.getBankHierarchyConfig(prev.team) : hierarchyConfig;
+        const index = config.findIndex(item => item.key === field);
+        const filters = { ...(prev.hierarchyFilters || {}) };
+        if (value) filters[field] = value;
+        else delete filters[field];
+        if (index >= 0) config.slice(index + 1).forEach(item => delete filters[item.key]);
+        return {
+          ...prev,
+          hierarchyFilters: filters,
+          portfolioName: filters.cartera || "__all__",
+        };
+      });
+      const realEstateDetailReady = activeSchema === "banca_negocio_real_estate";
+      const canSave = form.name.trim().length >= 2 && !!form.portfolioName && (form.team !== "Real Estate" || realEstateDetailReady);
       const inputStyle = { height: 42, padding: "0 13px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 14, fontFamily: "var(--font)", outline: "none" };
       const labelStyle = { fontSize: 12, fontWeight: 700, color: "var(--ink-2)" };
 
@@ -111,7 +148,7 @@
         reader.readAsDataURL(file);
       });
 
-      const handleExcelUpload = async (file) => {
+      const handleExcelUpload = async (file, schemaOverride = uploadSchema) => {
         if (!file) return;
         setUploading(true);
         setUploadError(null);
@@ -121,7 +158,7 @@
           // poll de /api/data/upload-status hasta que esté listo.
           const fd = new FormData();
           fd.append("file", file, file.name);
-          fd.append("schema", uploadSchema);
+          fd.append("schema", schemaOverride);
           const resp = await fetch("/api/data/upload", { method: "POST", body: fd });
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) throw new Error(data.detail || data.error || "No se pudo procesar el archivo.");
@@ -132,7 +169,15 @@
           if (data.filename) localStorage.setItem("kyo_data_filename", data.filename);
           if (window.KYO.dataStore) window.KYO.dataStore.mode = "uploaded";
           window.KYO.uploadProcessing = true;
-          setForm(prev => ({ ...prev, portfolioName: "__all__" }));
+          const resolvedSchema = data.meta && (data.meta.effective_schema || data.meta.detected_schema) || schemaOverride;
+          setActiveSchema(resolvedSchema);
+          setLoadedData({ filename: data.filename || file.name, latestDate: data.meta && data.meta.latest_date, rows: data.meta && data.meta.clean_rows, schema: resolvedSchema });
+          setForm(prev => ({
+            ...prev,
+            team: resolvedSchema === "banca_negocio_real_estate" ? "Real Estate" : prev.team,
+            portfolioName: "__all__",
+            hierarchyFilters: {},
+          }));
           setStep(2);
         } catch (err) {
           setUploadError(err.message || "Error procesando el archivo.");
@@ -204,8 +249,12 @@
                   <label style={{ fontSize: 11.5, fontWeight: 800, color: "var(--ink-2)" }}>Formato de operaciones</label>
                   <select value={uploadSchema} onChange={e => setUploadSchema(e.target.value)} style={{ height: 38, padding: "0 12px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontWeight: 700, color: "var(--ink-2)" }}>
                     <option value="auto">Auto</option>
-                    <option value="empresa_corporativa">Empresa / Corporativa</option>
+                    <option value="banca_empresa">Banca Empresa</option>
+                    <option value="banca_corpo">Banca Corpo</option>
+                    <option value="banca_institucional">Banca Institucional</option>
                     <option value="banca_negocio">Banca Negocio</option>
+                    <option value="banca_negocio_real_estate">Real Estate</option>
+                    <option value="empresa_corporativa">Empresa / Corporativa (genérico)</option>
                   </select>
                   <div style={{ fontSize: 11.5, color: "var(--muted)" }}>Solo se procesan operaciones con Canal = MD.</div>
                 </div>
@@ -260,12 +309,18 @@
                 <label style={labelStyle}>Nombre</label>
                 <input value={form.name} onChange={e => update("name", e.target.value)} placeholder="Tu nombre" autoFocus style={inputStyle} />
               </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, gridColumn: "1 / -1" }}>
+                <label style={labelStyle}>Correo <span style={{ fontWeight: 500, textTransform: "none" }}>(opcional, para invitaciones)</span></label>
+                <input type="email" value={form.email} onChange={e => update("email", e.target.value)} placeholder="nombre@empresa.com" autoComplete="email" style={inputStyle} />
+              </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                 <label style={labelStyle}>Equipo</label>
                 <select value={form.team} onChange={e => update("team", e.target.value)} style={inputStyle}>
                   <option>Banca Empresa</option>
-                  <option>Banca Corporativa</option>
+                  <option value="Banca Corporativa">Banca Corpo</option>
+                  <option>Banca Institucional</option>
                   <option>Banca Negocio</option>
+                  <option>Real Estate</option>
                 </select>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -275,14 +330,46 @@
                   <option>Analista</option>
                 </select>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 5, gridColumn: "1 / -1" }}>
-                <label style={labelStyle}>Cartera visible</label>
-                <select value={form.portfolioName} onChange={e => update("portfolioName", e.target.value)} style={inputStyle}>
-                  <option value="__all__">Todas las carteras</option>
-                  {!window.KYO.uploadProcessing && portfolioOptions.map(t => <option key={t} value={t}>{t}</option>)}
-                </select>
+              {form.team === "Real Estate" && (
+                <div style={{ gridColumn: "1 / -1", padding: 14, borderRadius: 12, border: `1px solid ${realEstateDetailReady ? "var(--green-soft)" : "var(--gold-200, #ead38a)"}`, background: realEstateDetailReady ? "var(--green-tint)" : "var(--gold-soft)" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 800, color: realEstateDetailReady ? "var(--green-700)" : "var(--gold-600)" }}>
+                        {realEstateDetailReady ? "Detalle Real Estate cargado" : "Detalle Real Estate requerido"}
+                      </div>
+                      <div style={{ marginTop: 3, fontSize: 11.8, color: "var(--muted)", lineHeight: 1.45 }}>
+                        {realEstateDetailReady
+                          ? `${loadedData && loadedData.filename || "Archivo listo"} · cliente principal: Grupo Económico`
+                          : "Sube el archivo con CODUNICO, GRUPO ECONOMICO, CLIENTE, SECTORISTA y el detalle de cada operación."}
+                      </div>
+                    </div>
+                    <button type="button" disabled={uploading} onClick={() => realEstateFileInputRef.current && realEstateFileInputRef.current.click()} style={{ height: 36, padding: "0 12px", borderRadius: 9, background: realEstateDetailReady ? "var(--surface)" : "var(--green-700)", border: "1px solid var(--green-700)", color: realEstateDetailReady ? "var(--green-700)" : "#fff", fontSize: 12, fontWeight: 800 }}>
+                      {uploading ? "Procesando…" : realEstateDetailReady ? "Reemplazar detalle" : "Subir detalle"}
+                    </button>
+                    <input ref={realEstateFileInputRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={e => { const file = e.target.files[0]; if (file) handleExcelUpload(file, "banca_negocio_real_estate"); e.target.value = ""; }} />
+                  </div>
+                  {form.team === "Real Estate" && uploadError && <div style={{ marginTop: 8, fontSize: 11.8, color: "var(--reject)", fontWeight: 650 }}>{uploadError}</div>}
+                </div>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, gridColumn: "1 / -1" }}>
+                {hierarchyFields.length === 0 ? (
+                  <label style={{ display: "flex", flexDirection: "column", gap: 5, gridColumn: "1 / -1" }}>
+                    <span style={labelStyle}>Universo visible</span>
+                    <select value={form.portfolioName} onChange={e => update("portfolioName", e.target.value)} style={inputStyle}>
+                      <option value="__all__">Todos los datos</option>
+                    </select>
+                  </label>
+                ) : hierarchyFields.map(item => (
+                  <label key={item.key} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <span style={labelStyle}>{item.label}</span>
+                    <select value={selectedHierarchy[item.key] || ""} onChange={e => updateHierarchy(item.key, e.target.value)} style={inputStyle}>
+                      <option value="">Todos · {item.label}</option>
+                      {!window.KYO.uploadProcessing && item.options.map(value => <option key={value} value={value}>{value}</option>)}
+                    </select>
+                  </label>
+                ))}
                 {window.KYO.uploadProcessing && (
-                  <span style={{ fontSize: 11.5, color: "var(--muted)" }}>Tus carteras aparecerán al terminar de cargar; podrás elegirla desde la barra superior.</span>
+                  <span style={{ fontSize: 11.5, color: "var(--muted)", gridColumn: "1 / -1" }}>Los niveles de {form.team} aparecerán al terminar la carga; podrás afinarlos desde la barra superior.</span>
                 )}
               </div>
             </div>
@@ -312,13 +399,13 @@
        Every section of Human Edge has its own URL, so reloading the page (or using
        back/forward) returns exactly where the trader left off. The last route
        is also mirrored to localStorage as fallback when the hash is empty. */
-    const ROUTE_VIEWS = ["home", "reports", "clients", "calendar", "quotes", "simulator", "account", "data", "settings"];
+    const ROUTE_VIEWS = ["home", "reports", "clients", "calendar", "agenda", "quotes", "simulator", "account", "data", "settings"];
     const ROUTE_TABS = {
       quotes: { section: ["quotes", "operations", "reports"], tab: ["all", "accepted", "rejected", "negotiating"] },
       account: { tab: ["overview", "clients", "activity", "prefs"] },
       data: { tab: ["transactions", "rejected", "intraday", "consolidation", "calendar_export"] },
       settings: { tab: ["seguimiento", "model"] },
-      clients: { tab: ["overview", "sim", "quotes", "notes"], forecast: ["week", "month"] },
+      clients: { tab: ["overview", "sim", "quotes", "notes", "agenda"], forecast: ["week", "month"] },
     };
     const routeDate = value => {
       const text = String(value || "");
@@ -342,11 +429,31 @@
       }
       if (!ROUTE_VIEWS.includes(view)) return null;
       if (view === "calendar") return { view, params: {
-        view: ["day", "week", "month"].includes(input.view) ? input.view : "day",
+        // Mes es la vista principal. Bookmarks sin vista, con el legado `day`
+        // o con cualquier valor no soportado se canonizan a `month`.
+        view: input.view === "week" ? "week" : "month",
         date: routeDate(input.date) || todayRoute(),
       } };
+      if (view === "agenda") {
+        const params = {};
+        if (input.cu) params.cu = input.cu;
+        if (routeDate(input.date)) params.date = input.date;
+        if (input.item) params.item = input.item;
+        if (input.action === "create") params.action = "create";
+        if (["Spot", "Forward", "NDF"].includes(input.product)) params.product = input.product;
+        if (["Compra", "Venta"].includes(input.direction)) params.direction = input.direction;
+        if (input.currency) params.currency = input.currency;
+        const volume = Number(input.volumeUSD);
+        if (Number.isFinite(volume) && volume >= 0 && input.volumeUSD !== undefined) params.volumeUSD = String(volume);
+        const spread = Number(input.spread);
+        if (Number.isFinite(spread) && spread > 0) params.spread = String(spread);
+        const operationProbability = Number(input.operationProbability);
+        if (Number.isFinite(operationProbability) && operationProbability >= 0 && operationProbability <= 1 && input.operationProbability !== undefined) params.operationProbability = String(operationProbability);
+        if (input.source) params.source = input.source;
+        return { view, params };
+      }
       if (view === "clients") {
-        if (input.cu === "featured") return { view: "calendar", params: { view: "day", date: todayRoute() } };
+        if (input.cu === "featured") return { view: "calendar", params: { view: "month", date: todayRoute() } };
         if (!input.cu) return { view, params: {} };
         return { view, params: {
           cu: input.cu,
@@ -382,6 +489,7 @@
         const spread = Number(input.spread);
         if (Number.isFinite(spread) && spread > 0) params.spread = String(spread);
         if (["Spot", "Forward", "NDF"].includes(input.product)) params.product = input.product;
+        if (["Compra", "Venta"].includes(input.tipo)) params.tipo = input.tipo;
         const volume = Number(input.volume);
         if (Number.isFinite(volume) && volume >= 0 && input.volume !== undefined) params.volume = String(volume);
         return { view, params };
@@ -760,8 +868,10 @@
             return <HomeView navigate={navigate} />;
           case "calendar":
             return <CalendarView navigate={navigate} viewParams={viewParams} />;
+          case "agenda":
+            return <AgendaView navigate={navigate} viewParams={viewParams} />;
           case "clients": {
-            if (viewParams.cu === "featured") return <CalendarView navigate={navigate} viewParams={{}} />;
+            if (viewParams.cu === "featured") return <CalendarView navigate={navigate} viewParams={{ view: "month", date: todayRoute() }} />;
             if (viewParams.cu) {
               const visible = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
               const c = visible.find(cl => cl.cu === viewParams.cu);
@@ -816,7 +926,7 @@
           <Sidebar key={"side-" + userVersion} view={view} navigate={navigate} insightCount={insightCount} />
           <div className="app-content">
             <Topbar key={"top-" + userVersion} navigate={navigate} onOpenSearch={() => setSearchOpen(true)} />
-            <main className="app-main" key={dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
+            <main className="app-main" key={view === "calendar" ? dataVersion + ":" + view : dataVersion + ":" + userVersion + ":" + view} id="kyo-main" style={{ padding: "24px 32px 40px" }}>
               <ViewErrorBoundary resetKey={view + ":" + (viewParams.cu || "")} onHome={() => navigate("home")}>
                 <ViewHost render={renderView} />
               </ViewErrorBoundary>

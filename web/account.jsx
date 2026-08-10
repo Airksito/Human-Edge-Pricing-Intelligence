@@ -236,9 +236,14 @@ function ProfileEditor({ user, onSave, onCancel }) {
     team: user.team || user.desk || "Banca Empresa",
     position: user.position || user.role || "Trader",
     portfolioName: user.portfolioName || user.traderName || "",
+    hierarchyFilters: user.hierarchyFilters || {},
   });
   const update = (k, v) => setForm(prev => {
     const next = { ...prev, [k]: v };
+    if (k === "team") {
+      next.portfolioName = "__all__";
+      next.hierarchyFilters = {};
+    }
     if (k === "position" && v === "Trader" && next.portfolioName === "__all__") {
       next.portfolioName = (window.KYO.getPortfolioOptions?.() || [])[0] || "";
     }
@@ -261,8 +266,10 @@ function ProfileEditor({ user, onSave, onCancel }) {
           <label style={labelStyle}>Equipo</label>
           <select value={form.team} onChange={e => update("team", e.target.value)} style={inputStyle}>
             <option>Banca Empresa</option>
-            <option>Banca Corporativa</option>
+            <option value="Banca Corporativa">Banca Corpo</option>
+            <option>Banca Institucional</option>
             <option>Banca Negocio</option>
+            <option>Real Estate</option>
           </select>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
