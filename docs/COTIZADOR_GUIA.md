@@ -241,10 +241,12 @@ El ingreso esperado reconoce que subir el spread aumenta ingreso unitario, pero
 normalmente reduce aceptación. La interfaz no debe optimizar solo margen ni
 solo conversión: la curva expresa precisamente ese trade-off.
 
-La grilla de spreads candidatos ya no es fija: se adapta al cliente. Con
-suficiente historial (≥8 transacciones) se deriva de su rango observado
-(min/max/desviación); con poco historial usa múltiplos del benchmark
-(0.5×–2.5×). Sin perfil ni benchmark se usa la grilla por defecto
+La grilla de spreads candidatos ya no es fija: se adapta al cliente. Cuando
+existe una banda reciente, usa los cuantiles 15%–85% ponderados por recencia y
+condicionados al ticket; así acompaña a un cliente que se está abriendo sin
+arrastrar la parte baja de un régimen antiguo. Con suficiente historial pero
+sin banda se deriva del rango observado; con poco historial usa múltiplos del
+benchmark (0.5×–2.5×). Sin perfil ni benchmark se usa la grilla por defecto
 5, 10, …, 80 bps.
 
 Todo candidato se redondea al **bps entero** más cercano: es la unidad en que
@@ -254,9 +256,9 @@ restaba precisión justo en el rango donde más se cotiza — un cliente de
 90–160 bps solo podía recibir múltiplos de 5. El entero ya evita la precisión
 falsa (3487.5) sin ese costo.
 
-El piso y el techo de cordura se aplican **después** de redondear, no antes: al
-revés, un cliente con extremo inferior en 3 bps generaba candidatos bajo el
-piso.
+El mínimo histórico válido del cliente y el techo de cordura se aplican
+**después** de redondear. Por eso ninguna alternativa cotizable queda por
+debajo de un spread que ya fue cobrado al cliente.
 
 El techo global pasó de 400 a 10,000 bps: es un control de errores de captura
 (el p99 real del libro es 6,830), no una política de precio. El techo efectivo
@@ -268,22 +270,30 @@ del cliente.
 
 ## Cómo se elige el spread recomendado
 
-No se escoge necesariamente el máximo `ER`. Para cada escenario se calcula:
+El recomendado parte de un piso comercial:
 
 \[
-\text{Score}(s)=ER(s)\cdot(0.5+0.5p(s))
+Piso=\max(\text{mínimo},\text{promedio},\text{mediana},\text{benchmark})
 \]
 
-Después se aplican ajustes de prudencia:
+Hay una excepción explícita para reactivación. Si la lógica de actividad del
+perfil marca `activity.risk=true` porque el cliente rompió su cadencia habitual,
+el mínimo histórico pasa a ser el piso. En ese modo la recomendación puede
+quedar debajo del promedio o la mediana para recuperar conversión, pero nunca
+debajo del mínimo que el cliente ya observó. La API lo hace auditable mediante
+`pricingMode`, `pricingFloor` y `pricingReason`.
 
-- relación ≥3.8 y spread >130% del benchmark: multiplicar por 0.7;
-- menos de cinco transacciones y spread > benchmark: multiplicar por 0.8;
-- sensibilidad al precio ≥3.8 y spread ≤ benchmark: multiplicar por 1.1;
-- probabilidad <25%: multiplicar por 0.5.
+Primero se conservan los escenarios sobre ese piso cuya probabilidad de
+aceptación sea al menos 60%. Entre ellos se elige el mayor ingreso esperado:
 
-El escenario con mayor score ajustado es el **recomendado**. Este diseño
-favorece una decisión sostenible: no perseguir una aparente ganancia máxima a
-costa de una aceptación extremadamente baja o una relación valiosa.
+\[
+\boxed{s^*=\arg\max_{s\ge Piso,\;p(s)\ge0.60} ER(s)}
+\]
+
+`ER` ya incorpora una vez la probabilidad; multiplicarla de nuevo sesgaba la
+recomendación hacia spreads bajos y regalaba margen. Si ningún precio sobre el
+piso alcanza 60%, se usa el de mayor aceptación más cercano al piso, en lugar
+de perseguir ROF nominal en el extremo de la grilla.
 
 Las alternativas de UI se extraen de la curva:
 
@@ -291,7 +301,7 @@ Las alternativas de UI se extraen de la curva:
   ser mayor que el recomendado.
 - **Agresivo:** escenario cercano a 50%, limitado a no ser menor que el
   recomendado.
-- **Recomendado:** mayor score ajustado.
+- **Recomendado:** mayor ROF esperado sostenible sobre el piso comercial.
 
 ## Tendencia del cliente (solo lectura)
 

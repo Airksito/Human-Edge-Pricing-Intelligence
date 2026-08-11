@@ -29,6 +29,7 @@ from kyo.pricing.domain.profile import (
 )
 from kyo.pricing.domain.service import (
     calculate_expected_revenue,
+    commercial_spread_floor,
     generate_spread_scenarios,
     recommend_from_scenarios,
     resolve_benchmark,
@@ -156,7 +157,7 @@ def _offer_signature(item: dict, profile: dict) -> tuple:
 
 
 _PRICING_PROFILE_FIELDS = (
-    "cu", "median_spread", "min_spread", "max_spread", "spread_std",
+    "cu", "avg_spread", "median_spread", "min_spread", "max_spread", "spread_std",
     "total_transactions",
     "price_sensitivity_proxy", "urgency_proxy_score",
     "relationship_depth_score", "negotiation_proxy_score",
@@ -250,9 +251,19 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "tipo": item["tipo"],
             "market_context": item["market_context"],
             "portfolio_median": portfolio,
+            "client_at_risk": bool((client.get("activity") or {}).get("risk")),
+            "months_since_last": (client.get("activity") or {}).get("monthsSinceLast"),
+            "risk_reason": (client.get("activity") or {}).get("riskReason"),
         }
         band = client_band(context.benchmark_index, cu, item["amount_usd"])
         candidates = list(spread_candidates(profile, benchmark, band))
+        pricing_floor = float(math.ceil(commercial_spread_floor(
+            profile, benchmark, portfolio,
+            client_at_risk=offer["client_at_risk"],
+        )))
+        if pricing_floor not in candidates:
+            candidates.append(pricing_floor)
+            candidates.sort()
         probability_positions: dict[float, int] = {}
         # Reusar la probabilidad propuesta si coincide con un candidato.
         for spread in [offer["proposed_spread"], *candidates]:
@@ -342,6 +353,9 @@ def compact_result(evaluation: dict) -> dict:
         "conservative": result.get("conservative"),
         "recommended": result.get("recommended"),
         "aggressive": result.get("aggressive"),
+        "pricingMode": result.get("pricingMode"),
+        "pricingFloor": result.get("pricingFloor"),
+        "pricingReason": result.get("pricingReason"),
         "benchmark": result.get("benchmark"),
         "recommendedProbability": round(float(evaluation.get("recommended_probability") or 0), 3),
         "confidence": result.get("confidence"),
@@ -405,6 +419,12 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "recommended": float(round(recommended)),
         "conservative": float(round(conservative)),
         "aggressive": float(round(aggressive)),
+        "pricingMode": "reactivacion" if offer.get("client_at_risk") else "normal",
+        "pricingFloor": float(round(commercial_spread_floor(
+            profile, benchmark, offer.get("portfolio_median"),
+            client_at_risk=bool(offer.get("client_at_risk")),
+        ))),
+        "pricingReason": offer.get("risk_reason") if offer.get("client_at_risk") else None,
         "defensibleFloor": defensible,
         "defensibleMinProb": float(config.DEFENSIBLE_MIN_PROB),
         "counteroffer": {

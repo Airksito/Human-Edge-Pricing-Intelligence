@@ -121,6 +121,33 @@ def test_individual_y_batch_tienen_paridad_exacta(mode):
         assert pipe.calls - calls_after_individual == 1
 
 
+def test_curve_expone_contrato_consumible_y_modo_reactivacion():
+    _seed_state("heuristica_base")
+    app_state.payload["clients"][0]["activity"] = {
+        "risk": True,
+        "riskReason": "Rompió su cadencia habitual de operación.",
+        "monthsSinceLast": 3,
+    }
+    client = TestClient(app)
+    offer = {
+        "cu": "0001", "proposedSpread": 17, "volumeUSD": 325_000,
+        "product": "Spot", "tipo": "Compra",
+    }
+
+    response = client.post("/api/pricing/curve", json=offer)
+    body = response.json()
+
+    assert response.status_code == 200
+    assert body["ok"] is True
+    assert body["pricingMode"] == "reactivacion"
+    assert len(body["curve"]) >= 2
+    assert len(body["curve"]) == len(body["scenarios"])
+    assert all({"spread", "probability", "expRevenue"} <= point.keys()
+               for point in body["curve"])
+    assert all(point["spread"] >= 8.0 for point in body["curve"])
+    assert max(point["expRevenue"] for point in body["curve"]) > 0
+
+
 def test_batch_deduplica_firmas_y_vectoriza_una_sola_inferencia(monkeypatch):
     pipe = _seed_state("ml")
     import kyo.pricing.application.evaluation as evaluation

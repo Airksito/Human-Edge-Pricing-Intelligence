@@ -12,7 +12,7 @@ import math
 
 
 PROFILE_HISTORY_FIELDS = (
-    "median_spread", "min_spread", "max_spread", "spread_std",
+    "avg_spread", "median_spread", "min_spread", "max_spread", "spread_std",
 )
 PROFILE_SCORE_FIELDS = (
     "price_sensitivity_proxy",
@@ -102,6 +102,11 @@ def normalise_profile(profile: dict | None) -> dict:
         data.pop("min_spread", None)
         data.pop("max_spread", None)
     else:
+        average = data.get("avg_spread")
+        if average is not None and minimum is not None and minimum > average:
+            data.pop("avg_spread", None)
+        if average is not None and maximum is not None and average > maximum:
+            data.pop("avg_spread", None)
         if median is not None and minimum is not None and minimum > median:
             data.pop("min_spread", None)
         if median is not None and maximum is not None and median > maximum:

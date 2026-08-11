@@ -78,6 +78,13 @@ class AgendaStaticContractTest(unittest.TestCase):
         self.assertIn("AgendaView,", AGENDA)
         self.assertIn("AgendaComposer,", AGENDA)
 
+    def test_detail_cards_follow_the_app_visual_identity(self):
+        self.assertIn("Pricing de reactivación", AGENDA)
+        self.assertIn("agenda-reactivation-note", AGENDA)
+        self.assertIn("border-radius:var(--r-lg)", AGENDA)
+        self.assertIn("box-shadow:var(--sh-1)", AGENDA)
+        self.assertIn("background:var(--surface)", AGENDA)
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for Agenda JSX regressions")
 class AgendaRuntimeContractTest(unittest.TestCase):

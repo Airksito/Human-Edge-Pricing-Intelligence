@@ -18,7 +18,7 @@ def test_cliente_rango_alto_recibe_candidatos_altos():
     grid = spread_candidates(profile=profile, benchmark=120.0)
     assert max(grid) > 80          # ya no topa en 80
     assert any(g >= 120 for g in grid)
-    assert min(grid) >= 3.0        # respeta piso
+    assert min(grid) >= 90.0       # respeta el minimo historico
 
 
 def test_cliente_pocas_tx_usa_multiplos_del_benchmark():
@@ -69,8 +69,70 @@ def test_cliente_rango_alto_no_recomienda_muy_por_debajo():
                "relationship_depth_score": 3.0, "price_sensitivity_proxy": 3.0}
     offer = {"amount_usd": 1_000_000, "product": "Spot"}
     rec = recommend_spread(profile, offer, benchmark_spread=120.0)
-    # No debe recomendar por debajo de la mitad del benchmark del cliente.
-    assert rec["spread"] >= 60.0
+    assert rec["spread"] >= 120.0
+
+
+def test_recomendado_maximiza_rof_sostenible_sobre_promedio():
+    from kyo.pricing.domain.service import recommend_from_scenarios
+
+    profile = {"min_spread": 70.0, "avg_spread": 100.0,
+               "median_spread": 95.0, "total_transactions": 30}
+    scenarios = [
+        {"spread": 90.0, "probability": 0.90, "expected_revenue": 81.0},
+        {"spread": 100.0, "probability": 0.72, "expected_revenue": 72.0},
+        {"spread": 110.0, "probability": 0.66, "expected_revenue": 72.6},
+        {"spread": 120.0, "probability": 0.58, "expected_revenue": 69.6},
+    ]
+
+    rec = recommend_from_scenarios(profile, {}, 95.0, scenarios)
+
+    assert rec["spread"] == 110.0
+
+
+def test_cliente_en_riesgo_puede_bajar_del_promedio_sin_bajar_del_minimo():
+    from kyo.pricing.domain.service import recommend_from_scenarios
+
+    profile = {"min_spread": 70.0, "avg_spread": 100.0,
+               "median_spread": 95.0, "total_transactions": 30}
+    scenarios = [
+        {"spread": 70.0, "probability": 0.85, "expected_revenue": 59.5},
+        {"spread": 80.0, "probability": 0.75, "expected_revenue": 60.0},
+        {"spread": 100.0, "probability": 0.55, "expected_revenue": 55.0},
+    ]
+
+    normal = recommend_from_scenarios(profile, {}, 95.0, scenarios)
+    reactivation = recommend_from_scenarios(
+        profile, {"client_at_risk": True}, 95.0, scenarios,
+    )
+
+    assert normal["spread"] == 100.0
+    assert reactivation["spread"] == 80.0
+    assert reactivation["spread"] >= profile["min_spread"]
+
+
+def test_sin_precio_sostenible_elige_el_mas_aceptable_cerca_del_promedio():
+    from kyo.pricing.domain.service import recommend_from_scenarios
+
+    profile = {"min_spread": 60.0, "avg_spread": 100.0,
+               "median_spread": 95.0, "total_transactions": 30}
+    scenarios = [
+        {"spread": 100.0, "probability": 0.55, "expected_revenue": 55.0},
+        {"spread": 130.0, "probability": 0.30, "expected_revenue": 39.0},
+        {"spread": 300.0, "probability": 0.05, "expected_revenue": 15.0},
+    ]
+
+    rec = recommend_from_scenarios(profile, {}, 95.0, scenarios)
+
+    assert rec["spread"] == 100.0
+
+
+def test_grilla_nunca_baja_del_minimo_historico():
+    profile = {"total_transactions": 40, "min_spread": 100.0,
+               "max_spread": 198.2, "spread_std": 49.0,
+               "median_spread": 149.1}
+
+    assert min(spread_candidates(profile, 149.1)) >= 100.0
+    assert min(spread_candidates(profile, 149.1, (120.0, 180.0))) >= 100.0
 
 
 # --- Grilla adaptativa: casos 9-12 del diseño de benchmark ----------------

@@ -5,6 +5,7 @@ Migrado de src/pricing.py, dependencia de utils.clamp internalizada.
 from __future__ import annotations
 import math
 
+from kyo import settings as config
 from kyo.pricing.domain.constants import SPREAD_CANDIDATES, spread_candidates
 from kyo.pricing.domain.profile import (
     PROFILE_SCORE_FIELDS,
@@ -136,6 +137,42 @@ def recommend_spread(client_profile: dict, offer: dict, benchmark_spread=None,
     return recommend_from_scenarios(client_profile, offer, benchmark_spread, scenarios)
 
 
+def commercial_spread_floor(client_profile: dict, benchmark_spread=None,
+                            portfolio_median=None, *, client_at_risk=False) -> float:
+    """Menor spread comercialmente defendible para la recomendacion central.
+
+    El minimo historico limita toda la grilla. Para un cliente activo usamos
+    una vara mas exigente: no regalar precio por debajo del promedio/mediana y
+    respetar un benchmark reciente o condicionado por ticket cuando sea mayor.
+    Si actividad lo marca en riesgo, el minimo historico se convierte en el
+    piso de reactivacion y permite competir debajo del promedio.
+    """
+    profile = normalise_profile(client_profile)
+    benchmark = (
+        _positive_finite(benchmark_spread)
+        or _positive_finite(portfolio_median)
+    )
+    historical_min = _positive_finite(profile.get("min_spread"))
+    references = [
+        historical_min,
+        _positive_finite(profile.get("avg_spread")),
+        _positive_finite(profile.get("median_spread")),
+        benchmark,
+    ]
+    valid = [value for value in references if value is not None]
+    if client_at_risk:
+        # Un cliente que rompio su cadencia necesita precio de reactivacion:
+        # el promedio deja de ser un piso rigido. Nunca inventamos un descuento
+        # bajo su minimo observado; si falta, usamos la referencia valida mas
+        # competitiva para priorizar conversion.
+        floor = historical_min if historical_min is not None else (
+            min(valid) if valid else float(config.SPREAD_FLOOR_BPS)
+        )
+    else:
+        floor = max(valid) if valid else float(config.SPREAD_FLOOR_BPS)
+    return min(floor, float(config.SPREAD_CEIL_BPS))
+
+
 def recommend_from_scenarios(client_profile: dict, offer: dict, benchmark_spread,
                              scenarios: list[dict]) -> dict | None:
     """Selecciona la recomendacion sobre una grilla ya evaluada.
@@ -145,27 +182,36 @@ def recommend_from_scenarios(client_profile: dict, offer: dict, benchmark_spread
     """
     if not scenarios: return None
 
-    rel      = _get(client_profile, "relationship_depth_score")
-    ps       = _get(client_profile, "price_sensitivity_proxy")
-    total_tx = _get(client_profile, "total_transactions", 0)
-    bench    = _benchmark(client_profile, benchmark_spread, offer.get("portfolio_median"))
+    floor = commercial_spread_floor(
+        client_profile, benchmark_spread, offer.get("portfolio_median"),
+        client_at_risk=bool(offer.get("client_at_risk")),
+    )
+    eligible = [s for s in scenarios if float(s.get("spread", 0.0)) >= floor]
+    if not eligible:
+        eligible = list(scenarios)
 
-    best, best_score = None, -1e18
-    for s in scenarios:
-        score = s["expected_revenue"] * (0.5 + 0.5 * s["probability"])
-        # Los castigos se refieren al benchmark DEL CLIENTE, no a un valor
-        # absoluto: un cliente de rango alto no debe penalizarse por cotizar
-        # dentro de su rango normal.
-        if rel  >= 3.8 and s["spread"] > bench * 1.3:  score *= 0.7
-        if total_tx < 5 and s["spread"] > bench:        score *= 0.8
-        if ps   >= 3.8 and s["spread"] <= bench:        score *= 1.1
-        if s["probability"] < 0.25:                     score *= 0.5
-        # Penalizar spreads que sacrifican margen muy por debajo del benchmark
-        # del cliente sin ganar aceptación proporcional (evita el sesgo a la baja).
-        if bench > 0 and s["spread"] < bench * 0.5:     score *= 0.85
-        if score > best_score:
-            best_score, best = score, s
-    return best
+    sustainable = [
+        s for s in eligible
+        if float(s.get("probability", 0.0)) >= float(config.DEFENSIBLE_MIN_PROB)
+    ]
+    if sustainable:
+        # ROF esperado ya incorpora P(aceptacion): no se vuelve a multiplicar
+        # por probabilidad, porque hacerlo dos veces sesgaba el optimo a la baja.
+        return max(
+            sustainable,
+            key=lambda s: (float(s.get("expected_revenue", 0.0)),
+                           float(s.get("spread", 0.0))),
+        )
+
+    # Si ningun precio sobre el piso alcanza 60%, no perseguir ROF nominal en
+    # el extremo de la grilla. Elegir el punto mas aceptable y mas cercano al
+    # piso produce una cotizacion razonable y explicable.
+    return max(
+        eligible,
+        key=lambda s: (float(s.get("probability", 0.0)),
+                       -abs(float(s.get("spread", 0.0)) - floor),
+                       float(s.get("expected_revenue", 0.0))),
+    )
 
 
 def generate_spread_scenarios(client_profile: dict, offer: dict,
@@ -182,6 +228,12 @@ def generate_spread_scenarios(client_profile: dict, offer: dict,
         tuple(candidates) if candidates is not None
         else spread_candidates(client_profile, bench)
     )
+    if candidates is None:
+        floor_candidate = float(math.ceil(commercial_spread_floor(
+            client_profile, bench, offer.get("portfolio_median"),
+            client_at_risk=bool(offer.get("client_at_risk")),
+        )))
+        candidate_values = tuple(sorted(set((*candidate_values, floor_candidate))))
     supplied = list(probabilities) if probabilities is not None else None
     if supplied is not None and len(supplied) != len(candidate_values):
         raise ValueError("probabilities debe tener un valor por candidato")

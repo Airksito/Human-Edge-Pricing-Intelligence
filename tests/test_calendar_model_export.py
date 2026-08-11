@@ -13,6 +13,7 @@ from kyo.forecasting.application.detailed_export import (
 )
 from kyo.forecasting.application.service import (
     FEATURES,
+    predict_featured_calendar,
     predict_featured_calendar_detailed,
     train_featured_models,
 )
@@ -35,6 +36,24 @@ def _operations() -> pd.DataFrame:
                 "volumen_usd": 250_000 + idx, "tipo_ope": "Venta", "producto": "Forward",
             })
     return pd.DataFrame(rows)
+
+
+def test_main_calendar_excludes_clients_older_than_five_months():
+    clean = pd.DataFrame([
+        {"cu": "ACTIVE", "fecha_laboral": "2026-03-10", "volumen_usd": 10_000,
+         "tipo_ope": "Compra", "producto": "Spot"},
+        {"cu": "STALE", "fecha_laboral": "2026-03-09", "volumen_usd": 10_000,
+         "tipo_ope": "Compra", "producto": "Spot"},
+    ])
+
+    result = predict_featured_calendar(
+        clean, None, date(2026, 8, 10), date(2026, 8, 10),
+        today=date(2026, 8, 10), threshold=0.0, recent_months=5,
+    )
+    clients = {row["cu"] for row in result["days"]["2026-08-10"]}
+
+    assert "ACTIVE" in clients
+    assert "STALE" not in clients
 
 
 def test_detailed_calendar_exposes_features_and_both_models():

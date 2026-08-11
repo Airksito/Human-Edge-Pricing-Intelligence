@@ -18,10 +18,6 @@ from kyo.pricing.application.evaluation import (
     compact_result,
     evaluate_pricing_items,
 )
-from kyo.pricing.domain.service import (
-    generate_spread_scenarios,
-)
-
 router = APIRouter()
 
 
@@ -188,22 +184,35 @@ async def simulate_batch(request: Request):
 @router.post("/api/pricing/curve")
 async def curve(request: Request):
     data = await request.json()
-    cu   = data.get("cu", "")
-    profile   = _get_profile(cu) or data.get("clientProfile", {})
     vol, premium = _vol_snapshot()
-    benchmark = _get_benchmark(cu)
-    if benchmark is not None:
-        benchmark += premium
-    portfolio_median = (app_state.model_results or {}).get("portfolio_median_spread")
-    if portfolio_median:
-        portfolio_median += premium
-    offer     = {"amount_usd": data.get("amount", 100_000), "product": data.get("product", "Spot"),
-                 "market_context": _market_context(data, vol),
-                 "portfolio_median": portfolio_median}
-    scenarios = generate_spread_scenarios(
-        profile, offer, benchmark, _make_prob_fn(app_state.acceptance_state)
+    context = build_pricing_context(
+        profiles=app_state.profiles,
+        payload=app_state.payload,
+        model_results=app_state.model_results,
+        acceptance_state=app_state.acceptance_state,
+        volatility=vol,
+        volatility_premium=premium,
+        market_context=_market_context(data, vol),
+        benchmark_index=app_state.benchmark_index,
     )
-    return JSONResponse(_sanitize({"scenarios": scenarios, "benchmark": benchmark, "vol": vol}))
+    evaluation = evaluate_pricing_items([data], context)[0]
+    scenarios = evaluation.get("scenarios") or []
+    curve_points = [
+        {
+            "spread": scenario.get("spread"),
+            "probability": scenario.get("probability"),
+            "expRevenue": scenario.get("expected_revenue"),
+        }
+        for scenario in scenarios
+    ]
+    return JSONResponse(_sanitize({
+        "ok": True,
+        "curve": curve_points,
+        "scenarios": scenarios,
+        "benchmark": evaluation.get("benchmark"),
+        "pricingMode": (evaluation.get("result") or {}).get("pricingMode"),
+        "vol": vol,
+    }))
 
 
 def _sanitize(obj):

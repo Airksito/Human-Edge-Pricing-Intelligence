@@ -82,6 +82,10 @@ class AgendaIntegrationStaticTest(unittest.TestCase):
         self.assertIn("simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current", SIMULATOR)
         self.assertIn("setTimeout(() => runSim(), 0)", SIMULATOR)
 
+    def test_client_profile_accepts_the_current_curve_contract(self):
+        self.assertIn("curveResp.curve || (curveResp.scenarios || [])", CLIENT)
+        self.assertIn("expRevenue: row.expRevenue ?? row.expected_revenue", CLIENT)
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for JS regressions")
 class AgendaIntegrationRuntimeTest(unittest.TestCase):

@@ -1692,7 +1692,16 @@ function ClientSimDash({ c, navigate }) {
         if (!simResp.ok) throw new Error(simResp.error || "No se pudo simular.");
         setResult(simResp.result);
         const curveResp = await fetch("/api/pricing/curve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cu: c.cu, ...base, spreads: sweepSpreads }) }).then(r => r.json());
-        if (curveResp.ok) setCurve(curveResp.curve || []);
+        if (curveResp.ok) {
+          const points = curveResp.curve || (curveResp.scenarios || []).map(row => ({
+            spread: row.spread,
+            probability: row.probability,
+            expRevenue: row.expRevenue ?? row.expected_revenue,
+          }));
+          setCurve(points);
+        } else {
+          setCurve([]);
+        }
       } else {
         setResult(engine.simulate(c, base));
         setCurve(sweepSpreads.map(s => {
