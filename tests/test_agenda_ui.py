@@ -165,9 +165,11 @@ console.log(JSON.stringify({components,labels,statText:textOf(stat),composerText
         text = self.result["statText"]
         self.assertIn("Probabilidad de operación", text)
         self.assertIn("Probabilidad de aceptación", text)
-        self.assertIn("8.2", text)
-        self.assertIn("8.8", text)
-        self.assertIn("9.7", text)
+        # Los spreads cotizables van en bps enteros: la mesa no cotiza medios
+        # puntos y mostrar 8.2 sugiere una precisión que el spread no tiene.
+        self.assertIn("8 / 9 / 10", text)
+        # El histórico es un promedio medido, no un spread cotizable: conserva
+        # el decimal.
         self.assertIn("10.2 bps", text)
         self.assertEqual([None, None], self.result["nullNumbers"])
 

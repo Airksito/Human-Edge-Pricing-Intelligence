@@ -845,6 +845,43 @@
     return (window.KYO.allQuotes || allQuotes).filter(q => allowed.has(q.cu));
   }
 
+  /* Ticket típico del cliente para una dirección (Compra/Venta): mediana de sus
+     operaciones recientes en esa dirección; con pocas cae al flujo reciente
+     total y luego al ticket promedio del perfil. Redondeado a incrementos de
+     mesa.
+
+     Vive acá, y no en una vista, porque el benchmark depende del monto: si el
+     perfil arranca con el ticket PROMEDIO y el Cotizador con el típico, el
+     mismo cliente muestra dos precios distintos sin que nada haya cambiado. El
+     promedio además se infla con los outliers —de ahí que el perfil abriera
+     menos que el Cotizador—, así que la mediana es la referencia correcta. */
+  function typicalTicket(client, tipo) {
+    if (!client) return null;
+    const timeOf = (q) => {
+      const t = new Date(q && (q.fecha || q.date)).getTime();
+      return Number.isFinite(t) ? t : 0;
+    };
+    const dir = String(tipo || "").toLowerCase().startsWith("v") ? "v" : "c";
+    const recent = [...(client.quotes || [])]
+      .filter(q => Number(q.volumeUSD) > 0)
+      .sort((a, b) => timeOf(b) - timeOf(a))
+      .slice(0, 30);
+    const same = recent.filter(q => String(q.tipo || "").toLowerCase().startsWith(dir));
+    const pool = (same.length >= 3 ? same : recent).map(q => Number(q.volumeUSD));
+    let ticket = null, basis = null;
+    if (pool.length) {
+      const s = [...pool].sort((a, b) => a - b);
+      ticket = s[Math.floor((s.length - 1) / 2)];
+      basis = same.length >= 3 ? `sus últimas ${same.length} de ${dir === "v" ? "Venta" : "Compra"}` : "su flujo reciente";
+    } else if (Number(client.stats && client.stats.avgTicketUSD) > 0) {
+      ticket = Number(client.stats.avgTicketUSD);
+      basis = "su ticket promedio";
+    }
+    if (!ticket) return null;
+    const inc = ticket >= 1000000 ? 50000 : ticket >= 100000 ? 10000 : 1000;
+    return { value: Math.max(inc, Math.round(ticket / inc) * inc), basis };
+  }
+
   /* SQLite quote row (/api/quotes) → shape used everywhere c.quotes is read
      (QuotesTable, "Últimas cotizaciones", strip chart). Keeps `fecha` as the
      raw ISO timestamp so fmt.date() can parse it. */
@@ -1900,7 +1937,7 @@
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
     getBankHierarchyConfig, currentHierarchyFilters, getHierarchyOptions, setActiveHierarchyFilter,
     loadFeatured, getVisibleFeatured, loadFeaturedCalendar, getVisibleFeaturedCalendar, loadClientCalendar,
-    simulatePricingBatch,
+    simulatePricingBatch, typicalTicket,
     loadAgendaItems, loadAgendaItem, createAgendaItem, updateAgendaItem, cancelAgendaItem,
     addAgendaInteraction, loadAgendaContacts, saveAgendaContact, deleteAgendaContact,
     exportAgendaIcs, loadAgendaCounts,

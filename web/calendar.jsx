@@ -451,7 +451,7 @@ function calField(row, id, fmt) {
   if (id === "direction") return calSafe(row.direction);
   if (id === "moneda") return calSafe(row.moneda);
   if (id === "amountUsd") return row.amountUsd != null ? fmt.usd(row.amountUsd) : "Sin datos";
-  if (id === "spread") return row.pricing && row.pricing.recommended != null ? Number(row.pricing.recommended).toFixed(1) + " bps" : "Resultado no disponible";
+  if (id === "spread") return row.pricing && row.pricing.recommended != null ? Math.round(Number(row.pricing.recommended)) + " bps" : "Resultado no disponible";
   if (id === "rof") return calRofRowLabel(row);
   if (id === "probability") return pct + "%";
   if (id === "pricingResult") return row.pricing ? [row.pricing.conservative, row.pricing.recommended, row.pricing.aggressive].map(v => v == null ? "-" : Number(v).toFixed(1)).join(" / ") : "Resultado no disponible";
@@ -733,12 +733,15 @@ function CalendarPricingCell({ row }) {
         {boxes.map(([label, value, color]) => (
           <div key={label} style={{ padding: "5px 6px", borderRadius: 7, background: "var(--surface-2)", border: "1px solid var(--line)", textAlign: "center" }}>
             <div style={{ fontSize: 7.8, color: "var(--muted)", fontWeight: 900, textTransform: "uppercase" }}>{label}</div>
-            <div className="mono" style={{ marginTop: 2, fontSize: 11.5, color, fontWeight: 900, whiteSpace: "nowrap" }}>{value == null ? "-" : Number(value).toFixed(1) + " bps"}</div>
+            <div className="mono" style={{ marginTop: 2, fontSize: 11.5, color, fontWeight: 900, whiteSpace: "nowrap" }}>{value == null ? "-" : Math.round(Number(value)) + " bps"}</div>
           </div>
         ))}
       </div>
       <div style={{ marginTop: 4, fontSize: 9.5, color: "var(--muted)", fontWeight: 700 }}>
-        Prob. aceptacion: <span className="mono" style={{ color: "var(--blue)", fontWeight: 900 }}>{acceptance == null ? "-" : acceptance + "%"}</span>
+        {/* Es la probabilidad AL RECOMENDADO, no la del spread propuesto que
+            muestra el Cotizador. Sin decirlo, el mismo cliente parecia tener
+            dos probabilidades distintas. */}
+        Prob. al recomendado: <span className="mono" style={{ color: "var(--blue)", fontWeight: 900 }}>{acceptance == null ? "-" : acceptance + "%"}</span>
       </div>
     </div>
   );
@@ -1155,7 +1158,7 @@ function calExportColumn(column, row, fmt) {
     return {
       headers: ["Spread conservador", "Spread recomendado", "Spread agresivo", "Probabilidad de aceptacion", "Confianza", "Benchmark", "Fuente benchmark", "Fuente modelo aceptacion"],
       types: ["text", "text", "text", "prob", "text", "text", "text", "text"],
-      values: [pricing.conservative, pricing.recommended, pricing.aggressive].map(value => value == null ? "Resultado no disponible" : Number(value).toFixed(1) + " bps")
+      values: [pricing.conservative, pricing.recommended, pricing.aggressive].map(value => value == null ? "Resultado no disponible" : Math.round(Number(value)) + " bps")
         .concat([acceptance, pricing.confidence || "Sin datos", pricing.benchmark == null ? "Sin datos" : Number(pricing.benchmark).toFixed(1) + " bps", pricing.benchmarkSource || "Sin datos", pricing.acceptanceSource || "Sin datos"]),
     };
   }

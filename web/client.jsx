@@ -1655,8 +1655,15 @@ function ClientSimDash({ c, navigate }) {
   const { fmt, fx, PRODUCTS, TIPO, engine, market } = window.KYO;
   const [product, setProduct] = useStateCl(c.stats.mainProduct || "Spot");
   const [tipo, setTipo] = useStateCl("Compra");
-  const [volumeUSD, setVolumeUSD] = useStateCl(() => Math.max(500000, Math.round((c.stats.avgTicketUSD || 2000000) / 100000) * 100000));
-  const [spread, setSpread] = useStateCl(c.stats.medianAccepted);
+  // Mismo ticket típico que usa el Cotizador. Antes arrancaba con el PROMEDIO,
+  // inflado por outliers, y como el benchmark depende del monto el perfil
+  // mostraba un precio distinto al del Cotizador para el mismo cliente.
+  const [volumeUSD, setVolumeUSD] = useStateCl(() => {
+    const typical = window.KYO.typicalTicket(c, "Compra");
+    return typical ? typical.value
+      : Math.max(500000, Math.round((c.stats.avgTicketUSD || 2000000) / 100000) * 100000);
+  });
+  const [spread, setSpread] = useStateCl(() => Math.round(c.stats.medianAccepted));
   const [result, setResult] = useStateCl(null);
   const [curve, setCurve] = useStateCl([]);
   const [running, setRunning] = useStateCl(false);

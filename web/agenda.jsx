@@ -126,6 +126,14 @@ function agendaBps(value) {
   return number == null ? "Sin datos" : number.toFixed(1) + " bps";
 }
 
+/* Spreads COTIZABLES: la mesa cotiza en bps enteros, mostrar 17.0 sugiere una
+   precision que el spread no tiene. No aplica al historico ni al benchmark,
+   que son promedios medidos y sí tienen decimales legitimos. */
+function agendaBpsEntero(value) {
+  const number = agendaFinite(value);
+  return number == null ? "Sin datos" : Math.round(number) + " bps";
+}
+
 function agendaPct(value) {
   const number = agendaFinite(value);
   if (number == null) return "Sin datos";
@@ -380,10 +388,10 @@ function AgendaStatStrip({ item, pricing, client }) {
     <div className="agenda-stats" aria-label="Estadísticas del cliente y cotización">
       <div><small>Probabilidad de operación</small><strong className="agenda-positive">{agendaPct(operationProbability)}</strong><span>{operationProbability == null ? "Sin estimación" : operationProbability >= .66 ? "Alta" : "Media"}</span></div>
       <div><small>Volumen esperado</small><strong>{agendaMoney(volume)}</strong><span>{agendaText(item && item.product)}</span></div>
-      <div className="agenda-stat-pricing"><small>Cotizador C / R / A</small><strong>{[conservative, recommended, aggressive].map((value, index) => <React.Fragment key={index}>{index > 0 ? <em> / </em> : null}<b className={index === 2 ? "agenda-alert" : ""}>{value == null ? "—" : Number(value).toFixed(1)}</b></React.Fragment>)}</strong><span>bps · mismo algoritmo del Cotizador</span></div>
+      <div className="agenda-stat-pricing"><small>Cotizador C / R / A</small><strong>{[conservative, recommended, aggressive].map((value, index) => <React.Fragment key={index}>{index > 0 ? <em> / </em> : null}<b className={index === 2 ? "agenda-alert" : ""}>{value == null ? "—" : Math.round(Number(value))}</b></React.Fragment>)}</strong><span>bps · mismo algoritmo del Cotizador</span></div>
       <div><small>Probabilidad de aceptación</small><strong className="agenda-positive">{agendaPct(acceptance)}</strong><span>{acceptance == null ? "Sin estimación" : acceptance >= .66 ? "Alta" : "Media"}</span></div>
       <div><small>Spread histórico ({historical.period})</small><strong>{agendaBps(historical.avg)}</strong><span>{historical.min == null && historical.max == null ? "Sin datos" : agendaBps(historical.min) + " – " + agendaBps(historical.max)}</span></div>
-      <div><small>Spread recomendado</small><strong className="agenda-positive">{agendaBps(recommended)}</strong><span>{agendaResult(pricing, "benchmarkSource") || "Sin fuente disponible"}</span></div>
+      <div><small>Spread recomendado</small><strong className="agenda-positive">{agendaBpsEntero(recommended)}</strong><span>{agendaResult(pricing, "benchmarkSource") || "Sin fuente disponible"}</span></div>
     </div>
   );
 }
@@ -657,7 +665,7 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
         <div className="agenda-form-row triple"><label>Fecha<input type="date" required value={form.dueDate} onChange={event => setForm({ ...form, dueDate: event.target.value })} /></label><label>Hora opcional<input type="time" value={form.dueTime} onChange={event => setForm({ ...form, dueTime: event.target.value })} /><small>Sin hora = todo el día</small></label><label>Canal<select value={form.channel} onChange={event => setForm({ ...form, channel: event.target.value })}>{AGENDA_CHANNELS.map(value => <option key={value}>{value}</option>)}</select></label></div>
         <div className="agenda-form-row triple"><label>Producto<input value={form.product} onChange={event => setForm({ ...form, product: event.target.value })} /></label><label>Compra / Venta<select value={form.direction} onChange={event => setForm({ ...form, direction: event.target.value })}><option>Compra</option><option>Venta</option></select></label><label>Moneda<input value={form.currency} onChange={event => setForm({ ...form, currency: event.target.value })} /></label></div>
         <div className="agenda-form-row"><label>Volumen USD<input type="number" min="0" value={form.volumeUSD} onChange={event => setForm({ ...form, volumeUSD: event.target.value })} placeholder="Opcional" /></label><label>Spread propuesto (bps)<input type="number" min="0" step="0.1" value={form.proposedSpread} onChange={event => setForm({ ...form, proposedSpread: event.target.value })} placeholder="Opcional" /></label></div>
-        <div className="agenda-pricing-preview"><Icon name={pricingBusy ? "refresh" : "sliders"} className={pricingBusy ? "spin" : ""} size={15} /><span>{pricingBusy ? "Consultando el Cotizador…" : livePricing ? "Cotizador C / R / A: " + ["conservative", "recommended", "aggressive"].map(key => agendaBps(agendaResult(livePricing, key))).join(" / ") : "Completa cliente, producto, volumen y spread para guardar el resultado exacto del Cotizador."}</span></div>
+        <div className="agenda-pricing-preview"><Icon name={pricingBusy ? "refresh" : "sliders"} className={pricingBusy ? "spin" : ""} size={15} /><span>{pricingBusy ? "Consultando el Cotizador…" : livePricing ? "Cotizador C / R / A: " + ["conservative", "recommended", "aggressive"].map(key => agendaBpsEntero(agendaResult(livePricing, key))).join(" / ") : "Completa cliente, producto, volumen y spread para guardar el resultado exacto del Cotizador."}</span></div>
         <label>Notas<textarea rows="3" value={form.notes} onChange={event => setForm({ ...form, notes: event.target.value })} placeholder="Contexto del compromiso" /></label>
         <div className="agenda-participants-heading"><div><strong>Participantes</strong><small>Opcionales; no bloquean el guardado.</small></div><button type="button" onClick={() => onManageContacts(form.cu)}><Icon name="plus" size={14} />Agregar o gestionar</button></div>
         <div className="agenda-participant-picker">{participantOptions.length ? participantOptions.map(participant => <label key={participant.optionKey}><input type="checkbox" checked={form.participantIds.includes(participant.optionKey)} onChange={() => toggleParticipant(participant.optionKey)} /><span><strong>{agendaText(participant.name, "Contacto guardado")}</strong><small>{participant.scope === "bank" ? "Banco" : "Cliente"}{participant.email ? " · " + participant.email : ""}{participant.snapshotOnly ? " · snapshot del evento" : ""}</small></span></label>) : <div className="agenda-empty-inline">No hay contactos guardados; puedes guardar sin participantes.</div>}</div>

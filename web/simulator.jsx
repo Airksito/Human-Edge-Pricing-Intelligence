@@ -147,31 +147,11 @@ function simQuoteSpreadsInLastMonths(client, months = 3) {
   return quotes.filter(q => simQuoteTime(q) >= cutoff).map(simQuoteSpread).filter(v => v != null);
 }
 
-/* Ticket más probable del cliente para una dirección (Compra/Venta): mediana de
-   sus operaciones recientes en esa dirección; si hay pocas, cae al flujo reciente
-   total y luego al ticket promedio del perfil. Redondeado a incrementos de mesa. */
-function simTypicalTicket(client, tipo) {
-  if (!client) return null;
-  const dir = String(tipo || "").toLowerCase().startsWith("v") ? "v" : "c";
-  const recent = [...(client.quotes || [])]
-    .filter(q => Number(q.volumeUSD) > 0)
-    .sort((a, b) => simQuoteTime(b) - simQuoteTime(a))
-    .slice(0, 30);
-  const same = recent.filter(q => String(q.tipo || "").toLowerCase().startsWith(dir));
-  const pool = (same.length >= 3 ? same : recent).map(q => Number(q.volumeUSD));
-  let ticket = null, basis = null;
-  if (pool.length) {
-    const s = [...pool].sort((a, b) => a - b);
-    ticket = s[Math.floor((s.length - 1) / 2)];
-    basis = same.length >= 3 ? `sus últimas ${same.length} de ${dir === "v" ? "Venta" : "Compra"}` : "su flujo reciente";
-  } else if (Number(client.stats?.avgTicketUSD) > 0) {
-    ticket = Number(client.stats.avgTicketUSD);
-    basis = "su ticket promedio";
-  }
-  if (!ticket) return null;
-  const inc = ticket >= 1_000_000 ? 50_000 : ticket >= 100_000 ? 10_000 : 1_000;
-  return { value: Math.max(inc, Math.round(ticket / inc) * inc), basis };
-}
+/* Ticket típico del cliente. La definición vive en data.js porque la comparten
+   el Cotizador, el perfil y el calendario: como el benchmark ahora depende del
+   monto, dos vistas con distinto volumen por defecto muestran distinto precio
+   para el mismo cliente. */
+const simTypicalTicket = (client, tipo) => window.KYO.typicalTicket(client, tipo);
 
 /* Dirección dominante del flujo reciente (mayoría de las últimas 15 operaciones). */
 function simDominantTipo(client) {

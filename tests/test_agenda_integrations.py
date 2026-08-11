@@ -167,8 +167,14 @@ const fs=require('fs'),vm=require('vm');
 const source=fs.readFileSync('web/simulator.jsx','utf8');
 const start=source.indexOf('function simQuoteSpread');
 const end=source.indexOf('function simObservedSpreadRange',start);
+const dataSource=fs.readFileSync('web/data.js','utf8');
+const tStart=dataSource.indexOf('function typicalTicket');
+const tEnd=dataSource.indexOf('/* SQLite quote row',tStart);
+const typicalTicketSrc=dataSource.slice(tStart,tEnd);
 const ctx={window:{KYO:{}},Date,Math,Number,String};
-vm.createContext(ctx); vm.runInContext(source.slice(start,end)+'\nthis.api={simClientSelectionDefaults};',ctx);
+vm.createContext(ctx);
+vm.runInContext(typicalTicketSrc+'\nwindow.KYO.typicalTicket=typicalTicket;',ctx);
+vm.runInContext(source.slice(start,end)+'\nthis.api={simClientSelectionDefaults};',ctx);
 const client=(cu,spread,ticket,product)=>({cu,quotes:[],stats:{medianAccepted:spread,avgTicketUSD:ticket,mainProduct:product||'Spot'}});
 const a=client('A',9,100000),b=client('B',15.4,200000,'Forward');
 const first=ctx.api.simClientSelectionDefaults(a,'Compra');
@@ -201,7 +207,10 @@ const clients=[
  {cu:'B',name:'Beta',pair:'USD/PEN',sector:'Y',quotes:[],stats:{medianAccepted:21,avgTicketUSD:250000,mainProduct:'Forward',mainTrader:'T'}},
 ];
 const requests={};
-const context={React,window:{KYO:{getVisibleClients:()=>clients,clients,dataStore:{mode:'uploaded'},fmt:{usd:String,tc:String,date:String},fx:{impliedTc:()=>3.5},market:{spot:3.5},user:{}},addEventListener(){},removeEventListener(){}},fetch:(url,options)=>{const body=JSON.parse(options.body);return new Promise(resolve=>{requests[body.cu]={resolve,signal:options.signal,body}})},AbortController,setTimeout,clearTimeout,console,Icon(){},Avatar(){},ActivityHeatmap(){},ProbGauge(){},DecisionChip(){},alert(){},document:{addEventListener(){},removeEventListener(){}}};
+const dataSource2=fs.readFileSync('web/data.js','utf8');
+const t2=dataSource2.indexOf('function typicalTicket');
+const typicalTicket=new Function('return '+dataSource2.slice(t2,dataSource2.indexOf('/* SQLite quote row',t2)).replace(/^function typicalTicket/,'function'))();
+const context={React,window:{KYO:{typicalTicket,getVisibleClients:()=>clients,clients,dataStore:{mode:'uploaded'},fmt:{usd:String,tc:String,date:String},fx:{impliedTc:()=>3.5},market:{spot:3.5},user:{}},addEventListener(){},removeEventListener(){}},fetch:(url,options)=>{const body=JSON.parse(options.body);return new Promise(resolve=>{requests[body.cu]={resolve,signal:options.signal,body}})},AbortController,setTimeout,clearTimeout,console,Icon(){},Avatar(){},ActivityHeatmap(){},ProbGauge(){},DecisionChip(){},alert(){},document:{addEventListener(){},removeEventListener(){}}};
 vm.createContext(context);vm.runInContext(Babel.transform(fs.readFileSync('web/simulator.jsx','utf8'),{presets:['react']}).code,context);
 function navigate(view,next){params={...next};dirty=true}
 function render(){let loops=0;do{dirty=false;cursor=0;pendingEffects=[];output=context.SimulatorView({navigate,initialCU:params.cu||'',viewParams:params});const effects=[...pendingEffects];for(const effect of effects){if(effect.prev&&effect.prev.cleanup)effect.prev.cleanup();hooks[effect.i].cleanup=effect.fn()}if(++loops>20)throw new Error('render loop')}while(dirty)}
