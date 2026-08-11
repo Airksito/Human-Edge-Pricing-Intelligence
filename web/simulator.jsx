@@ -381,9 +381,19 @@ function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt
     onSpread(Math.max(piso, Math.min(techo, val)));
   };
 
+  // El piso defendible es el spread más ancho que todavía se sostiene: el mejor
+  // peor precio que se le puede ofrecer. No compite con el recomendado, que
+  // maximiza revenue esperado; acota hasta dónde estirar sin apostar.
+  const defendible = result.defensibleFloor;
   const MARKERS = [
     { label: "Piso", value: piso, color: "var(--green-700)", sub: "acepta sin negociar" },
     { label: "Recomendado", value: rec, color: "var(--blue)", sub: "óptimo según modelo" },
+    // Se muestra también cuando queda por DEBAJO del recomendado: ahí avisa
+    // que el óptimo por revenue estira más allá de la zona que se sostiene.
+    ...(defendible != null && defendible !== rec && defendible > piso && defendible < techo
+      ? [{ label: "Defendible", value: defendible, color: "var(--gold-600)",
+           sub: "el más caro que aún sostiene" }]
+      : []),
     { label: "Techo", value: techo, color: "var(--reject)", sub: "negociará" },
   ];
   const TC_CARDS = [

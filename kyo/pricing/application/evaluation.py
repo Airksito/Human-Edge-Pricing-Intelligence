@@ -12,7 +12,12 @@ import math
 from typing import Any
 
 from kyo.pricing.application.acceptance import acceptance_probabilities
-from kyo.pricing.application.benchmark import benchmark_for, benchmark_source_for
+from kyo import settings as config
+from kyo.pricing.application.benchmark import (
+    benchmark_for,
+    benchmark_source_for,
+    client_band,
+)
 from kyo.pricing.domain.constants import spread_candidates
 from kyo.pricing.domain.profile import (
     PROFILE_HISTORY_FIELDS,
@@ -246,7 +251,8 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "market_context": item["market_context"],
             "portfolio_median": portfolio,
         }
-        candidates = list(spread_candidates(profile, benchmark))
+        band = client_band(context.benchmark_index, cu, item["amount_usd"])
+        candidates = list(spread_candidates(profile, benchmark, band))
         probability_positions: dict[float, int] = {}
         # Reusar la probabilidad propuesta si coincide con un candidato.
         for spread in [offer["proposed_spread"], *candidates]:
@@ -363,6 +369,16 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
 
     conservative = min(closest(0.85, recommended), recommended)
     aggressive = max(closest(0.50, recommended), recommended)
+
+    # Piso defendible: el spread más ancho cuya aceptación todavía se sostiene.
+    # Responde "cuál es el mejor peor precio que le puedo ofrecer". No compite
+    # con el recomendado —que maximiza revenue esperado— sino que acota hasta
+    # dónde se puede estirar sin apostar.
+    sostenibles = [
+        _finite(scenario.get("spread"), 0.0) for scenario in scenarios
+        if _finite(scenario.get("probability"), 0.0) >= float(config.DEFENSIBLE_MIN_PROB)
+    ]
+    defensible = float(round(max(sostenibles))) if sostenibles else None
     decision = "Acepta" if prob >= 0.66 else "Negocia" if prob >= 0.40 else "Rechaza"
     rec_prob = _finite(recommended_probability, prob)
     scores = client.get("scores") or {}
@@ -389,6 +405,8 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "recommended": float(round(recommended)),
         "conservative": float(round(conservative)),
         "aggressive": float(round(aggressive)),
+        "defensibleFloor": defensible,
+        "defensibleMinProb": float(config.DEFENSIBLE_MIN_PROB),
         "counteroffer": {
             "prob": 0.55 if decision == "Negocia" else 0.22,
             "counter": float(round(max(1.0, proposed - concession))),

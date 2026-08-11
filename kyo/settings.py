@@ -68,6 +68,20 @@ BENCH_MIN_TX_INDEX      = 3       # mínimo de operaciones para entrar al índic
 BENCH_MIN_EFFECTIVE_N   = 2.0
 BENCH_MIN_TX_ELASTICITY = 8       # mínimo para estimar elasticidad propia
 BENCH_MIN_DISTINCT_VOL  = 4       # volúmenes distintos para que la pendiente exista
+# Banda del régimen reciente: de dónde salen los límites de la grilla cuando el
+# cliente tiene índice. Cuantiles ponderados por el mismo decay del benchmark,
+# así la banda sigue al cliente que se abre o se cierra sin proyectar la
+# pendiente hacia adelante (extrapolar degradaba la precisión).
+BAND_LOW_QUANTILE          = 0.15
+BAND_HIGH_QUANTILE         = 0.85
+BAND_MIN_RELATIVE_MARGIN   = 0.25   # margen si el cliente tiene precio plano
+BAND_EXPLORE_MARGIN        = 0.20   # cuánto explorar fuera de la banda observada
+
+# Piso defendible: el spread más ancho que todavía se sostiene. Responde "cuál
+# es el mejor peor precio que le puedo ofrecer", sin alterar la recomendación
+# por revenue esperado.
+DEFENSIBLE_MIN_PROB        = 0.60
+
 TREND_MIN_TX            = 8
 TREND_MIN_SPAN_MONTHS   = 3.0
 TREND_MIN_TSTAT         = 2.0     # sin esta puerta solo el 2.9% sale "estable"

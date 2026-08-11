@@ -37,16 +37,31 @@ def _linspace(lo: float, hi: float, n: int) -> list[float]:
     return [lo + step * i for i in range(n)]
 
 
-def spread_candidates(profile: dict, benchmark: float | None) -> tuple[float, ...]:
+def spread_candidates(profile: dict, benchmark: float | None,
+                      band: tuple[float, float] | None = None) -> tuple[float, ...]:
     """Grilla de spreads candidatos adaptada al cliente.
 
+    - Con ``band``: rango del régimen reciente del cliente, que la capa de
+      aplicación calcula sobre la historia ponderada por recencia. Tiene
+      prioridad sobre el min/max histórico porque un cliente que se abrió ya
+      abandonó la parte baja de su historia: sugerir ahí sería regalar precio.
     - >= SPREAD_HIST_MIN_TX transacciones: rango derivado del historial propio
       (min/max/std), con margen para explorar arriba y abajo.
     - Menos transacciones: múltiplos del benchmark (0.5x..2.5x).
     - Sin perfil ni benchmark: SPREAD_CANDIDATES por defecto.
+
+    El dominio no calcula la banda —eso exige el DataFrame ponderado, que vive
+    en application— pero sí decide qué hacer con ella.
     """
     profile = normalise_profile(profile)
     n = config.SPREAD_GRID_POINTS
+
+    if band is not None:
+        low, high = band
+        if all(isinstance(v, (int, float)) and math.isfinite(v) for v in (low, high)) \
+                and 0 < low < high:
+            margin = float(config.BAND_EXPLORE_MARGIN)
+            return _round_grid(_linspace(low * (1 - margin), high * (1 + margin), n))
     try:
         total_tx = float(profile.get("total_transactions") or 0)
     except (TypeError, ValueError):

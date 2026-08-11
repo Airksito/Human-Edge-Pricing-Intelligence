@@ -21,6 +21,7 @@ import pandas as pd
 
 from kyo import settings as config
 from kyo.pricing.domain.profile import canonical_cu
+from kyo.shared.domain.channel import is_explicitly_other_channel
 
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,11 @@ def _prepare_rows(quotes, lookup, portfolio_median, benchmark_index=None):
     for q in quotes or []:
         y = label_of(q.get("estado"))
         if y is None:
+            continue
+        # El cotizador calibra solo con lo cotizado en mesa: un spread digital
+        # o de tienda responde a otra politica de precio. El canal vacio no se
+        # descarta, porque la carga manual suele omitirlo.
+        if is_explicitly_other_channel(q.get("canal")):
             continue
         estado = str(q.get("estado") or "").lower()
         spread = q.get("contraoferta") if estado == "negociada" else q.get("spread")
