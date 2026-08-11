@@ -1,7 +1,8 @@
 """db/client_overrides.py — Correcciones manuales de cliente por CU.
 
-Guarda nombre/sector/segmento editados desde el frontend para que sobrevivan a
-recargas y se apliquen sobre el libro (Excel/demo) para todos los usuarios.
+Guarda nombre/sector/segmento/telefono editados desde el frontend para que
+sobrevivan a recargas y se apliquen sobre el libro (Excel/demo) para todos los
+usuarios.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import sqlite3
 from datetime import datetime, timezone
 from kyo.shared.infrastructure.database import with_connection_lock
 
-FIELDS = ("name", "sector", "segment")
+FIELDS = ("name", "sector", "segment", "phone")
 
 
 def _now() -> str:
@@ -22,11 +23,12 @@ def upsert(conn: sqlite3.Connection, cu: str, changes: dict) -> dict | None:
     if not cu:
         return None
     # Solo campos conocidos y no vacíos se sobrescriben; el resto conserva valor.
-    existing = get(conn, cu) or {"cu": cu, "name": None, "sector": None, "segment": None}
+    existing = get(conn, cu) or {"cu": cu, **{f: None for f in FIELDS}}
     row = {f: (changes[f] if f in changes and str(changes.get(f) or "").strip() != "" else existing.get(f)) for f in FIELDS}
     conn.execute(
-        "INSERT OR REPLACE INTO client_overrides (cu, name, sector, segment, updated_at) VALUES (?,?,?,?,?)",
-        (cu, row["name"], row["sector"], row["segment"], _now()),
+        "INSERT OR REPLACE INTO client_overrides (cu, name, sector, segment, phone, updated_at)"
+        " VALUES (?,?,?,?,?,?)",
+        (cu, row["name"], row["sector"], row["segment"], row["phone"], _now()),
     )
     saved = get(conn, cu)
     conn.commit()
@@ -35,13 +37,13 @@ def upsert(conn: sqlite3.Connection, cu: str, changes: dict) -> dict | None:
 
 @with_connection_lock
 def get(conn: sqlite3.Connection, cu: str) -> dict | None:
-    r = conn.execute("SELECT cu, name, sector, segment, updated_at FROM client_overrides WHERE cu = ?", (str(cu),)).fetchone()
+    r = conn.execute("SELECT cu, name, sector, segment, phone, updated_at FROM client_overrides WHERE cu = ?", (str(cu),)).fetchone()
     return dict(r) if r else None
 
 
 @with_connection_lock
 def get_all(conn: sqlite3.Connection) -> dict[str, dict]:
-    rows = conn.execute("SELECT cu, name, sector, segment FROM client_overrides").fetchall()
+    rows = conn.execute("SELECT cu, name, sector, segment, phone FROM client_overrides").fetchall()
     return {str(r["cu"]): dict(r) for r in rows}
 
 

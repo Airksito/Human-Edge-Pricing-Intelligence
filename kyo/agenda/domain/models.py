@@ -11,6 +11,8 @@ import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from kyo.shared.domain.contact import InvalidPhone, normalize_phone
+
 LIMA = ZoneInfo("America/Lima")
 
 KINDS = {"promised_operation", "follow_up", "meeting"}
@@ -140,6 +142,13 @@ def clean_email(value, *, field: str = "email"):
     return text
 
 
+def clean_phone(value, *, field: str = "phone"):
+    try:
+        return normalize_phone(value, field=field)
+    except InvalidPhone as exc:
+        raise ValidationError(str(exc)) from exc
+
+
 def _json_object(value, *, field: str):
     if value is None:
         return {}
@@ -223,15 +232,6 @@ def normalize_item_create(data: dict) -> tuple[dict, list[dict]]:
         "intelligence_snapshot": _json_object(
             data.get("intelligenceSnapshot"), field="intelligenceSnapshot"
         ),
-        "recommendation_text": clean_text(
-            data.get("recommendationText"), field="recommendationText", max_length=4000
-        ),
-        "recommendation_rationale": clean_text(
-            data.get("recommendationRationale"), field="recommendationRationale", max_length=8000
-        ),
-        "recommendation_confirmed": int(bool(clean_bool(
-            data.get("recommendationConfirmed"), field="recommendationConfirmed", default=False
-        ))),
         "organizer_name": clean_text(
             data.get("organizerName"), field="organizerName", max_length=240
         ),
@@ -273,9 +273,6 @@ _PATCH_MAP = {
     "notes": ("notes", lambda v: clean_text(v, field="notes", max_length=8000)),
     "location": ("location", lambda v: clean_text(v, field="location", max_length=500)),
     "intelligenceSnapshot": ("intelligence_snapshot", lambda v: _json_object(v, field="intelligenceSnapshot")),
-    "recommendationText": ("recommendation_text", lambda v: clean_text(v, field="recommendationText", max_length=4000)),
-    "recommendationRationale": ("recommendation_rationale", lambda v: clean_text(v, field="recommendationRationale", max_length=8000)),
-    "recommendationConfirmed": ("recommendation_confirmed", lambda v: int(clean_bool(v, field="recommendationConfirmed"))),
     "organizerName": ("organizer_name", lambda v: clean_text(v, field="organizerName", max_length=240)),
     "organizerEmail": ("organizer_email", lambda v: clean_email(v, field="organizerEmail")),
     "reminderMinutes": ("reminder_minutes", lambda v: int(clean_number(v, field="reminderMinutes", minimum=0))),
@@ -351,10 +348,11 @@ def normalize_contact_create(data: dict) -> dict:
         "cu": clean_cu(data.get("cu")),
         "name": clean_text(data.get("name"), field="name", max_length=240),
         "email": clean_email(data.get("email")),
+        "phone": clean_phone(data.get("phone")),
         "role": clean_text(data.get("role"), field="role", max_length=160),
         "team": clean_text(data.get("team"), field="team", max_length=160),
     }
-    if not any(row.get(key) for key in ("cu", "name", "email", "role", "team")):
+    if not any(row.get(key) for key in ("cu", "name", "email", "phone", "role", "team")):
         raise ValidationError("el contacto no puede estar completamente vacio")
     return row
 
@@ -368,6 +366,7 @@ def normalize_contact_patch(data: dict) -> tuple[str, dict]:
         "cu": lambda v: clean_cu(v),
         "name": lambda v: clean_text(v, field="name", max_length=240),
         "email": lambda v: clean_email(v),
+        "phone": lambda v: clean_phone(v),
         "role": lambda v: clean_text(v, field="role", max_length=160),
         "team": lambda v: clean_text(v, field="team", max_length=160),
     }

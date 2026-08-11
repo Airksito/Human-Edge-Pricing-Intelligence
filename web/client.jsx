@@ -1458,73 +1458,6 @@ function RejectedQuotesTab({ c }) {
   );
 }
 
-/* ---- AI NOTES SUMMARY ---- */
-// Module-level cache so the local-AI summary is requested once per client
-// per notes-state, not on every render/tab switch.
-const _aiNotesCache = {};
-
-function AINotesSummary({ c }) {
-  const ruleSummary = window.KYO.generateAINotesSummary(c);
-  const cacheKey = c.cu + ":" + ((c.notes || []).length);
-  const [state, setState] = useStateCl(() => _aiNotesCache[cacheKey] || null);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    if (_aiNotesCache[cacheKey] !== undefined || !(c.notes || []).length) return;
-    fetch("/api/ai/notes-summary", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        clientName: c.name,
-        notes: (c.notes || []).map(n => ({ text: n.text, tags: n.tags, type: n.type, date: n.date })),
-        scores: c.scores || {},
-        stats: c.stats || {},
-      }),
-    }).then(r => r.json()).then(d => {
-      const rec = { summary: (d && d.summary) || null, autofill: (d && d.autofill) || null, usedAI: !!(d && d.usedAI) };
-      _aiNotesCache[cacheKey] = rec;
-      // Dejar las sugerencias accesibles para el cotizador (pre-carga al simular).
-      try { window.KYO.setQuoteAutofill && window.KYO.setQuoteAutofill(c.cu, rec.autofill); } catch (e) { /* noop */ }
-      if (!cancelled) setState(rec);
-    }).catch(() => { _aiNotesCache[cacheKey] = null; });
-    return () => { cancelled = true; };
-  }, [cacheKey]);
-
-  const ai = state && state.usedAI ? state.summary : null;
-  const autofill = state && state.autofill;
-  const suggestions = (autofill && autofill.suggestions) || [];
-  const summary = (state && state.summary) || ruleSummary;
-  if (!summary) return null;
-  return (
-    <div style={{ padding: "16px 18px", borderRadius: 12, background: "linear-gradient(135deg, var(--blue-tint) 0%, var(--surface-2) 100%)", border: "1px solid var(--blue-soft)", marginBottom: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-        <Icon name="sparkles" size={16} strokeWidth={2} style={{ color: "var(--blue)" }} />
-        <span style={{ fontSize: 13, fontWeight: 700, color: "var(--blue)" }}>Resumen IA de notas</span>
-        <span className="pill" style={{ fontSize: 9.5, padding: "2px 8px", background: ai ? "var(--green-soft)" : "var(--surface-3)", color: ai ? "var(--green-700)" : "var(--muted)" }}>{ai ? "IA local" : "Reglas"}</span>
-      </div>
-      {ai ? <Markdown text={summary} size={13} accent="var(--blue)" />
-          : <p style={{ margin: 0, fontSize: 13, color: "var(--ink-2)", lineHeight: 1.6 }}>{summary}</p>}
-      {suggestions.length > 0 && (
-        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--blue-soft)" }}>
-          <div style={{ fontSize: 11, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: 8 }}>
-            Sugerencias para cotizar
-          </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-            {suggestions.map((s, i) => {
-              const col = s.confianza === "alta" ? "var(--green-700)" : s.confianza === "media" ? "var(--gold-600)" : "var(--muted)";
-              return (
-                <span key={i} title={s.motivo} className="pill" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, padding: "4px 10px", background: "var(--surface)", border: "1px solid color-mix(in srgb," + col + " 30%, var(--line))", color: "var(--ink-2)" }}>
-                  <span style={{ width: 6, height: 6, borderRadius: 99, background: col }} />
-                  <b style={{ color: col, fontWeight: 800 }}>{s.campo}:</b> {s.valor}
-                </span>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 /* ---- NOTES TAB (controlled: notes + onAdd from parent) ---- */
 function NotesTab({ c, notes, onAdd, initialOpen }) {
   const [showForm, setShowForm] = useStateCl(!!initialOpen);
@@ -1722,8 +1655,15 @@ function ClientSimDash({ c, navigate }) {
   const { fmt, fx, PRODUCTS, TIPO, engine, market } = window.KYO;
   const [product, setProduct] = useStateCl(c.stats.mainProduct || "Spot");
   const [tipo, setTipo] = useStateCl("Compra");
-  const [volumeUSD, setVolumeUSD] = useStateCl(() => Math.max(500000, Math.round((c.stats.avgTicketUSD || 2000000) / 100000) * 100000));
-  const [spread, setSpread] = useStateCl(c.stats.medianAccepted);
+  // Mismo ticket típico que usa el Cotizador. Antes arrancaba con el PROMEDIO,
+  // inflado por outliers, y como el benchmark depende del monto el perfil
+  // mostraba un precio distinto al del Cotizador para el mismo cliente.
+  const [volumeUSD, setVolumeUSD] = useStateCl(() => {
+    const typical = window.KYO.typicalTicket(c, "Compra");
+    return typical ? typical.value
+      : Math.max(500000, Math.round((c.stats.avgTicketUSD || 2000000) / 100000) * 100000);
+  });
+  const [spread, setSpread] = useStateCl(() => Math.round(c.stats.medianAccepted));
   const [result, setResult] = useStateCl(null);
   const [curve, setCurve] = useStateCl([]);
   const [running, setRunning] = useStateCl(false);
@@ -2007,10 +1947,11 @@ function ClientAgendaPanel({ c, navigate }) {
 function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   const { fmt } = window.KYO;
   const [editMode, setEditMode] = useStateCl(false);
-  const [editData, setEditData] = useStateCl({ name: initialC.name, sector: initialC.sector, segment: initialC.segment });
+  const [editData, setEditData] = useStateCl({ name: initialC.name, sector: initialC.sector, segment: initialC.segment, phone: initialC.phone || "" });
+  const [editError, setEditError] = useStateCl("");
   const [notes, setNotes] = useStateCl(initialC.notes || []);
   const addNote = useCbCl((n) => setNotes(prev => [n, ...prev]), []);
-  const c = { ...initialC, name: editData.name, sector: editData.sector, segment: editData.segment, notes };
+  const c = { ...initialC, name: editData.name, sector: editData.sector, segment: editData.segment, phone: editData.phone, notes };
   const t = archTone(c.arch);
   const insights = clientInsights(c);
   const [profileTab, setProfileTab] = useStateCl(viewParams.tab || "overview");
@@ -2048,9 +1989,23 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   };
 
   const saveEdit = async () => {
-    setEditMode(false);
     const cu = initialC.cu;
-    const changes = { name: editData.name, sector: editData.sector, segment: editData.segment };
+    const changes = { name: editData.name, sector: editData.sector, segment: editData.segment, phone: (editData.phone || "").trim() };
+    setEditError("");
+    // Persistir en el servidor para que sobreviva recargas y lo vean todos.
+    // El teléfono se valida en el backend: sin este chequeo un número inválido
+    // quedaría en la vista sin haberse guardado nunca.
+    try {
+      const d = await fetch("/api/clients/override", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cu, ...changes }),
+      }).then(r => r.json());
+      if (d && d.ok === false) throw new Error(d.detail || d.error || "No se pudo guardar el cliente.");
+      if (d && d.detail) throw new Error(d.detail);
+    } catch (e) {
+      setEditError(e.message || "No se pudo guardar el cliente.");
+      return;
+    }
     // Reflejar de inmediato en el roster en memoria (roster, featured, calendario,
     // operaciones nuevas leen window.KYO.clients) para no esperar al refetch.
     try {
@@ -2058,15 +2013,9 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
       apply(window.KYO.clients);
       apply(window.KYO.dataStore && window.KYO.dataStore.uploadedClients);
     } catch (e) { /* noop */ }
-    // Persistir en el servidor para que sobreviva recargas y lo vean todos.
-    try {
-      await fetch("/api/clients/override", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cu, ...changes }),
-      });
-    } catch (e) { console.warn("[HE] guardar cliente:", e.message); }
+    setEditMode(false);
   };
-  const cancelEdit = () => { setEditData({ name: initialC.name, sector: initialC.sector, segment: initialC.segment }); setEditMode(false); };
+  const cancelEdit = () => { setEditData({ name: initialC.name, sector: initialC.sector, segment: initialC.segment, phone: initialC.phone || "" }); setEditError(""); setEditMode(false); };
 
   const profileTabs = [
     { id: "overview", label: "Resumen", icon: "user" },
@@ -2101,6 +2050,12 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
                     <option>Corporativo</option><option>Empresa</option><option>Institucional</option>
                   </select>
                 </div>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12.5, color: "var(--muted)", fontWeight: 600 }}>
+                  <Icon name="phone" size={14} strokeWidth={2} />Número de contacto
+                  <input value={editData.phone} onChange={e => setEditData(d => ({...d, phone: e.target.value}))} placeholder="Ej. +51 987 654 321"
+                    className="mono" style={{ fontSize: 13, border: "1px solid var(--line)", borderRadius: 7, padding: "5px 10px", width: 200, fontFamily: "var(--mono)" }} />
+                </label>
+                {editError && <div style={{ fontSize: 12.5, color: "var(--reject)", fontWeight: 600 }}>{editError}</div>}
                 <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                   <button onClick={saveEdit} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: "#fff", background: "var(--green)" }}>
                     <Icon name="check" size={14} strokeWidth={2.5} />Guardar
@@ -2127,6 +2082,18 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
                 <div style={{ display: "flex", gap: 16, marginTop: 7, fontSize: 13, color: "var(--muted)", flexWrap: "wrap" }}>
                   <span className="mono">{c.cu}</span><span>·</span><span>{c.sector}</span><span>·</span><span>{c.segment}</span><span>·</span>
                   <span>Relación {c.stats.relationshipAge} años</span><span>·</span><span>Trader {c.stats.mainTrader}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                  {c.phone ? (
+                    <a href={"tel:" + String(c.phone).replace(/[^\d+]/g, "")} title="Llamar al cliente"
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: "var(--green-700)", background: "var(--green-soft)", padding: "4px 10px", borderRadius: 7 }}>
+                      <Icon name="phone" size={13} strokeWidth={2} /><span className="mono">{c.phone}</span>
+                    </a>
+                  ) : (
+                    <button onClick={() => setEditMode(true)} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: "var(--blue)", background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", padding: "4px 10px", borderRadius: 7 }}>
+                      <Icon name="plus" size={13} strokeWidth={2.2} />Agregar número
+                    </button>
+                  )}
                 </div>
                 <p style={{ margin: "12px 0 0", fontSize: 14, color: "var(--ink-2)", lineHeight: 1.5, maxWidth: 620 }}>{c.archInfo.desc}</p>
               </>
@@ -2187,12 +2154,6 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
       {profileTab === "overview" && (
         <div style={{ display: "grid", gridTemplateColumns: "1.55fr 1fr", gap: 18 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-            <div className="card" style={{ padding: 22 }}>
-              <h3 style={{ margin: "0 0 14px", fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-                <Icon name="note" size={17} strokeWidth={2} style={{ color: "var(--blue)" }} />Notas IA
-              </h3>
-              <AINotesSummary c={c} />
-            </div>
             <div className="card" style={{ padding: 22 }}>
               <h3 style={{ margin: "0 0 14px", fontSize: 16, fontWeight: 700 }}>Rango de spread</h3>
               <SpreadGauge c={c} />
@@ -2255,4 +2216,4 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { ClientsRoster, ClientProfile, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, AINotesSummary, SpreadTcCell });
+Object.assign(window, { ClientsRoster, ClientProfile, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, SpreadTcCell });

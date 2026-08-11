@@ -41,7 +41,7 @@ contexto:
 | `clients` | Perfiles y señales de comportamiento por cliente (actividad, riesgo, leads). |
 | `market` | Datos FX de mercado y volatilidad, incluida ingesta intradía Bloomberg/BQuant. |
 | `reports` | Reporte FX: cumplimiento contra metas comerciales cargadas localmente. |
-| `ai` | Notas conversacionales de cliente y proveedor de IA local. |
+| `agenda` | Compromisos comerciales por cliente, contactos y exportación ICS. |
 | `shared` | Estado de proceso (`app_state`), base de datos SQLite y primitivas comunes. |
 
 `kyo/bootstrap.py` es la raíz de composición (arma la app FastAPI y registra
@@ -103,14 +103,13 @@ localmente, reemplazando la hoja armada a mano al cierre de semana.
   de una cotización —`aceptada`, `rechazada`, `negociada`, `ejecutado`—
   junto con `motivo_rechazo`, `spread_competidor` y `contraoferta`. Esta es
   la fuente que alimenta la calibración de aceptación del Cotizador.
-- **Clientes (`clients`)**: perfil conductual editable, notas de IA, "zona
-  de confort" de spread por cliente.
+- **Clientes (`clients`)**: perfil conductual editable (nombre, sector,
+  segmento y número de contacto), notas del equipo y "zona de confort" de
+  spread por cliente.
 - **Mercado y volatilidad (`market`)**: spot USD/PEN, ingesta intradía
   Bloomberg/BQuant (barras de 1 minuto), pronóstico HAR-RV sobre un modelo
   GARCH(1,1) para la prima de volatilidad que ajusta benchmark y
   aceptación.
-- **IA (`ai`)**: resumen y conversación de notas de cliente vía un
-  proveedor de IA local.
 - **Operaciones (`operations`)**: ingesta y limpieza del detalle de
   operaciones ejecutadas (Excel/CSV), que alimenta perfiles, benchmark y
   calendario.

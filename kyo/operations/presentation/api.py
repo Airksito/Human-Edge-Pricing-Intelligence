@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFi
 from fastapi.responses import Response
 
 from kyo.shared.application.state import app_state, DataStatus
+from kyo.shared.domain.contact import InvalidPhone, normalize_phone
 from kyo.operations.application.orchestrator import run_upload, restore_last_upload
 from kyo.shared.infrastructure.database import connection_scope
 from kyo.shared.infrastructure import upload_history_repository as history_db
@@ -307,13 +308,18 @@ async def data_state():
 
 @router.post("/api/clients/override")
 async def client_override(request: Request):
-    """Guarda una corrección de cliente (nombre/sector/segmento) por CU.
+    """Guarda una corrección de cliente (nombre/sector/segmento/teléfono) por CU.
     Se aplica sobre el libro para todos los usuarios y sobrevive recargas."""
     data = await request.json()
     cu = data.get("cu")
     if not cu:
         raise HTTPException(400, "cu required")
-    changes = {k: data.get(k) for k in ("name", "sector", "segment") if k in data}
+    changes = {k: data.get(k) for k in overrides_db.FIELDS if k in data}
+    if changes.get("phone"):
+        try:
+            changes["phone"] = normalize_phone(changes["phone"])
+        except InvalidPhone as exc:
+            raise HTTPException(400, str(exc)) from exc
     with connection_scope() as conn:
         saved = overrides_db.upsert(conn, cu, changes)
     # Reflejar en el payload en memoria para que el siguiente /state ya lo traiga
@@ -323,7 +329,7 @@ async def client_override(request: Request):
         if isinstance(clients, list) and saved:
             for c in clients:
                 if str(c.get("cu")) == str(cu):
-                    for f in ("name", "sector", "segment"):
+                    for f in overrides_db.FIELDS:
                         if saved.get(f) not in (None, ""):
                             c[f] = saved[f]
                     break

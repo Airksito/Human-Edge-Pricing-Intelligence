@@ -385,9 +385,11 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(2, len(exported["rows"]))
         self.assertTrue(all(len(row) == len(exported["headers"]) for row in exported["rows"]))
         first = dict(zip(exported["headers"], exported["rows"][0]))
-        self.assertEqual("12.0 bps", first["Spread conservador"])
-        self.assertEqual("14.0 bps", first["Spread recomendado"])
-        self.assertEqual("16.0 bps", first["Spread agresivo"])
+        # Spreads cotizables: bps enteros, como cotiza la mesa.
+        self.assertEqual("12 bps", first["Spread conservador"])
+        self.assertEqual("14 bps", first["Spread recomendado"])
+        self.assertEqual("16 bps", first["Spread agresivo"])
+        # Referencias históricas: promedios medidos, conservan el decimal.
         self.assertEqual("8.0 bps", first["Historico minimo"])
         self.assertEqual("13.0 bps", first["3M promedio"])
         self.assertEqual("2026-08-03", first["Fecha"])

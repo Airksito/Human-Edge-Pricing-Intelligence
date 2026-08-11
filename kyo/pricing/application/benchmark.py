@@ -35,12 +35,12 @@ DAYS_PER_MONTH = 30.4
 REQUIRED_COLUMNS = ("cu", "spread", "volumen_usd", "fecha_laboral")
 
 
-def weighted_median(values, weights) -> float | None:
-    """Mediana ponderada sin interpolación.
+def weighted_quantile(values, weights, q: float) -> float | None:
+    """Cuantil ponderado sin interpolación.
 
     El peso no es una frecuencia, así que la convención hay que fijarla: se
     ordenan los valores ascendentemente, se acumulan los pesos normalizados y
-    se devuelve el primer valor cuyo acumulado alcanza 0.5. El resultado es
+    se devuelve el primer valor cuyo acumulado alcanza ``q``. El resultado es
     siempre un valor observado, nunca un punto intermedio.
     """
     pairs = [
@@ -58,9 +58,13 @@ def weighted_median(values, weights) -> float | None:
     acc = 0.0
     for value, weight in pairs:
         acc += weight
-        if acc >= 0.5 * total:
+        if acc >= q * total:
             return value
     return pairs[-1][0]
+
+
+def weighted_median(values, weights) -> float | None:
+    return weighted_quantile(values, weights, 0.5)
 
 
 def _ols_slope(x: np.ndarray, y: np.ndarray, w: np.ndarray) -> tuple[float, float] | None:
@@ -163,6 +167,17 @@ def _client_entry(group: pd.DataFrame) -> dict | None:
     age_months = ((last - dates).dt.total_seconds() / (86400.0 * DAYS_PER_MONTH)).to_numpy()
     weights = np.power(0.5, age_months / float(config.BENCH_HALFLIFE_MONTHS))
 
+    # El decay pondera, pero con pocas operaciones repartidas en mucho tiempo
+    # concentra casi todo el peso en la última y el benchmark deja de ser una
+    # mediana para ser una sola observación. El tamaño de muestra efectivo de
+    # Kish mide justo eso; por debajo del umbral la cascada toma el control.
+    weight_sum = float(weights.sum())
+    if weight_sum <= 0:
+        return None
+    effective_n = weight_sum ** 2 / float((weights ** 2).sum())
+    if effective_n < float(config.BENCH_MIN_EFFECTIVE_N):
+        return None
+
     log_spread = group["_log_spread"].to_numpy(dtype=float)
     log_volume = group["_log_volume"].to_numpy(dtype=float)
 
@@ -188,6 +203,7 @@ def _client_entry(group: pd.DataFrame) -> dict | None:
         "base": float(base),
         "ref_log_vol": float(ref_log_vol),
         "n": int(n),
+        "effective_n": round(effective_n, 2),
         "span_months": round(span_months, 2),
         "distinct_volumes": distinct_volumes,
         "_own_elasticity": own_elasticity,
@@ -221,8 +237,59 @@ def _apply_pooled_elasticity(index: dict) -> None:
         # "cerrándose" sin haber movido su precio. Es justo el artefacto que la
         # residualización existe para prevenir.
         entry["trend"] = _trend_block(entry, pool if own is None else own)
+        _apply_band(entry)
         for key in ("_log_spread", "_log_volume", "_weights", "_months"):
             entry.pop(key, None)
+
+
+def _apply_band(entry: dict) -> None:
+    """Banda del régimen reciente, en log-espacio y ya limpia del ticket.
+
+    Es lo que sostiene la sugerencia de rango: un cliente que se está abriendo
+    debe recibir candidatos dentro de su apertura, no dentro del min/max de
+    toda su historia —que incluye un régimen que ya abandonó—. Los cuantiles
+    van ponderados por el mismo decay que el benchmark, así que la banda sigue
+    al cliente sin extrapolar la pendiente hacia adelante.
+    """
+    residual = entry["_log_spread"] - entry["elasticity"] * (
+        entry["_log_volume"] - entry["ref_log_vol"]
+    )
+    weights = entry["_weights"]
+    low = weighted_quantile(residual, weights, config.BAND_LOW_QUANTILE)
+    high = weighted_quantile(residual, weights, config.BAND_HIGH_QUANTILE)
+    if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
+        entry["band_lo_log"] = entry["band_hi_log"] = None
+        return
+    if high <= low:
+        # Un cliente de precio plano no tiene banda: se le deja un margen
+        # simétrico mínimo para que la grilla no colapse a un punto.
+        margin = math.log(1.0 + float(config.BAND_MIN_RELATIVE_MARGIN))
+        low, high = low - margin, high + margin
+    entry["band_lo_log"] = float(low)
+    entry["band_hi_log"] = float(high)
+
+
+def client_band(index, cu, amount_usd) -> tuple[float, float] | None:
+    """Banda reciente del cliente en bps, condicionada al monto cotizado."""
+    if not isinstance(index, dict) or not index:
+        return None
+    entry = index.get(str(cu))
+    if not isinstance(entry, dict):
+        return None
+    low, high = entry.get("band_lo_log"), entry.get("band_hi_log")
+    if low is None or high is None:
+        return None
+    try:
+        amount = float(amount_usd)
+        if not math.isfinite(amount) or amount <= 0:
+            return None
+        shift = float(entry["elasticity"]) * (math.log(amount) - entry["ref_log_vol"])
+        lo_bps, hi_bps = math.exp(low + shift), math.exp(high + shift)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(lo_bps) and math.isfinite(hi_bps)) or lo_bps <= 0 or hi_bps <= lo_bps:
+        return None
+    return lo_bps, hi_bps
 
 
 def _trend_block(entry: dict, elasticity: float) -> dict:

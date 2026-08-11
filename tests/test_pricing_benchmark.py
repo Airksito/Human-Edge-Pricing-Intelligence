@@ -300,3 +300,125 @@ def test_sin_indice_el_comportamiento_es_el_actual():
     finally:
         app_state.benchmark_index = previous
         database.close()
+
+
+# --- Muestra efectiva: el decay no debe degenerar en una sola observación ---
+
+def test_pocas_operaciones_muy_separadas_no_entran_al_indice():
+    """Regresión: 3 ops en 18 meses dejan casi todo el peso en la última.
+
+    El benchmark dejaría de ser una mediana para ser "lo que pagó la última
+    vez". Ese cliente debe bajar al escalón de mediana plana.
+    """
+    entries = [(18.0, 40.0, 100_000), (9.0, 30.0, 100_000), (0.2, 12.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" not in index
+    assert benchmark_for(index, "A", 100_000) is None
+
+
+def test_las_mismas_tres_operaciones_juntas_si_entran():
+    """Contraste: mismo n, pero concentradas — el decay no las desbalancea.
+
+    Con n=3 el máximo posible de muestra efectiva es 3, así que el umbral debe
+    dejar pasar un grupo compacto; si no, exigir muestra efectiva equivaldría a
+    subir el mínimo de operaciones.
+    """
+    entries = [(0.6, 40.0, 100_000), (0.4, 30.0, 100_000), (0.2, 12.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" in index
+    assert index["A"]["effective_n"] >= config.BENCH_MIN_EFFECTIVE_N
+    assert index["A"]["effective_n"] == pytest.approx(3.0, abs=0.05)
+
+
+def test_el_indice_reporta_la_muestra_efectiva():
+    entries = [(i * 0.3, 200.0 + i, 50_000 * (i + 1)) for i in range(20)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    entry = index["A"]
+    assert entry["effective_n"] <= entry["n"]
+    assert entry["effective_n"] >= config.BENCH_MIN_EFFECTIVE_N
+
+
+def test_una_sola_operacion_no_puede_dominar_el_benchmark():
+    """El caso patológico real: una op carga el 82% del peso."""
+    entries = [(22.0, 60.0, 100_000), (11.0, 45.0, 100_000), (0.1, 15.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" not in index
+
+
+# --- Banda del régimen reciente y piso defendible ------------------------
+
+from kyo.pricing.application.benchmark import client_band
+from kyo.pricing.domain.constants import spread_candidates
+
+
+def _cliente_que_se_abre():
+    # 24 ops en 9 meses: empieza en ~10 bps y termina en ~26.
+    return [(9.0 - i * 0.38, 10.0 + i * 0.7, 100_000) for i in range(24)]
+
+
+def _cliente_que_se_cierra():
+    return [(9.0 - i * 0.38, 26.0 - i * 0.7, 100_000) for i in range(24)]
+
+
+def test_la_banda_de_un_cliente_que_se_abre_queda_en_la_parte_alta():
+    index = build_benchmark_index(_frame(_rows("A", _cliente_que_se_abre())))
+    assert client_trend(index, "A")["direction"] == "abriéndose"
+    lo, hi = client_band(index, "A", 100_000)
+
+    spreads = [s for _, s, _ in _cliente_que_se_abre()]
+    # La banda no arrastra el régimen viejo que el cliente ya abandonó.
+    assert lo > min(spreads)
+    assert hi > sum(spreads) / len(spreads)
+
+
+def test_la_banda_de_un_cliente_que_se_cierra_queda_en_la_parte_baja():
+    index = build_benchmark_index(_frame(_rows("A", _cliente_que_se_cierra())))
+    assert client_trend(index, "A")["direction"] == "cerrándose"
+    lo, hi = client_band(index, "A", 100_000)
+
+    spreads = [s for _, s, _ in _cliente_que_se_cierra()]
+    assert hi < max(spreads)
+    assert lo < sum(spreads) / len(spreads)
+
+
+def test_la_grilla_sigue_la_banda_en_vez_del_minmax_historico():
+    entries = _cliente_que_se_abre()
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    band = client_band(index, "A", 100_000)
+
+    spreads = [s for _, s, _ in entries]
+    perfil = {
+        "total_transactions": len(entries),
+        "min_spread": min(spreads), "max_spread": max(spreads),
+        "spread_std": 5.0,
+    }
+    historica = spread_candidates(perfil, 18.0)
+    reciente = spread_candidates(perfil, 18.0, band)
+
+    # Sugerir dentro de la apertura, no en la parte que el cliente dejó atrás.
+    assert min(reciente) > min(historica)
+    assert len(reciente) >= 10
+
+
+def test_la_banda_se_ajusta_al_monto_cotizado():
+    entries = []
+    for i in range(16):
+        volume = 5_000 * (2 ** (i % 8))
+        entries.append((i * 0.4, 800 * (volume / 5_000) ** -0.30, volume))
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    chico = client_band(index, "A", 5_000)
+    grande = client_band(index, "A", 500_000)
+    assert chico[0] > grande[0] and chico[1] > grande[1]
+
+
+def test_banda_invalida_no_rompe_la_grilla():
+    perfil = {"total_transactions": 40, "min_spread": 8.0,
+              "max_spread": 24.0, "spread_std": 3.0}
+    base = spread_candidates(perfil, 16.0)
+    for mala in [None, (0, 0), (10, 5), (float("nan"), 20), (-3, 10)]:
+        assert spread_candidates(perfil, 16.0, mala) == base
+
+
+def test_cliente_sin_indice_no_tiene_banda():
+    assert client_band({}, "nadie", 100_000) is None
+    assert client_band(None, "nadie", 100_000) is None

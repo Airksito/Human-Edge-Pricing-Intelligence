@@ -110,7 +110,8 @@ MIGRATIONS = [
     # Correcciones manuales por CU (nombre/sector/segmento) que sobreviven a
     # recargas y se aplican sobre el libro Excel/demo para TODOS los usuarios.
     """CREATE TABLE IF NOT EXISTS client_overrides (
-      cu TEXT PRIMARY KEY, name TEXT, sector TEXT, segment TEXT, updated_at TEXT)""",
+      cu TEXT PRIMARY KEY, name TEXT, sector TEXT, segment TEXT, phone TEXT,
+      updated_at TEXT)""",
     # Bitácora de archivos cargados en Fuentes de Datos (Transacciones y
     # Cotizaciones rechazadas). Solo historial — no permite restaurar una
     # versión anterior como dataset activo.
@@ -145,8 +146,6 @@ MIGRATIONS = [
         ('required','contacted','no_answer','rescheduled','promise_confirmed','will_not_operate')),
       channel TEXT, product TEXT, direction TEXT, currency TEXT, volume_usd REAL,
       notes TEXT, location TEXT, intelligence_snapshot TEXT NOT NULL DEFAULT '{}',
-      recommendation_text TEXT, recommendation_rationale TEXT,
-      recommendation_confirmed INTEGER NOT NULL DEFAULT 0,
       organizer_name TEXT, organizer_email TEXT, reminder_minutes INTEGER NOT NULL DEFAULT 15,
       ics_uid TEXT NOT NULL UNIQUE, sequence INTEGER NOT NULL DEFAULT 0,
       graph_provider TEXT, graph_event_id TEXT, graph_transaction_id TEXT, sync_status TEXT,
@@ -156,7 +155,7 @@ MIGRATIONS = [
     """CREATE TABLE IF NOT EXISTS agenda_contacts (
       id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
       scope TEXT NOT NULL CHECK(scope IN ('client','bank')), cu TEXT,
-      name TEXT, email TEXT, role TEXT, team TEXT,
+      name TEXT, email TEXT, phone TEXT, role TEXT, team TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_agenda_contacts_owner_cu ON agenda_contacts(owner_id, cu, scope)",
     """CREATE TABLE IF NOT EXISTS agenda_participants (
@@ -196,21 +195,31 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         raise
 
 
-def _ensure_agenda_columns(conn: sqlite3.Connection) -> None:
-    """Compatibilidad con bases abiertas durante el desarrollo de Agenda.
+def _ensure_text_columns(conn: sqlite3.Connection, table: str, names: tuple[str, ...]) -> None:
+    """Agrega columnas TEXT faltantes a ``table`` si la tabla ya existe.
 
     SQLite no ofrece ``ADD COLUMN IF NOT EXISTS``. Inspeccionar antes permite
     completar el esquema sin romper bases que ya recibieron la tabla inicial.
     """
     exists = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agenda_interactions'"
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
     ).fetchone()
     if not exists:
         return
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(agenda_interactions)")}
-    for name in ("contact_id", "contact_name", "actor_name"):
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name in names:
         if name not in columns:
-            conn.execute(f"ALTER TABLE agenda_interactions ADD COLUMN {name} TEXT")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} TEXT")
+
+
+def _ensure_agenda_columns(conn: sqlite3.Connection) -> None:
+    """Compatibilidad con bases abiertas antes de estos campos."""
+    _ensure_text_columns(
+        conn, "agenda_interactions", ("contact_id", "contact_name", "actor_name")
+    )
+    # Teléfono de contacto: se agregó después de la tabla original.
+    _ensure_text_columns(conn, "agenda_contacts", ("phone",))
+    _ensure_text_columns(conn, "client_overrides", ("phone",))
     conn.commit()
 
 

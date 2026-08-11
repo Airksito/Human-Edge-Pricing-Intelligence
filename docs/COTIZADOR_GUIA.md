@@ -247,13 +247,16 @@ suficiente historial (≥8 transacciones) se deriva de su rango observado
 (0.5×–2.5×). Sin perfil ni benchmark se usa la grilla por defecto
 5, 10, …, 80 bps.
 
-El paso de la grilla es adaptativo: se elige el mayor paso redondo
-(0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000) que no supere la separación
-disponible entre los 13 candidatos. Redondear siempre a 0.5 bps producía
-valores como 3487.5 —precisión que los datos no respaldan— y un cliente de
-rango 3,480–7,250 bps colapsaba a un único candidato pegado al techo, dejando
-al recomendador mudo. El piso y el techo de cordura se aplican **después** de
-redondear, no antes.
+Todo candidato se redondea al **bps entero** más cercano: es la unidad en que
+cotiza la mesa y también la máxima resolución de la grilla. No se agrupa a
+pasos más gruesos (5, 25, 250…); agrupar clavaba el recomendado en múltiplos y
+restaba precisión justo en el rango donde más se cotiza — un cliente de
+90–160 bps solo podía recibir múltiplos de 5. El entero ya evita la precisión
+falsa (3487.5) sin ese costo.
+
+El piso y el techo de cordura se aplican **después** de redondear, no antes: al
+revés, un cliente con extremo inferior en 3 bps generaba candidatos bajo el
+piso.
 
 El techo global pasó de 400 a 10,000 bps: es un control de errores de captura
 (el p99 real del libro es 6,830), no una política de precio. El techo efectivo

@@ -30,6 +30,12 @@ class SmokeTest(unittest.TestCase):
         self.assertTrue(expected <= paths, expected - paths)
         self.assertFalse(any(path.startswith("/api/marketpulse") for path in paths))
 
+    def test_generative_ai_endpoints_are_retired(self) -> None:
+        paths = set(app.openapi()["paths"])
+        retired = {"/api/ai/notes-summary", "/api/local-ai/status",
+                   "/api/local-ai/bootstrap", "/api/quotes/parse"}
+        self.assertEqual(set(), retired & paths)
+
     def test_tradesense_uses_only_client_operations_and_quotes(self) -> None:
         result = build_tradesense(
             [{
@@ -38,7 +44,6 @@ class SmokeTest(unittest.TestCase):
             }],
             operations=[{"cu": "CU1"}],
             quotes=[{"cu": "CU1", "status": "Rechazada"}],
-            use_ai=False,
         )
         self.assertTrue(result["leads"])
         self.assertTrue(all("marketPulseIds" not in lead for lead in result["leads"]))

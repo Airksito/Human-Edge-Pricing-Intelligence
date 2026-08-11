@@ -1,6 +1,8 @@
 """Tests de la grilla de candidatos de spread por cliente."""
 from __future__ import annotations
 
+import math
+
 from kyo.pricing.domain.constants import SPREAD_CANDIDATES, spread_candidates
 
 
@@ -74,7 +76,7 @@ def test_cliente_rango_alto_no_recomienda_muy_por_debajo():
 # --- Grilla adaptativa: casos 9-12 del diseño de benchmark ----------------
 
 from kyo import settings as config
-from kyo.pricing.domain.constants import GRID_STEPS, _round_grid
+from kyo.pricing.domain.constants import _round_grid
 
 
 def test_cliente_rango_alto_obtiene_grilla_completa_sin_pegarse_al_techo():
@@ -114,20 +116,32 @@ def test_cliente_rango_bajo_conserva_el_caracter_de_su_grilla():
     assert min(round(b - a, 6) for a, b in zip(grid, grid[1:])) <= 2.5
 
 
-def test_el_paso_elegido_nunca_supera_el_crudo():
-    """Caso 12: la condición es s <= raw. Con s >= raw la grilla colapsa."""
+def test_la_grilla_usa_la_maxima_resolucion_entera():
+    """Caso 12: el bps entero es la unidad de cotización y la resolución tope.
+
+    Agrupar a pasos gruesos (5, 25, 250...) clavaba al recomendado en múltiplos
+    y restaba precisión justo en el rango donde más se cotiza.
+    """
     n = config.SPREAD_GRID_POINTS
-    for lo, hi in [(8.0, 24.0), (90.0, 160.0), (3480.0, 7250.0), (3.0, 6800.0)]:
-        raw = (hi - lo) / (n - 1)
-        expected = max([s for s in GRID_STEPS if s <= raw], default=GRID_STEPS[0])
+    for lo, hi in [(8.0, 24.0), (90.0, 160.0), (40.0, 70.0), (3480.0, 7250.0)]:
         grid = _round_grid(_linspace_for_test(lo, hi, n))
-        assert expected <= raw
-        # Los saltos interiores son múltiplos del paso elegido. El primero y el
-        # último pueden diferir porque el piso y el techo recortan después.
-        interior = grid[1:-1] if len(grid) > 3 else grid
-        steps = {round(b - a, 6) for a, b in zip(interior, interior[1:])}
-        assert steps, "la grilla no debe colapsar"
-        assert all(abs(step % expected) < 1e-6 for step in steps)
+        raw = (hi - lo) / (n - 1)
+        pasos = [round(b - a, 6) for a, b in zip(grid, grid[1:])]
+        # Ningún salto excede el crudo redondeado: no se agrupa de más.
+        assert max(pasos) <= math.ceil(raw), (lo, hi, pasos)
+        # Un rango que admite 13 enteros distintos entrega 13 candidatos.
+        if hi - lo >= n:
+            assert len(grid) == n, (lo, hi, grid)
+
+
+def test_rango_medio_no_queda_clavado_a_multiplos_de_cinco():
+    """Regresión: el cliente 90–160 perdió resolución al agrupar a paso 5."""
+    profile = {"total_transactions": 40, "min_spread": 90.0,
+               "max_spread": 160.0, "spread_std": 20.0}
+    grid = spread_candidates(profile, benchmark=120.0)
+
+    assert len(grid) == config.SPREAD_GRID_POINTS
+    assert any(value % 5 != 0 for value in grid), grid
 
 
 def _linspace_for_test(lo, hi, n):
@@ -151,5 +165,5 @@ def test_todos_los_candidatos_son_enteros():
                 assert float(value).is_integer(), (profile, benchmark, value)
 
 
-def test_ningun_paso_de_grilla_es_fraccionario():
-    assert all(float(step).is_integer() for step in GRID_STEPS)
+def test_la_grilla_por_defecto_tambien_es_entera():
+    assert all(float(value).is_integer() for value in SPREAD_CANDIDATES)

@@ -24,7 +24,7 @@ contra el código real del proyecto.
 | [03](03_forecasting_calendario.ipynb) | Forecasting — el **Calendario** | ensemble LogReg + GradientBoosting (sklearn, no XGBoost), 12 features causales, `cadence_due`, calendario vectorizado |
 | [04](04_clients_actividad_leads.ipynb) | Clients | heatmap 12 meses, riesgo de churn por patrón propio, motor de leads con estados sugeridos |
 | [05](05_market_fx_tradesense.ipynb) | Market | cascada de fuentes FX (Kambista/Twelve Data/CDN), volatilidad → prima de spread, TradeSense P1/P2/P3 |
-| [06](06_quotes_ai.ipynb) | Quotes + AI | repositorio de cotizaciones, parser texto→campos (reglas + Ollama), contrato de IA local, retrain libro+capturadas |
+| [06](06_quotes.ipynb) | Quotes | repositorio de cotizaciones capturadas, importación de rechazadas, retrain libro+capturadas |
 | [07](07_reports_fx.ipynb) | Reports — Reporte FX | conciliación metas vs operaciones, cruce por ejecutivo, comparación interanual con corte equivalente |
 | [08](08_volatilidad_quant.ipynb) | Volatilidad — modelo quant | vol realizada, EWMA RiskMetrics, GARCH(1,1), HAR-RV sobre Bloomberg intradía (BQuant 1-min), perfil horario, régimen → prima de spread |
 | [bquant_export](bquant_export_usdpen.ipynb) | Export BQuant (⚠️ corre en Bloomberg, no acá) | loop de ventanas de 140 días hábiles → un CSV por ventana para el backfill histórico; se suben todos juntos en Fuentes de datos (ver [BQUANT_EXPORT_GUIDE](../BQUANT_EXPORT_GUIDE.md)) |

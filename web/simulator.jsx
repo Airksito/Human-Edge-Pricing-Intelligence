@@ -1,4 +1,4 @@
-// simulator.jsx — Cotizador: resumen del cliente · rangos de spread/TC · notas IA
+// simulator.jsx — Cotizador: resumen del cliente · rangos de spread/TC · notas
 const { useState: useStateSim, useEffect: useEffectSim, useRef: useRefSim, useCallback: useCbSim, useMemo: useMemoSim } = React;
 
 /* ---- Form field helpers ---- */
@@ -147,31 +147,11 @@ function simQuoteSpreadsInLastMonths(client, months = 3) {
   return quotes.filter(q => simQuoteTime(q) >= cutoff).map(simQuoteSpread).filter(v => v != null);
 }
 
-/* Ticket más probable del cliente para una dirección (Compra/Venta): mediana de
-   sus operaciones recientes en esa dirección; si hay pocas, cae al flujo reciente
-   total y luego al ticket promedio del perfil. Redondeado a incrementos de mesa. */
-function simTypicalTicket(client, tipo) {
-  if (!client) return null;
-  const dir = String(tipo || "").toLowerCase().startsWith("v") ? "v" : "c";
-  const recent = [...(client.quotes || [])]
-    .filter(q => Number(q.volumeUSD) > 0)
-    .sort((a, b) => simQuoteTime(b) - simQuoteTime(a))
-    .slice(0, 30);
-  const same = recent.filter(q => String(q.tipo || "").toLowerCase().startsWith(dir));
-  const pool = (same.length >= 3 ? same : recent).map(q => Number(q.volumeUSD));
-  let ticket = null, basis = null;
-  if (pool.length) {
-    const s = [...pool].sort((a, b) => a - b);
-    ticket = s[Math.floor((s.length - 1) / 2)];
-    basis = same.length >= 3 ? `sus últimas ${same.length} de ${dir === "v" ? "Venta" : "Compra"}` : "su flujo reciente";
-  } else if (Number(client.stats?.avgTicketUSD) > 0) {
-    ticket = Number(client.stats.avgTicketUSD);
-    basis = "su ticket promedio";
-  }
-  if (!ticket) return null;
-  const inc = ticket >= 1_000_000 ? 50_000 : ticket >= 100_000 ? 10_000 : 1_000;
-  return { value: Math.max(inc, Math.round(ticket / inc) * inc), basis };
-}
+/* Ticket típico del cliente. La definición vive en data.js porque la comparten
+   el Cotizador, el perfil y el calendario: como el benchmark ahora depende del
+   monto, dos vistas con distinto volumen por defecto muestran distinto precio
+   para el mismo cliente. */
+const simTypicalTicket = (client, tipo) => window.KYO.typicalTicket(client, tipo);
 
 /* Dirección dominante del flujo reciente (mayoría de las últimas 15 operaciones). */
 function simDominantTipo(client) {
@@ -190,19 +170,12 @@ function simDominantTipo(client) {
 function simClientSelectionDefaults(client, currentTipo = "Compra") {
   if (!client) return { cu: "", product: "Spot", tipo: "Compra", spread: 12, volumeUSD: 2000000 };
   const products = ["Spot", "Forward", "NDF"];
-  const autofill = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
-  const fields = (autofill && autofill.fields) || {};
-  const product = products.includes(fields.producto)
-    ? fields.producto
-    : products.includes(client.stats?.mainProduct) ? client.stats.mainProduct : "Spot";
-  const tipo = ["Compra", "Venta"].includes(fields.tipo)
-    ? fields.tipo
-    : simDominantTipo(client) || (["Compra", "Venta"].includes(currentTipo) ? currentTipo : "Compra");
-  const suggested = Number(fields.spreadSugerido);
+  const product = products.includes(client.stats?.mainProduct) ? client.stats.mainProduct : "Spot";
+  const tipo = simDominantTipo(client) || (["Compra", "Venta"].includes(currentTipo) ? currentTipo : "Compra");
   const median = Number(client.stats?.medianAccepted);
-  const spread = Number.isFinite(suggested) && suggested > 0
-    ? suggested
-    : Number.isFinite(median) && median > 0 ? median : 12;
+  // La mesa cotiza en bps enteros: la mediana histórica llega con un decimal
+  // (round(x, 1) en el backend) y no debe filtrarse al cotizador.
+  const spread = Number.isFinite(median) && median > 0 ? Math.round(median) : 12;
   const ticket = simTypicalTicket(client, tipo);
   return {
     cu: String(client.cu),
@@ -388,9 +361,19 @@ function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt
     onSpread(Math.max(piso, Math.min(techo, val)));
   };
 
+  // El piso defendible es el spread más ancho que todavía se sostiene: el mejor
+  // peor precio que se le puede ofrecer. No compite con el recomendado, que
+  // maximiza revenue esperado; acota hasta dónde estirar sin apostar.
+  const defendible = result.defensibleFloor;
   const MARKERS = [
     { label: "Piso", value: piso, color: "var(--green-700)", sub: "acepta sin negociar" },
     { label: "Recomendado", value: rec, color: "var(--blue)", sub: "óptimo según modelo" },
+    // Se muestra también cuando queda por DEBAJO del recomendado: ahí avisa
+    // que el óptimo por revenue estira más allá de la zona que se sostiene.
+    ...(defendible != null && defendible !== rec && defendible > piso && defendible < techo
+      ? [{ label: "Defendible", value: defendible, color: "var(--gold-600)",
+           sub: "el más caro que aún sostiene" }]
+      : []),
     { label: "Techo", value: techo, color: "var(--reject)", sub: "negociará" },
   ];
   const TC_CARDS = [
@@ -739,12 +722,11 @@ function SimulatorFeedback({ client, simParams, result, onSaved }) {
   );
 }
 
-/* ---- Cuadro blanco: resumen de notas IA + agregar nota de cliente ---- */
+/* ---- Cuadro blanco: notas del cliente + agregar nota ---- */
 function CotizadorNotes({ client }) {
   const [notes, setNotes] = useStateSim(client.notes || []);
   const [adding, setAdding] = useStateSim(false);
   const [text, setText] = useStateSim("");
-  const c = { ...client, notes };
 
   const addNote = () => {
     if (!text.trim()) return;
@@ -762,7 +744,7 @@ function CotizadorNotes({ client }) {
     <div className="card" style={{ padding: 22, background: "#fff" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, gap: 10 }}>
         <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}>
-          <Icon name="note" size={17} strokeWidth={2} style={{ color: "var(--blue)" }} />Notas IA del cliente
+          <Icon name="note" size={17} strokeWidth={2} style={{ color: "var(--blue)" }} />Notas del cliente
         </h3>
         <button onClick={() => setAdding(!adding)} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 700, color: adding ? "var(--ink-2)" : "#fff", background: adding ? "var(--surface-2)" : "var(--green)", border: adding ? "1px solid var(--line)" : "none", borderRadius: 9, padding: "8px 13px" }}>
           <Icon name={adding ? "x" : "plus"} size={14} strokeWidth={2.2} />{adding ? "Cancelar" : "Agregar notas de cliente"}
@@ -776,9 +758,18 @@ function CotizadorNotes({ client }) {
           <button onClick={addNote} disabled={!text.trim()} style={{ padding: "0 16px", borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: "#fff", background: text.trim() ? "var(--green)" : "var(--muted-2)" }}>Guardar</button>
         </div>
       )}
-      {notes.length > 0 ? <AINotesSummary c={c} /> : (
+      {notes.length > 0 ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {notes.slice(0, 6).map((n, i) => (
+            <div key={n.id || i} style={{ padding: "10px 12px", borderRadius: 11, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
+              <div style={{ fontSize: 12.5, color: "var(--ink-2)", lineHeight: 1.5 }}>{n.text}</div>
+              <div style={{ marginTop: 4, fontSize: 10.5, color: "var(--muted)" }}>{n.date || "—"}{n.author ? " · " + n.author : ""}</div>
+            </div>
+          ))}
+        </div>
+      ) : (
         <div style={{ padding: "18px 14px", borderRadius: 11, background: "var(--surface-2)", color: "var(--muted)", fontSize: 12.5, textAlign: "center" }}>
-          Sin notas registradas para {client.name}. Agrega la primera para que Human Edge genere el resumen.
+          Sin notas registradas para {client.name}. Agrega la primera para dejar contexto de la relación.
         </div>
       )}
     </div>
@@ -883,19 +874,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     if (client) {
       const cuChanged = prevCuRef.current !== client.cu;
       prevCuRef.current = client.cu;
-      // Pre-carga desde las notas del cliente (IA/reglas): producto, dirección y
-      // spread sugerido. Si no hay sugerencia, cae al comportamiento histórico.
-      const af = (window.KYO.getQuoteAutofill && window.KYO.getQuoteAutofill(client.cu)) || null;
-      const f = (af && af.fields) || {};
-      setProduct(PRODUCTS.includes(viewParams.product) ? viewParams.product : PRODUCTS.includes(f.producto) ? f.producto
+      setProduct(PRODUCTS.includes(viewParams.product) ? viewParams.product
         : PRODUCTS.includes(client.stats.mainProduct) ? client.stats.mainProduct : "Spot");
-      // Dirección: sugerencia de notas > dirección dominante del flujo reciente.
+      // Dirección: la de la ruta, si no la dominante del flujo reciente.
       const nextTipo = (viewParams.tipo === "Compra" || viewParams.tipo === "Venta") ? viewParams.tipo
-        : (f.tipo === "Compra" || f.tipo === "Venta") ? f.tipo
         : (cuChanged ? (simDominantTipo(client) || tipo) : tipo);
       if (nextTipo !== tipo) setTipo(nextTipo);
-      const sugSpread = Number(f.spreadSugerido);
-      setSpread(Number(viewParams.spread) > 0 ? Number(viewParams.spread) : Number.isFinite(sugSpread) && sugSpread > 0 ? sugSpread : client.stats.medianAccepted);
+      // Spread en bps enteros: la mediana histórica trae un decimal del backend.
+      setSpread(Number(viewParams.spread) > 0 ? Math.round(Number(viewParams.spread)) : Math.round(client.stats.medianAccepted));
       // Volumen: un valor explícito en la ruta (deep-link desde otra vista) se
       // conserva siempre. Solo usamos el ticket probable cuando la ruta no trae
       // volumen, para no mezclar los defaults de dos clientes distintos.
@@ -1042,10 +1028,10 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
       <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 14, marginBottom: 22, flexWrap: "wrap" }}>
         <div>
           <div className="eyebrow" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            Cotizador <span className="pill" style={{ background: "var(--blue-tint)", color: "var(--blue)", fontSize: 10.5, padding: "2px 8px" }}>Escenarios (IA)</span>
+            Cotizador
           </div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Cotizador</h1>
-          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Rangos de spread y tipo de cambio según el perfil del cliente, con notas IA.</p>
+          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Rangos de spread y tipo de cambio según el perfil del cliente.</p>
         </div>
         {window.PortfolioSelector && <PortfolioSelector compact />}
       </div>
@@ -1156,7 +1142,16 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                   <div style={{ flex: 1, lineHeight: 1.3 }}>
                     <div style={{ fontSize: 15.5, fontWeight: 800 }}>{client.name}</div>
                     <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>{client.cu}{client.ejecutivo ? " · " + client.ejecutivo : ""} · {client.sector || "Cliente"}</div>
-                    {act?.totalRevenue > 0 && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--green-soft)", color: "var(--green-700)", fontWeight: 700, marginTop: 4, display: "inline-block" }}>ROF Total: {fmt.usd(act.totalRevenue)}</span>}
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                      {act?.totalRevenue > 0 && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--green-soft)", color: "var(--green-700)", fontWeight: 700 }}>ROF Total: {fmt.usd(act.totalRevenue)}</span>}
+                      {client.phone
+                        ? <a href={"tel:" + String(client.phone).replace(/[^\d+]/g, "")} title="Llamar al cliente" className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 800, color: "var(--green-700)", background: "var(--green-soft)", padding: "2px 8px", borderRadius: 999 }}>
+                            <Icon name="phone" size={11} strokeWidth={2.2} />{client.phone}
+                          </a>
+                        : <button onClick={() => navigate("clients", { cu: client.cu })} title="Agregar el número en el perfil del cliente" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 800, color: "var(--blue)", background: "var(--blue-tint)", padding: "2px 8px", borderRadius: 999 }}>
+                            <Icon name="plus" size={11} strokeWidth={2.4} />Agregar número
+                          </button>}
+                    </div>
                   </div>
                   <button onClick={() => navigate("clients", { cu: client.cu })} style={{ fontSize: 12, fontWeight: 700, color: "var(--blue)", display: "flex", alignItems: "center", gap: 4 }}>
                     Perfil <Icon name="arrowR" size={12} strokeWidth={2.2} />
@@ -1326,16 +1321,13 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                 </div>
 
                 <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-                  <button onClick={() => navigate("chat", { cu: client.cu, spread, product })} style={{ flex: 1, height: 42, borderRadius: 11, fontSize: 13.5, fontWeight: 700, color: "#fff", background: "var(--blue)", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-                    <Icon name="chat" size={16} strokeWidth={2} />Abrir escenario IA
-                  </button>
                   <button onClick={() => navigate("clients", { cu: client.cu })} style={{ flex: 1, height: 42, borderRadius: 11, fontSize: 13.5, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                     <Icon name="user" size={16} />Ver perfil
                   </button>
                 </div>
               </div>
 
-              {/* ABAJO: notas IA del cliente + agregar */}
+              {/* ABAJO: notas del cliente + agregar */}
               <CotizadorNotes client={client} />
 
               {/* Feedback → re-entrena el modelo */}

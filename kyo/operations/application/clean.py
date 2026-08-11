@@ -9,6 +9,7 @@ import pandas as pd
 
 from kyo.operations.domain import catalog
 from kyo.operations.domain.models import CleanResult, IngestResult
+from kyo.shared.domain.channel import channel_key, is_mesa_channel
 
 logger = logging.getLogger("kyo.clean")
 
@@ -380,19 +381,13 @@ def _filter_md_channel(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFr
     return df.reset_index(drop=True), dropped
 
 
-def _channel_key(value: object) -> str:
-    if value is None:
-        return ""
-    text = unicodedata.normalize("NFKD", str(value)).encode("ascii", "ignore").decode("ascii")
-    text = re.sub(r"[^A-Za-z0-9]+", " ", text).strip().upper()
-    return re.sub(r"\s+", " ", text)
+# Alias conservados para los consumidores/tests historicos; la definicion vive
+# en shared/domain porque la comparte la calibracion de aceptacion.
+_channel_key = channel_key
 
 
 def _is_md_channel(key: str) -> bool:
-    if not key:
-        return False
-    tokens = set(key.split())
-    return key == "MD" or "MD" in tokens or "MESA DE DINERO" in key
+    return is_mesa_channel(key)
 
 
 def _normalize_pairs(df: pd.DataFrame) -> pd.DataFrame:

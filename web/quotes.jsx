@@ -1,5 +1,5 @@
-// quotes.jsx — Unified Cotizaciones page: SQLite-persisted capture (Notas IA +
-// form) merged with the Excel/demo book, estado tracking and TC + spread juntos.
+// quotes.jsx — Unified Cotizaciones page: SQLite-persisted capture (formulario)
+// merged with the Excel/demo book, estado tracking and TC + spread juntos.
 const { useState: useStateQ, useMemo: useMemoQ, useCallback: useCbQ, useEffect: useEffectQ } = React;
 
 /* ---- helpers ---- */
@@ -31,52 +31,12 @@ function mapDbQuote(row) {
   };
 }
 
-/* Deterministic fallback: scan the raw text for a roster client name. Robust
-   to the 4B model confusing the competitor bank with the client. */
-function resolveClientInText(rawText, clients) {
-  const t = " " + String(rawText || "").toLowerCase() + " ";
-  let best = null, bestLen = 0;
-  clients.forEach(c => {
-    const name = String(c.name || "").toLowerCase();
-    if (name.length >= 4 && t.includes(name) && name.length > bestLen) { best = c; bestLen = name.length; }
-    else {
-      const first = name.split(/\s+/)[0];
-      if (first.length >= 4 && new RegExp("\\b" + first.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(t) && first.length > bestLen) {
-        best = c; bestLen = first.length;
-      }
-    }
-  });
-  return best;
-}
-
-/* Fuzzy-match the client name the AI extracted against the roster. */
-function resolveClientByName(nameText, clients) {
-  const t = String(nameText || "").trim().toLowerCase();
-  if (!t) return null;
-  let best = null, bestScore = 0;
-  clients.forEach(c => {
-    const n = String(c.name || "").toLowerCase();
-    let score = 0;
-    if (n === t) score = 100;
-    else if (n.startsWith(t) || t.startsWith(n)) score = 80;
-    else if (n.includes(t) || t.includes(n)) score = 60;
-    else {
-      const toks = t.split(/\s+/).filter(tok => tok.length >= 3);
-      const hits = toks.filter(tok => n.includes(tok)).length;
-      if (hits) score = 30 + hits * 12;
-    }
-    if (score > bestScore) { bestScore = score; best = c; }
-  });
-  return bestScore >= 42 ? best : null;
-}
-
 const Q_STATUS_OPTIONS = ["Pendiente", "Aceptada", "Rechazada", "Negociada"];
 const Q_STATUS_COLORS = {
   Pendiente: "var(--negotiate)", Aceptada: "var(--accept)", Rechazada: "var(--reject)",
   Negociada: "#6B5BD2", "En negociación": "#6B5BD2",
 };
 const Q_SOURCE_STYLE = {
-  chat: { label: "IA", color: "var(--blue)" },
   manual: { label: "Manual", color: "var(--muted)" },
   simulator: { label: "Simulador", color: "var(--gold-600)" },
   excel: { label: "Excel", color: "var(--green-700)" },
@@ -128,170 +88,6 @@ function quoteToCacheRow(x) {
     tipo: x.tipo, volumen_usd: x.volumeUSD, spread: x.spreadQuoted, tc: x.tc, estado: x.status,
     trader: x.trader, source: x.source,
   };
-}
-
-/* =========== Notas IA — global quick capture =========== */
-/* "Alicorp me rechazó spot a 3.71, 2M, se fue con BCP" → la IA detecta el
-   cliente + campos → tarjeta editable → confirmar → SQLite. */
-function GlobalQuoteCapture({ clients, onSaved }) {
-  const { PRODUCTS, TIPO, fmt, fx } = window.KYO;
-  const productOptions = uniqueOptions(PRODUCTS);
-  const tipoOptions = uniqueOptions(TIPO, normalizeQuoteTipo);
-  const [text, setText] = useStateQ("");
-  const [busy, setBusy] = useStateQ(false);
-  const [saving, setSaving] = useStateQ(false);
-  const [draft, setDraft] = useStateQ(null);
-  const [error, setError] = useStateQ("");
-  const GUIDE = "Ej.: Alicorp me rechazó spot a 3.715, volumen 2M, se fue con BCP a 13 bps";
-
-  const parse = async () => {
-    if (!text.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const r = await fetch("/api/quotes/parse", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-      const d = await r.json();
-      const f = (d && d.fields) || {};
-      // El texto crudo manda: si el roster aparece en la frase, ese es el
-      // cliente aunque el modelo haya devuelto otro (p.ej. el banco competidor).
-      const match = resolveClientInText(text, clients) || resolveClientByName(f.cliente, clients);
-      setDraft({
-        cu: match ? match.cu : "",
-        cliente: match ? match.name : (f.cliente || ""),
-        producto: f.producto || "Spot",
-        tipo: normalizeQuoteTipo(f.tipo || "Compra"),
-        moneda: f.moneda || (match ? match.pair : "USD/PEN"),
-        volumen_usd: f.volumen_usd || "",
-        spread: f.spread || "",
-        tc: f.tc || "",
-        estado: f.estado || "Rechazada",
-        motivo_rechazo: f.motivo_rechazo || "",
-        spread_competidor: f.spread_competidor || "",
-        contraoferta: f.contraoferta || "",
-        notas: f.notas || "",
-        _matched: !!match,
-      });
-    } catch (e) {
-      setError("No se pudo procesar el texto. ¿Está corriendo la IA local?");
-    }
-    setBusy(false);
-  };
-
-  const save = async () => {
-    if (!draft) return;
-    setSaving(true);
-    setError("");
-    try {
-      const selected = clients.find(c => c.cu === draft.cu);
-      const payload = fx.completeQuote({
-        ...draft,
-        tipo: normalizeQuoteTipo(draft.tipo),
-        cliente: selected ? selected.name : draft.cliente,
-        trader: (selected && selected.stats?.mainTrader) || (window.KYO.currentTraderName ? window.KYO.currentTraderName() : "") || window.KYO.user?.name || "",
-        canal: "Mesa de dinero",
-        source: "chat",
-      });
-      delete payload._matched;
-      const r = await fetch("/api/quotes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const d = await r.json();
-      if (!d.ok) throw new Error(d.error || "No se pudo guardar.");
-      setText(""); setDraft(null);
-      if (onSaved) onSaved(d.quote);
-    } catch (e) {
-      setError(e.message || "No se pudo guardar.");
-    }
-    setSaving(false);
-  };
-
-  const field = (k, label, props = {}) => (
-    <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-      <span style={{ color: "var(--muted)", fontWeight: 600 }}>{label}</span>
-      <input value={draft[k] ?? ""} onChange={e => setDraft(d => ({ ...d, [k]: e.target.value }))} {...props}
-        style={{ height: 34, padding: "0 10px", borderRadius: 8, border: "1px solid var(--line)", fontFamily: "var(--mono)", fontSize: 12.5, background: "var(--surface)" }} />
-    </label>
-  );
-  const selectField = (k, label, options) => (
-    <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-      <span style={{ color: "var(--muted)", fontWeight: 600 }}>{label}</span>
-      <select value={draft[k] ?? ""} onChange={e => setDraft(d => ({ ...d, [k]: e.target.value }))}
-        style={{ height: 34, padding: "0 10px", borderRadius: 8, border: "1px solid var(--line)", fontFamily: "var(--font)", fontSize: 12.5, background: "var(--surface)" }}>
-        {options.map(o => <option key={o} value={o}>{o}</option>)}
-      </select>
-    </label>
-  );
-
-  const impliedTc = draft && !draft.tc && draft.spread ? fx.impliedTc(parseFloat(draft.spread), draft.tipo) : null;
-  const impliedSpread = draft && draft.tc && !draft.spread ? fx.impliedSpreadBps(parseFloat(draft.tc), draft.tipo) : null;
-
-  return (
-    <div className="card" style={{ padding: 22, marginBottom: 18, border: "1px solid var(--blue-soft)", background: "linear-gradient(135deg, color-mix(in srgb, var(--blue-tint) 55%, var(--surface)) 0%, var(--surface) 38%)" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 6 }}>
-        <span style={{ width: 30, height: 30, borderRadius: 9, display: "grid", placeItems: "center", background: "var(--blue-tint)", color: "var(--blue)" }}>
-          <Icon name="sparkles" size={16} strokeWidth={2} />
-        </span>
-        <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Notas IA — captura rápida de cotizaciones</h3>
-      </div>
-      <p style={{ margin: "0 0 12px", fontSize: 12.5, color: "var(--muted)" }}>
-        Escribe la cotización en una línea (cliente, producto, TC o spread, volumen, qué pasó). Human Edge detecta el cliente, arma la tarjeta y tú confirmas antes de guardar.
-      </p>
-      <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-        <div style={{ position: "relative", flex: 1 }}>
-          {!text && <div style={{ position: "absolute", top: 10, left: 12, right: 12, color: "var(--muted-2)", fontSize: 12.5, pointerEvents: "none", opacity: 0.7 }}>{GUIDE}</div>}
-          <textarea value={text} onChange={e => setText(e.target.value)} rows={2}
-            onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) parse(); }}
-            style={{ width: "100%", padding: "10px 12px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontFamily: "var(--font)", resize: "vertical" }} />
-        </div>
-        <button onClick={parse} disabled={busy || !text.trim()} style={{ height: 40, padding: "0 18px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "#fff", background: busy || !text.trim() ? "var(--muted-2)" : "var(--blue)", display: "flex", alignItems: "center", gap: 7, flexShrink: 0 }}>
-          {busy ? <span className="spin"><Icon name="refresh" size={14} /></span> : <Icon name="sparkles" size={14} strokeWidth={2} />}
-          {busy ? "Procesando…" : "Procesar con IA"}
-        </button>
-      </div>
-      {error && <div style={{ marginTop: 10, padding: "9px 12px", borderRadius: 9, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12.5, fontWeight: 600 }}>{error}</div>}
-
-      {draft && (
-        <div className="fade-up" style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-            <div className="eyebrow" style={{ fontSize: 10 }}>Revisa y confirma</div>
-            {draft._matched
-              ? <span className="pill" style={{ fontSize: 10.5, padding: "2px 9px", background: "var(--green-soft)", color: "var(--green-700)" }}><Icon name="check" size={11} strokeWidth={2.5} />Cliente detectado</span>
-              : <span className="pill" style={{ fontSize: 10.5, padding: "2px 9px", background: "var(--negotiate-soft)", color: "var(--negotiate)" }}>Selecciona el cliente</span>}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11.5 }}>
-              <span style={{ color: "var(--muted)", fontWeight: 600 }}>Cliente</span>
-              <select value={draft.cu} onChange={e => {
-                const c = clients.find(x => x.cu === e.target.value);
-                setDraft(d => ({ ...d, cu: e.target.value, cliente: c ? c.name : d.cliente, _matched: !!c }));
-              }} style={{ height: 34, padding: "0 10px", borderRadius: 8, border: "1px solid var(--line)", fontFamily: "var(--font)", fontSize: 12.5, background: "var(--surface)" }}>
-                <option value="">{draft.cliente ? `"${draft.cliente}" (sin match)` : "Seleccionar…"}</option>
-                {clients.map(c => <option key={c.cu} value={c.cu}>{c.name} · {c.cu}</option>)}
-              </select>
-            </label>
-            {selectField("producto", "Producto", productOptions)}
-            {selectField("tipo", "Tipo", tipoOptions)}
-            {selectField("estado", "Estado", ["Rechazada", "Aceptada", "Negociada", "Pendiente"])}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
-            {field("volumen_usd", "Volumen USD", { placeholder: "2000000" })}
-            {field("spread", "Spread (bps)", { placeholder: impliedSpread != null ? `≈ ${impliedSpread}` : "12" })}
-            {field("tc", "TC cotizado", { placeholder: impliedTc != null ? `≈ ${fmt.tc(impliedTc)}` : "3.7150" })}
-            {field("spread_competidor", "Spread competidor", { placeholder: "opcional" })}
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr", gap: 10 }}>
-            {field("contraoferta", "Contraoferta (bps)", { placeholder: "opcional" })}
-            {field("motivo_rechazo", "Motivo", { placeholder: "Precio, competencia…" })}
-            {field("notas", "Notas", { placeholder: "Contexto adicional" })}
-          </div>
-          <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
-            <button onClick={save} disabled={saving} style={{ padding: "9px 18px", borderRadius: 9, fontSize: 13, fontWeight: 700, color: "#fff", background: saving ? "var(--muted-2)" : "var(--green)", display: "flex", alignItems: "center", gap: 7 }}>
-              <Icon name="check" size={15} strokeWidth={2.5} />{saving ? "Guardando…" : "Guardar cotización"}
-            </button>
-            <button onClick={() => setDraft(null)} style={{ padding: "9px 14px", borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", border: "1px solid var(--line)" }}>Descartar</button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 /* =========== QuotesView =========== */
@@ -432,7 +228,7 @@ function QuotesView({ navigate, viewParams = {} }) {
     }
   }, []);
 
-  // Eliminar (solo cotizaciones persistidas en SQLite: manual / IA / simulador)
+  // Eliminar (solo cotizaciones persistidas en SQLite: manual / simulador)
   const deleteQuote = useCbQ(async (q) => {
     setConfirmDelQuote(null);
     if (!q.persisted) return;
@@ -513,7 +309,7 @@ function QuotesView({ navigate, viewParams = {} }) {
         <div>
           <div className="eyebrow">Historial · Registro</div>
           <h1 style={{ margin: "6px 0 4px", fontSize: 28, fontWeight: 800, letterSpacing: "-0.02em" }}>Cotizaciones y Operaciones</h1>
-          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Registro unificado: cotizaciones capturadas (IA + manual) y operaciones ejecutadas del libro.</p>
+          <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>Registro unificado: cotizaciones capturadas a mano y operaciones ejecutadas del libro.</p>
         </div>
         {section === "quotes" && (
           <div style={{ display: "flex", gap: 10 }}>
@@ -587,9 +383,6 @@ function QuotesView({ navigate, viewParams = {} }) {
           </div>
         </div>
       ) : <>
-      {/* Notas IA — global capture */}
-      <GlobalQuoteCapture clients={clients} onSaved={() => refetchDb()} />
-
       {/* Add form */}
       {showForm && (
         <div className="card fade-up" style={{ padding: 22, marginBottom: 18 }}>
@@ -1044,4 +837,4 @@ function QField({ label, children }) {
 const selStyle = { width: "100%", height: 38, padding: "0 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontFamily: "var(--font)", color: "var(--ink-2)" };
 const inpStyle = { width: "100%", height: 38, padding: "0 12px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 13, fontFamily: "var(--mono)" };
 
-Object.assign(window, { QuotesView, GlobalQuoteCapture, resolveClientByName, mapDbQuote });
+Object.assign(window, { QuotesView, mapDbQuote });

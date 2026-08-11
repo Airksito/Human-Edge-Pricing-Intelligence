@@ -192,17 +192,6 @@ async def retrain_quotes():
             "rows": int(len(tx)), "captured": len(captured)}
 
 
-@router.post("/api/quotes/parse")
-async def parse_quote(request: Request):
-    data = await request.json()
-    try:
-        from kyo.quotes.application.parser import parse_quote_text
-        result = parse_quote_text(data.get("text", ""))
-        return result
-    except Exception as exc:
-        raise HTTPException(500, str(exc)) from exc
-
-
 def _export_consolidated(rejected_only: bool = False) -> bytes:
     with connection_scope() as conn:
         manual = [r for r in qdb.query(conn) if r.get("source") != "upload"]

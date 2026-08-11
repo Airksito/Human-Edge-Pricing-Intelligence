@@ -13,8 +13,8 @@ kyo/
 ├── quotes/        ciclo de vida y persistencia de cotizaciones
 ├── market/        datos FX y volatilidad
 ├── reports/       generación y persistencia local de reportes FX
+├── agenda/        compromisos comerciales por cliente y export ICS
 ├── forecasting/   predicción de próximas operaciones
-├── ai/            conversación de escenarios y proveedor de IA local
 └── shared/        estado de proceso, base de datos y primitivas comunes
 ```
 

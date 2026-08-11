@@ -53,7 +53,7 @@ class AgendaStaticContractTest(unittest.TestCase):
             "Reprogramar",
             "Abrir Cotizador",
             "Guardar y abrir Outlook/Teams",
-            "Confirmar recomendación",
+            "Agregar número",
             "Contactos del cliente",
             "Personas del banco",
         ):
@@ -87,7 +87,7 @@ class AgendaRuntimeContractTest(unittest.TestCase):
 const fs = require('fs'), vm = require('vm');
 const Babel = require('./web/vendor/babel.min.js');
 let source = fs.readFileSync('web/agenda.jsx', 'utf8');
-source += '\nwindow.__agendaTest={AgendaView,AgendaComposer,AgendaStatStrip,agendaDemoItems,agendaExtractHistorical,agendaRecommendation,agendaFinite,agendaLimaNowInput,agendaLimaDateTimeParts,agendaOfferSignature};';
+source += '\nwindow.__agendaTest={AgendaView,AgendaComposer,AgendaStatStrip,agendaDemoItems,agendaExtractHistorical,agendaFinite,agendaLimaNowInput,agendaLimaDateTimeParts,agendaOfferSignature};';
 const React = {
   Fragment: 'fragment',
   createElement(tag, props, ...children) {
@@ -165,9 +165,11 @@ console.log(JSON.stringify({components,labels,statText:textOf(stat),composerText
         text = self.result["statText"]
         self.assertIn("Probabilidad de operación", text)
         self.assertIn("Probabilidad de aceptación", text)
-        self.assertIn("8.2", text)
-        self.assertIn("8.8", text)
-        self.assertIn("9.7", text)
+        # Los spreads cotizables van en bps enteros: la mesa no cotiza medios
+        # puntos y mostrar 8.2 sugiere una precisión que el spread no tiene.
+        self.assertIn("8 / 9 / 10", text)
+        # El histórico es un promedio medido, no un spread cotizable: conserva
+        # el decimal.
         self.assertIn("10.2 bps", text)
         self.assertEqual([None, None], self.result["nullNumbers"])
 
