@@ -58,6 +58,14 @@ BENCH_HALFLIFE_MONTHS   = 6.0     # vida media del decay: pondera, no filtra
 BENCH_ELASTICITY_POOL   = -0.229
 BENCH_SHRINK_K          = 10.0    # encogimiento de la elasticidad propia al pool
 BENCH_MIN_TX_INDEX      = 3       # mínimo de operaciones para entrar al índice
+# Operaciones EFECTIVAS tras el decay, no filas: N_ef = (Σw)²/Σw² (Kish).
+# Tres operaciones repartidas en 18 meses dejan N_ef ≈ 1.9 y una sola carga el
+# 68% del peso, así que el benchmark degenera en "lo que pagó la última vez".
+# Quien no llega a este umbral baja al escalón de mediana plana, más robusto.
+# El tope es 2.0 y no 3.0 porque con n=3 el máximo posible es exactamente 3:
+# exigir 3 efectivas equivaldría a pedir n>=4 y dejaría fuera a un grupo
+# legítimo de tres operaciones seguidas (N_ef ≈ 2.97).
+BENCH_MIN_EFFECTIVE_N   = 2.0
 BENCH_MIN_TX_ELASTICITY = 8       # mínimo para estimar elasticidad propia
 BENCH_MIN_DISTINCT_VOL  = 4       # volúmenes distintos para que la pendiente exista
 TREND_MIN_TX            = 8

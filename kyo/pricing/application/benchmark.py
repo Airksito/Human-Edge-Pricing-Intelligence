@@ -163,6 +163,17 @@ def _client_entry(group: pd.DataFrame) -> dict | None:
     age_months = ((last - dates).dt.total_seconds() / (86400.0 * DAYS_PER_MONTH)).to_numpy()
     weights = np.power(0.5, age_months / float(config.BENCH_HALFLIFE_MONTHS))
 
+    # El decay pondera, pero con pocas operaciones repartidas en mucho tiempo
+    # concentra casi todo el peso en la última y el benchmark deja de ser una
+    # mediana para ser una sola observación. El tamaño de muestra efectivo de
+    # Kish mide justo eso; por debajo del umbral la cascada toma el control.
+    weight_sum = float(weights.sum())
+    if weight_sum <= 0:
+        return None
+    effective_n = weight_sum ** 2 / float((weights ** 2).sum())
+    if effective_n < float(config.BENCH_MIN_EFFECTIVE_N):
+        return None
+
     log_spread = group["_log_spread"].to_numpy(dtype=float)
     log_volume = group["_log_volume"].to_numpy(dtype=float)
 
@@ -188,6 +199,7 @@ def _client_entry(group: pd.DataFrame) -> dict | None:
         "base": float(base),
         "ref_log_vol": float(ref_log_vol),
         "n": int(n),
+        "effective_n": round(effective_n, 2),
         "span_months": round(span_months, 2),
         "distinct_volumes": distinct_volumes,
         "_own_elasticity": own_elasticity,

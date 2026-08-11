@@ -300,3 +300,46 @@ def test_sin_indice_el_comportamiento_es_el_actual():
     finally:
         app_state.benchmark_index = previous
         database.close()
+
+
+# --- Muestra efectiva: el decay no debe degenerar en una sola observación ---
+
+def test_pocas_operaciones_muy_separadas_no_entran_al_indice():
+    """Regresión: 3 ops en 18 meses dejan casi todo el peso en la última.
+
+    El benchmark dejaría de ser una mediana para ser "lo que pagó la última
+    vez". Ese cliente debe bajar al escalón de mediana plana.
+    """
+    entries = [(18.0, 40.0, 100_000), (9.0, 30.0, 100_000), (0.2, 12.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" not in index
+    assert benchmark_for(index, "A", 100_000) is None
+
+
+def test_las_mismas_tres_operaciones_juntas_si_entran():
+    """Contraste: mismo n, pero concentradas — el decay no las desbalancea.
+
+    Con n=3 el máximo posible de muestra efectiva es 3, así que el umbral debe
+    dejar pasar un grupo compacto; si no, exigir muestra efectiva equivaldría a
+    subir el mínimo de operaciones.
+    """
+    entries = [(0.6, 40.0, 100_000), (0.4, 30.0, 100_000), (0.2, 12.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" in index
+    assert index["A"]["effective_n"] >= config.BENCH_MIN_EFFECTIVE_N
+    assert index["A"]["effective_n"] == pytest.approx(3.0, abs=0.05)
+
+
+def test_el_indice_reporta_la_muestra_efectiva():
+    entries = [(i * 0.3, 200.0 + i, 50_000 * (i + 1)) for i in range(20)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    entry = index["A"]
+    assert entry["effective_n"] <= entry["n"]
+    assert entry["effective_n"] >= config.BENCH_MIN_EFFECTIVE_N
+
+
+def test_una_sola_operacion_no_puede_dominar_el_benchmark():
+    """El caso patológico real: una op carga el 82% del peso."""
+    entries = [(22.0, 60.0, 100_000), (11.0, 45.0, 100_000), (0.1, 15.0, 100_000)]
+    index = build_benchmark_index(_frame(_rows("A", entries)))
+    assert "A" not in index
