@@ -1460,6 +1460,8 @@
           name: c ? c.name : r.cu,
           cartera: c ? clientCartera(c) : "",
           ejecutivo: c ? (c.ejecutivo || "") : "",
+          grupoEconomico: c ? (c.grupoEconomicoDisplay || "") : "",
+          clienteLegal: c ? (c.cliente_legal || "") : "",
           segment: c ? (c.segment || c.arch || "") : "",
           riesgo: c && c.activity && c.activity.risk ? "Riesgo" : "",
           riskFlag: !!(c && c.activity && c.activity.risk),

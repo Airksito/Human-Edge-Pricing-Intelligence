@@ -99,6 +99,8 @@ const ROSTER_COLS = [
   { key: "ultop",     label: "Última operación",        w: "0.9fr",              def: false },
   { key: "volumen",   label: "Volumen total",           w: "0.85fr",             def: true },
   { key: "estado",    label: "Estado",                  w: "0.9fr",              def: true },
+  { key: "grupoEconomico", label: "Grupo Económico",    w: "1.1fr",              def: false },
+  { key: "clienteLegal",   label: "Cliente / Proyecto", w: "1.2fr",              def: false },
 ];
 const ROSTER_DEFAULT_COLS = ROSTER_COLS.filter(c => c.def).map(c => c.key);
 const ROSTER_COL_SORT = { cliente: "name", rof: "rof", spread: "spread", ultop: "recency", volumen: "vol" };
@@ -173,6 +175,8 @@ function rosterExportValue(key, c, fmt) {
     case "ultop":     return a.lastOp ? fmt.date(a.lastOp) : "Nunca";
     case "volumen":   return m.vol == null ? "Sin datos" : Math.round(m.vol);
     case "estado":    return rosterEstado(c).text;
+    case "grupoEconomico": return c.grupoEconomicoDisplay || "";
+    case "clienteLegal":   return c.cliente_legal || "";
     default: return "";
   }
 }
@@ -255,8 +259,13 @@ function ClientsRoster({ navigate }) {
   const [f, setF] = useStateCl(EMPTY_ROSTER_FILTERS);
   const setFilter = useCbCl((k, v) => setF(prev => ({ ...prev, [k]: v })), []);
 
-  // Columnas visibles (orden definido por ROSTER_COLS).
-  const [visibleCols, setVisibleCols] = useStateCl(ROSTER_DEFAULT_COLS);
+  // Columnas visibles (orden definido por ROSTER_COLS). Real Estate ve
+  // Grupo Económico / Cliente-Proyecto activadas desde el arranque; el resto
+  // de equipos las tiene disponibles en el selector pero apagadas por defecto.
+  const [visibleCols, setVisibleCols] = useStateCl(() => {
+    const isRealEstate = window.KYO.user && window.KYO.user.team === "Real Estate";
+    return isRealEstate ? [...ROSTER_DEFAULT_COLS, "grupoEconomico", "clienteLegal"] : ROSTER_DEFAULT_COLS;
+  });
 
   // Toggles de menús/paneles — estado en el padre para no remontar.
   const [showMore, setShowMore] = useStateCl(false);
@@ -505,6 +514,12 @@ function ClientsRoster({ navigate }) {
       const e = rosterEstado(c);
       return <span className="pill" title={a?.riskReason || ""} style={{ fontSize: 10.5, padding: "3px 9px", background: e.bg, color: e.col }}>{(e.warn ? "⚠ " : "") + e.label}</span>;
     }
+    if (key === "grupoEconomico") return c.grupoEconomicoDisplay
+      ? <span style={{ fontSize: 12.5 }}>{c.grupoEconomicoDisplay}</span>
+      : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
+    if (key === "clienteLegal") return c.cliente_legal
+      ? <span style={{ fontSize: 12.5 }}>{c.cliente_legal}</span>
+      : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
     return null;
   };
 
