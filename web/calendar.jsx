@@ -45,6 +45,8 @@ const CAL_COLUMNS = {
     { id: "name", label: "Cliente" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
+    { id: "grupoEconomico", label: "Grupo Económico" },
+    { id: "clienteLegal", label: "Cliente / Proyecto" },
     { id: "product", label: "Producto esperado" },
     { id: "direction", label: "Compra/Venta" },
     { id: "moneda", label: "Moneda" },
@@ -60,6 +62,8 @@ const CAL_COLUMNS = {
     { id: "name", label: "Cliente" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
+    { id: "grupoEconomico", label: "Grupo Económico" },
+    { id: "clienteLegal", label: "Cliente / Proyecto" },
     { id: "product", label: "Producto esperado" },
     { id: "direction", label: "Compra/Venta" },
     { id: "moneda", label: "Moneda" },
@@ -78,6 +82,8 @@ const CAL_COLUMN_WIDTHS = {
   name: 170,
   cu: 118,
   ejecutivo: 150,
+  grupoEconomico: 160,
+  clienteLegal: 170,
   product: 130,
   direction: 112,
   moneda: 90,
@@ -89,9 +95,14 @@ const CAL_COLUMN_WIDTHS = {
 };
 
 function calDefaultVisibleColumns() {
+  // Real Estate ve Grupo Económico / Cliente-Proyecto activadas desde el
+  // arranque; el resto de equipos las tiene disponibles en el selector pero
+  // apagadas por defecto (esos campos vienen vacíos para ellos).
+  const isRealEstate = window.KYO.user && window.KYO.user.team === "Real Estate";
+  const primary = isRealEstate ? [...CAL_PRIMARY_COLUMNS, "grupoEconomico", "clienteLegal"] : CAL_PRIMARY_COLUMNS;
   return {
-    week: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.week.some(column => column.id === id)),
-    month: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.month.some(column => column.id === id)),
+    week: primary.filter(id => CAL_COLUMNS.week.some(column => column.id === id)),
+    month: primary.filter(id => CAL_COLUMNS.month.some(column => column.id === id)),
   };
 }
 
@@ -410,6 +421,8 @@ function calNormalizeRow(row, iso, clientsByCu) {
     name: row.name || (c && c.name) || row.cu,
     cu: String(row.cu == null ? "" : row.cu),
     ejecutivo: row.ejecutivo || (c && c.ejecutivo) || "",
+    grupoEconomico: row.grupoEconomico || (c && c.grupoEconomicoDisplay) || "",
+    clienteLegal: row.clienteLegal || (c && c.cliente_legal) || "",
     cartera: row.cartera || (window.KYO.clientCartera && c ? window.KYO.clientCartera(c) : ""),
     trader: row.trader || (c && (c.trader || (c.stats && c.stats.mainTrader))) || "",
     segment: row.segment || (c && (c.segment || c.arch)) || "",
@@ -447,6 +460,8 @@ function calField(row, id, fmt) {
   if (id === "name") return row.name || row.cu;
   if (id === "cu") return row.cu;
   if (id === "ejecutivo") return calSafe(row.ejecutivo);
+  if (id === "grupoEconomico") return calSafe(row.grupoEconomico);
+  if (id === "clienteLegal") return calSafe(row.clienteLegal);
   if (id === "product") return calSafe(row.product);
   if (id === "direction") return calSafe(row.direction);
   if (id === "moneda") return calSafe(row.moneda);

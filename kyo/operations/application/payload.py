@@ -44,6 +44,11 @@ def build(
         for field in HIERARCHY_FIELDS[1:]:
             c[field] = pm.get(field) or (c.get(field) if field == "trader" else "") or ""
         c["activity"]  = activity.get(c["cu"])
+        # Real Estate: "0" en Grupo Económico es el placeholder de "sin grupo
+        # asignado" del Excel de origen, no un grupo real. Mostrarlo tal cual deja
+        # indistinguibles a varios clientes distintos; se cae al nombre legal.
+        ge = c["grupo_economico"].strip()
+        c["grupoEconomicoDisplay"] = c["cliente_legal"] if ge in ("", "0") else c["grupo_economico"]
 
     all_quotes = _build_all_quotes(tx_features, {c["cu"]: c["name"] for c in clients})
 
