@@ -63,13 +63,14 @@ def test_escenarios_cliente_rango_alto_incluyen_spread_alto():
     assert all(s["spread"] >= 3.0 for s in scenarios)
 
 
-def test_cliente_rango_alto_no_recomienda_muy_por_debajo():
+def test_cliente_rango_alto_recomienda_dentro_del_historial_y_con_cierre():
     profile = {"total_transactions": 40, "min_spread": 90.0, "max_spread": 160.0,
                "spread_std": 20.0, "median_spread": 120.0,
                "relationship_depth_score": 3.0, "price_sensitivity_proxy": 3.0}
     offer = {"amount_usd": 1_000_000, "product": "Spot"}
     rec = recommend_spread(profile, offer, benchmark_spread=120.0)
-    assert rec["spread"] >= 120.0
+    assert rec["spread"] >= profile["min_spread"]
+    assert rec["probability"] >= 0.66
 
 
 def test_recomendado_maximiza_rof_sostenible_sobre_promedio():
@@ -86,7 +87,7 @@ def test_recomendado_maximiza_rof_sostenible_sobre_promedio():
 
     rec = recommend_from_scenarios(profile, {}, 95.0, scenarios)
 
-    assert rec["spread"] == 110.0
+    assert rec["spread"] == 90.0
 
 
 def test_cliente_en_riesgo_puede_bajar_del_promedio_sin_bajar_del_minimo():
@@ -105,7 +106,7 @@ def test_cliente_en_riesgo_puede_bajar_del_promedio_sin_bajar_del_minimo():
         profile, {"client_at_risk": True}, 95.0, scenarios,
     )
 
-    assert normal["spread"] == 100.0
+    assert normal["spread"] == 80.0
     assert reactivation["spread"] == 80.0
     assert reactivation["spread"] >= profile["min_spread"]
 

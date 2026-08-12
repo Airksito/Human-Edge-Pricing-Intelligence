@@ -77,14 +77,23 @@ BAND_HIGH_QUANTILE         = 0.85
 BAND_MIN_RELATIVE_MARGIN   = 0.25   # margen si el cliente tiene precio plano
 BAND_EXPLORE_MARGIN        = 0.20   # cuánto explorar fuera de la banda observada
 
-# Piso defendible: el spread más ancho que todavía se sostiene. Responde "cuál
-# es el mejor peor precio que le puedo ofrecer", sin alterar la recomendación
-# por revenue esperado.
-DEFENSIBLE_MIN_PROB        = 0.60
+# Contrato comercial del Cotizador. Los tres puntos se calculan sobre la misma
+# curva de aceptación para que Piso <= Recomendado <= Techo sea siempre cierto.
+MINIMUM_CHARGEABLE_TARGET_PROB = 0.85
+RECOMMENDED_MIN_PROB           = 0.66
+MAXIMUM_CHARGEABLE_MIN_PROB    = 0.60
+# Alias transitorio para consumidores externos del contrato anterior.
+DEFENSIBLE_MIN_PROB            = MAXIMUM_CHARGEABLE_MIN_PROB
 
 TREND_MIN_TX            = 8
 TREND_MIN_SPAN_MONTHS   = 3.0
 TREND_MIN_TSTAT         = 2.0     # sin esta puerta solo el 2.9% sale "estable"
+
+# Oportunidad de Forward para Banca Empresa. La compresion debe superar ambos
+# umbrales: evita llamar "fuerte" a un movimiento pequeño en terminos
+# absolutos o irrelevante frente al nivel habitual del cliente.
+FORWARD_COMPRESSION_MIN_BPS_PER_MONTH = 1.0
+FORWARD_COMPRESSION_MIN_RELATIVE      = 0.08
 
 # Modelo de aceptación (P acepta)
 ACCEPT_ML_MIN_LABELED    = 60  # quotes etiquetadas (ambas clases) para modo ML

@@ -184,8 +184,14 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn("simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current", SIMULATOR)
         self.assertIn("signal: controller.signal", SIMULATOR)
         self.assertIn("routeSimulator({ tipo: value })", SIMULATOR)
-        self.assertIn("invalidateSimulation(); setTcManual(e.target.value)", SIMULATOR)
-        self.assertIn("invalidateSimulation(); setUrgency(u.key)", SIMULATOR)
+        # El TC manual solo transforma los mismos bps; no invalida la curva.
+        self.assertIn("onChange={e => setTcManual(e.target.value)}", SIMULATOR)
+        self.assertIn("const [quoteReady, setQuoteReady]", SIMULATOR)
+        self.assertIn("signature === lastQuotedSignatureRef.current", SIMULATOR)
+        self.assertIn("!quoteReady && (", SIMULATOR)
+        self.assertIn('"Cotizar cliente"', SIMULATOR)
+        self.assertNotIn("Urgencia de ejecución", SIMULATOR)
+        self.assertNotIn("setUrgency", SIMULATOR)
 
     def test_operations_search_and_fetch_are_latest_route_safe(self):
         self.assertIn('setSearch(initialSearch || "")', OPERATIONS)

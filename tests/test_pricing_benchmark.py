@@ -16,6 +16,7 @@ from kyo.pricing.application.benchmark import (
     build_benchmark_index,
     benchmark_for,
     client_trend,
+    forward_opportunity,
     weighted_median,
 )
 
@@ -153,6 +154,29 @@ def test_cliente_con_pocas_operaciones_no_tiene_tendencia():
 
 def test_trend_de_cliente_desconocido_es_sin_datos():
     assert client_trend({}, "nadie")["direction"] == "sin_datos"
+
+
+def test_banca_empresa_recomienda_forward_ante_compresion_fuerte():
+    recommendation = forward_opportunity(
+        "Banca Empresa",
+        {"direction": "cerrándose", "bps_per_month": -2.0, "confidence": "alta"},
+        "Spot",
+        15.0,
+    )
+
+    assert recommendation["product"] == "Forward"
+    assert recommendation["action"] == "switch"
+    assert recommendation["compressionVsBenchmark"] == pytest.approx(2 / 15, abs=0.001)
+
+
+@pytest.mark.parametrize("profile,trend", [
+    ("Banca Corporativa", {"direction": "cerrándose", "bps_per_month": -2, "confidence": "alta"}),
+    ("Banca Empresa", {"direction": "cerrándose", "bps_per_month": -0.9, "confidence": "alta"}),
+    ("Banca Empresa", {"direction": "cerrándose", "bps_per_month": -2, "confidence": "baja"}),
+    ("Banca Empresa", {"direction": "estable", "bps_per_month": -2, "confidence": "alta"}),
+])
+def test_forward_no_se_recomienda_fuera_de_la_puerta_comercial(profile, trend):
+    assert forward_opportunity(profile, trend, "Spot", 15.0) is None
 
 
 # --- Caso 6: regresión clave (residualización por ticket) -----------------

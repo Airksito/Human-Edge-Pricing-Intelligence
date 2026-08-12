@@ -88,6 +88,26 @@ function LastQuoteCell({ quote }) {
 }
 
 /* ---- Roster: columnas configurables (orden, visibilidad, export) ---- */
+function isBancaEmpresaProfile(profile) {
+  const values = profile != null
+    ? [profile]
+    : [
+      window.KYO?.user?.team,
+      window.KYO?.user?.desk,
+      window.KYO?.dataMeta?.effective_schema,
+      window.KYO?.dataMeta?.detected_schema,
+      window.KYO?.dataMeta?.requested_schema,
+    ];
+  return values.some(value => {
+    const normalized = String(value || "").normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/[_-]+/g, " ");
+    return normalized === "banca empresa";
+  });
+}
+function clientForwardOpportunity(client) {
+  const opportunity = client && client.forwardOpportunity;
+  return opportunity && opportunity.product === "Forward" ? opportunity : null;
+}
 const ROSTER_COLS = [
   { key: "cliente",   label: "Cliente",                 w: "1.6fr",  lock: true, def: true },
   { key: "cu",        label: "CU",                      w: "0.75fr",             def: false },
@@ -95,13 +115,14 @@ const ROSTER_COLS = [
   { key: "actividad", label: "Actividad mensual (12M)", w: "1.3fr",              def: true },
   { key: "rof",       label: "ROF histórico",           w: "0.8fr",              def: true },
   { key: "spread",    label: "Spread hist. / 3M",       w: "1.5fr",              def: true },
+  { key: "forward",   label: "Oportunidad Forward",     w: "1.15fr",             def: true, bank: "banca_empresa" },
   { key: "ultcot",    label: "Última cotización",       w: "0.95fr",             def: true },
   { key: "ultop",     label: "Última operación",        w: "0.9fr",              def: false },
   { key: "volumen",   label: "Volumen total",           w: "0.85fr",             def: true },
   { key: "estado",    label: "Estado",                  w: "0.9fr",              def: true },
 ];
 const ROSTER_DEFAULT_COLS = ROSTER_COLS.filter(c => c.def).map(c => c.key);
-const ROSTER_COL_SORT = { cliente: "name", rof: "rof", spread: "spread", ultop: "recency", volumen: "vol" };
+const ROSTER_COL_SORT = { cliente: "name", rof: "rof", spread: "spread", forward: "forward", ultop: "recency", volumen: "vol" };
 const ROSTER_VIEWS_KEY = "kyo_client_views";
 const ROSTER_RECENCIA_LABELS = {
   today: "Hoy", "7d": "Últimos 7 días", "30d": "Últimos 30 días",
@@ -113,6 +134,7 @@ const EMPTY_ROSTER_FILTERS = {
   moneda: "", canal: "", trader: "", segmento: "", riesgo: false, nunca: false,
   lastQuoteFrom: "", lastQuoteTo: "", lastOpFrom: "", lastOpTo: "",
   opsMin: "", opsMax: "", quotesMin: "", quotesMax: "", act3m: "", act12m: "",
+  forward: "", compressionMin: "", compressionMax: "",
 };
 const ROSTER_PRESET_VIEWS = [
   { name: "Clientes activos alto volumen", filters: { ...EMPTY_ROSTER_FILTERS, estado: "activo" }, sort: "vol",     sortDir: "desc", cols: ROSTER_DEFAULT_COLS },
@@ -169,6 +191,10 @@ function rosterExportValue(key, c, fmt) {
     case "actividad": return (a.activeMonths12m || 0) + "/12 meses";
     case "rof":       return m.rof == null ? "Sin datos" : Math.round(m.rof);
     case "spread":    return m.spread == null ? "Sin datos" : m.spread;
+    case "forward": {
+      const opportunity = clientForwardOpportunity(c);
+      return opportunity ? "Cotizar Forward · " + opportunity.compressionBpsPerMonth + " bps/mes" : "Sin oportunidad";
+    }
     case "ultcot":    return a.lastQuote && a.lastQuote.date ? fmt.date(a.lastQuote.date) : "Sin datos";
     case "ultop":     return a.lastOp ? fmt.date(a.lastOp) : "Nunca";
     case "volumen":   return m.vol == null ? "Sin datos" : Math.round(m.vol);
@@ -199,7 +225,7 @@ function downloadRosterExcel(cols, rows, fmt, filenameBase) {
   setTimeout(() => { document.body.removeChild(link); URL.revokeObjectURL(url); }, 0);
 }
 /* Chips de filtros aplicados, cada uno con su propio "clear". */
-function buildRosterChips(f, fmt, setFilter, setF) {
+function buildRosterChips(f, fmt, setFilter, setF, bancaEmpresa = false) {
   const chips = [];
   const range = (label, minK, maxK, fmtFn) => {
     const mn = f[minK], mx = f[maxK];
@@ -216,6 +242,8 @@ function buildRosterChips(f, fmt, setFilter, setF) {
   if (f.producto) chips.push({ key: "producto", label: "Producto: " + f.producto, clear: () => setFilter("producto", "") });
   if (f.tipo) chips.push({ key: "tipo", label: f.tipo === "Compra" ? "Más compra" : "Más venta", clear: () => setFilter("tipo", "") });
   if (f.estado) chips.push({ key: "estado", label: "Estado: " + ({ activo: "Activo", riesgo: "En riesgo", inactivo: "Inactivo" }[f.estado] || f.estado), clear: () => setFilter("estado", "") });
+  if (bancaEmpresa && f.forward) chips.push({ key: "forward", label: "Forward: " + (f.forward === "yes" ? "Con oportunidad" : "Sin oportunidad"), clear: () => setFilter("forward", "") });
+  if (bancaEmpresa) range("Compresión", "compressionMin", "compressionMax", v => v + " bps/mes");
   range("Volumen", "volMin", "volMax", v => fmt.usd(Number(v)));
   range("Spread", "spreadMin", "spreadMax", v => v + " bps");
   range("ROF", "rofMin", "rofMax", v => fmt.usd(Number(v)));
@@ -245,6 +273,9 @@ function Field({ label, children }) {
 
 function ClientsRoster({ navigate }) {
   const { fmt } = window.KYO;
+  const bancaEmpresa = isBancaEmpresaProfile();
+  const rosterCols = ROSTER_COLS.filter(col => !col.bank || bancaEmpresa);
+  const defaultRosterCols = rosterCols.filter(col => col.def).map(col => col.key);
   const [pinV, setPinV] = useStateCl(0);
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const [q, setQ] = useStateCl("");
@@ -256,7 +287,18 @@ function ClientsRoster({ navigate }) {
   const setFilter = useCbCl((k, v) => setF(prev => ({ ...prev, [k]: v })), []);
 
   // Columnas visibles (orden definido por ROSTER_COLS).
-  const [visibleCols, setVisibleCols] = useStateCl(ROSTER_DEFAULT_COLS);
+  const [visibleCols, setVisibleCols] = useStateCl(defaultRosterCols);
+  // El perfil puede cambiar sin desmontar esta vista. Mantener la columna
+  // sincronizada evita conservar el set anterior hasta recargar la página.
+  useEffectCl(() => {
+    setVisibleCols(previous => {
+      const allowed = previous.filter(key => rosterCols.some(col => col.key === key));
+      if (bancaEmpresa && !allowed.includes("forward")) {
+        return rosterCols.filter(col => allowed.includes(col.key) || col.key === "forward").map(col => col.key);
+      }
+      return allowed.length ? allowed : defaultRosterCols;
+    });
+  }, [bancaEmpresa]);
 
   // Toggles de menús/paneles — estado en el padre para no remontar.
   const [showMore, setShowMore] = useStateCl(false);
@@ -268,7 +310,18 @@ function ClientsRoster({ navigate }) {
   const [views, setViews] = useStateCl(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(ROSTER_VIEWS_KEY) || "[]");
-      return Array.isArray(saved) && saved.length ? saved : ROSTER_PRESET_VIEWS;
+      const allowedSaved = Array.isArray(saved)
+        ? saved.filter(view => bancaEmpresa || (
+          view?.sort !== "forward"
+          && !view?.filters?.forward
+          && !view?.filters?.compressionMin
+          && !view?.filters?.compressionMax
+        ))
+        : [];
+      if (allowedSaved.length) return allowedSaved;
+      return bancaEmpresa
+        ? [...ROSTER_PRESET_VIEWS, { name: "Oportunidades Forward", filters: { ...EMPTY_ROSTER_FILTERS, forward: "yes" }, sort: "forward", sortDir: "desc", cols: defaultRosterCols }]
+        : ROSTER_PRESET_VIEWS;
     } catch (e) { return ROSTER_PRESET_VIEWS; }
   });
   const [activeView, setActiveView] = useStateCl("");
@@ -340,6 +393,14 @@ function ClientsRoster({ navigate }) {
       return f.tipo === "Compra" ? compra >= venta : venta > compra;
     });
     if (f.estado) r = r.filter(c => rosterEstado(c).key === f.estado);
+    if (bancaEmpresa && f.forward === "yes") r = r.filter(c => !!clientForwardOpportunity(c));
+    if (bancaEmpresa && f.forward === "no") r = r.filter(c => !clientForwardOpportunity(c));
+    if (bancaEmpresa && (f.compressionMin !== "" || f.compressionMax !== "")) {
+      r = r.filter(c => {
+        const opportunity = clientForwardOpportunity(c);
+        return numInRange(opportunity?.compressionBpsPerMonth, f.compressionMin, f.compressionMax);
+      });
+    }
 
     // Rangos numéricos (mínimo/máximo, parciales).
     r = r.filter(c => {
@@ -385,6 +446,7 @@ function ClientsRoster({ navigate }) {
       if (sort === "rof") return m.rof || 0;
       if (sort === "spread") return m.spread || 0;
       if (sort === "ops") return m.ops || 0;
+      if (sort === "forward") return clientForwardOpportunity(c)?.compressionBpsPerMonth || 0;
       if (sort === "recency") { const ds = daysSince(m.lastOp, today); return ds == null ? Infinity : ds; }
       return 0;
     };
@@ -396,18 +458,19 @@ function ClientsRoster({ navigate }) {
       return dir * (val(a) - val(b));
     });
     return r;
-  }, [clients, q, sort, sortDir, f, today, pinV]);
+  }, [clients, q, sort, sortDir, f, today, pinV, bancaEmpresa]);
 
   const pinnedCount = rows.filter(c => window.KYO.isClientPinned(c.cu)).length;
   const riskCount = clients.filter(c => c.activity?.risk).length;
+  const forwardCount = bancaEmpresa ? clients.filter(c => !!clientForwardOpportunity(c)).length : 0;
   const totalPages = Math.max(1, Math.ceil(rows.length / ROSTER_PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
   const pageRows = rows.slice(safePage * ROSTER_PAGE_SIZE, (safePage + 1) * ROSTER_PAGE_SIZE);
 
-  const colObjs = ROSTER_COLS.filter(c => visibleCols.includes(c.key));
+  const colObjs = rosterCols.filter(c => visibleCols.includes(c.key));
   const gridCols = "30px " + colObjs.map(c => c.w).join(" ") + " 44px";
   const filtersActive = isRosterFiltered(f);
-  const chips = buildRosterChips(f, fmt, setFilter, setF);
+  const chips = buildRosterChips(f, fmt, setFilter, setF, bancaEmpresa);
 
   // --- Vistas guardadas ---
   const persistViews = useCbCl((next) => {
@@ -424,7 +487,8 @@ function ClientsRoster({ navigate }) {
   const loadView = useCbCl((v) => {
     setF({ ...EMPTY_ROSTER_FILTERS, ...(v.filters || {}) });
     setSort(v.sort || "vol"); setSortDir(v.sortDir || "desc");
-    setVisibleCols(v.cols && v.cols.length ? v.cols : ROSTER_DEFAULT_COLS);
+    const requested = v.cols && v.cols.length ? v.cols : defaultRosterCols;
+    setVisibleCols(requested.filter(key => rosterCols.some(col => col.key === key)));
     setActiveView(v.name); setShowViews(false);
   }, [persistViews]);
   const updateActiveView = useCbCl(() => {
@@ -441,8 +505,8 @@ function ClientsRoster({ navigate }) {
   const toggleCol = useCbCl((key) => {
     setVisibleCols(prev => prev.includes(key)
       ? prev.filter(k => k !== key)
-      : ROSTER_COLS.filter(c => prev.includes(c.key) || c.key === key).map(c => c.key));
-  }, []);
+      : rosterCols.filter(c => prev.includes(c.key) || c.key === key).map(c => c.key));
+  }, [rosterCols]);
   const doExport = useCbCl(() => {
     const dateStr = new Date().toISOString().slice(0, 10);
     const base = activeView ? "clientes_" + rosterSlug(activeView) + "_" + dateStr : "clientes_filtrados_" + dateStr;
@@ -481,6 +545,18 @@ function ClientsRoster({ navigate }) {
         {m.rof3m != null && m.rof3m > 0 && <div className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>3M: {fmt.usd(m.rof3m)}</div>}
       </div>);
     if (key === "spread") return <SpreadRangeCell activity={a} />;
+    if (key === "forward") {
+      const opportunity = clientForwardOpportunity(c);
+      if (!opportunity) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Sin señal</span>;
+      return (
+        <button type="button" onClick={event => { stop(event); navigate("simulator", { cu: c.cu, product: "Forward" }); }}
+          title={opportunity.message || "Abrir el Cotizador con Forward"}
+          className="pill" style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "4px 8px", background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)", fontSize: 10.5, fontWeight: 850 }}>
+          <Icon name="shield" size={11} strokeWidth={2.2} />Cotizar Forward
+          <span className="mono" style={{ fontSize: 9.5, opacity: .8 }}>−{Number(opportunity.compressionBpsPerMonth || 0).toFixed(1)}</span>
+        </button>
+      );
+    }
     if (key === "ultcot") {
       const lq = a?.lastQuote;
       if (!lq || (lq.spread == null && !lq.date)) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>—</span>;
@@ -517,6 +593,7 @@ function ClientsRoster({ navigate }) {
           <p style={{ margin: 0, fontSize: 14.5, color: "var(--muted)" }}>
             {clients.length} clientes · prioriza por volumen, ROF, spread, actividad y riesgo.
             {riskCount > 0 && <b style={{ color: "var(--reject)" }}> · {riskCount} en riesgo</b>}
+            {bancaEmpresa && forwardCount > 0 && <b style={{ color: "var(--blue)" }}> · {forwardCount} oportunidades Forward</b>}
           </p>
         </div>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
@@ -554,7 +631,7 @@ function ClientsRoster({ navigate }) {
           </button>
           {showCols && (
             <div style={{ position: "absolute", top: 40, left: 0, zIndex: 30, width: 240, ...panelStyle }}>
-              {ROSTER_COLS.map(col => (
+              {rosterCols.map(col => (
                 <label key={col.key} style={{ display: "flex", alignItems: "center", gap: 9, padding: "6px 8px", borderRadius: 7, fontSize: 12.5, cursor: col.lock ? "default" : "pointer", opacity: col.lock ? 0.55 : 1 }}>
                   <input type="checkbox" checked={visibleCols.includes(col.key)} disabled={col.lock} onChange={() => toggleCol(col.key)} />
                   {col.label}
@@ -637,6 +714,13 @@ function ClientsRoster({ navigate }) {
           <option value="riesgo">En riesgo</option>
           <option value="inactivo">Inactivo</option>
         </select>
+        {bancaEmpresa && (
+          <select value={f.forward} onChange={e => setFilter("forward", e.target.value)} style={selStyle(!!f.forward)}>
+            <option value="">Oportunidad Forward</option>
+            <option value="yes">Con oportunidad</option>
+            <option value="no">Sin oportunidad</option>
+          </select>
+        )}
         <input type="number" value={f.volMin} onChange={e => setFilter("volMin", e.target.value)} placeholder="Vol ≥ $" style={numStyle} />
         <input type="number" value={f.volMax} onChange={e => setFilter("volMax", e.target.value)} placeholder="Vol ≤ $" style={numStyle} />
         <input type="number" value={f.spreadMin} onChange={e => setFilter("spreadMin", e.target.value)} placeholder="Spread ≥ bps" style={{ ...numStyle, width: 112 }} />
@@ -669,6 +753,14 @@ function ClientsRoster({ navigate }) {
             )}
             <Field label="Actividad 3M"><select value={f.act3m} onChange={e => setFilter("act3m", e.target.value)} style={selStyle(!!f.act3m)}><option value="">Cualquiera</option><option value="con">Con flujo</option><option value="sin">Sin flujo</option></select></Field>
             <Field label="Actividad 12M"><select value={f.act12m} onChange={e => setFilter("act12m", e.target.value)} style={selStyle(!!f.act12m)}><option value="">Cualquiera</option><option value="con">Activo</option><option value="sin">Inactivo</option></select></Field>
+            {bancaEmpresa && (
+              <Field label="Compresión de spread (bps/mes)">
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input type="number" min="0" step="0.1" value={f.compressionMin} onChange={e => setFilter("compressionMin", e.target.value)} placeholder="mín" style={{ ...numStyle, width: 72 }} />
+                  <input type="number" min="0" step="0.1" value={f.compressionMax} onChange={e => setFilter("compressionMax", e.target.value)} placeholder="máx" style={{ ...numStyle, width: 72 }} />
+                </div>
+              </Field>
+            )}
             <Field label="N° operaciones">
               <div style={{ display: "flex", gap: 6 }}>
                 <input type="number" value={f.opsMin} onChange={e => setFilter("opsMin", e.target.value)} placeholder="mín" style={{ ...numStyle, width: 72 }} />
@@ -1778,9 +1870,9 @@ function ClientSimDash({ c, navigate }) {
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
                 {[
-                  { label: "Conservador", bps: result.conservative, color: "var(--green-700)" },
+                  { label: "Piso", bps: result.minimumChargeable ?? result.conservative, color: "var(--green-700)" },
                   { label: "Recomendado", bps: result.recommended, color: "var(--blue)" },
-                  { label: "Agresivo", bps: result.aggressive, color: "var(--gold-600)" },
+                  { label: "Techo", bps: result.maximumChargeable ?? result.aggressive, color: "var(--gold-600)" },
                 ].map(opt => (
                   <div key={opt.label}>
                     <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>{opt.label}</div>
@@ -2225,4 +2317,4 @@ function ClientProfile({ c: initialC, navigate, isPopup, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { ClientsRoster, ClientProfile, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, SpreadTcCell });
+Object.assign(window, { ClientsRoster, ClientProfile, ClientFeaturedCard, ActivityHeatmap, HourRangeBar, SpreadRangeCell, ArchChip, archTone, SpreadTcCell, isBancaEmpresaProfile, clientForwardOpportunity });

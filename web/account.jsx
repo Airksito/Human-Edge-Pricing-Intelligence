@@ -3,6 +3,7 @@ const { useState: useStateAc, useEffect: useEffectAc } = React;
 
 function AccountView({ navigate, viewParams = {} }) {
   const { fmt } = window.KYO;
+  const bancaEmpresa = window.isBancaEmpresaProfile ? window.isBancaEmpresaProfile() : false;
   const [user, setUser] = useStateAc(window.KYO.user);
   const [activeTab, setActiveTab] = useStateAc(viewParams.tab || "overview");
   const [editing, setEditing] = useStateAc(false);
@@ -130,12 +131,12 @@ function AccountView({ navigate, viewParams = {} }) {
 
       {activeTab === "clients" && (
         <div className="card fade-up" style={{ overflow: "hidden" }}>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr 40px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)" }}>
-            {["Cliente", "Aceptación", "Spread medio", "Volumen", ""].map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i >= 1 && i <= 3 ? "right" : "left" }}>{h}</span>)}
+          <div style={{ display: "grid", gridTemplateColumns: bancaEmpresa ? "2fr 1fr 1fr 1fr 1.25fr 40px" : "2fr 1fr 1fr 1fr 40px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)" }}>
+            {(bancaEmpresa ? ["Cliente", "Aceptación", "Spread medio", "Volumen", "Oportunidad Forward", ""] : ["Cliente", "Aceptación", "Spread medio", "Volumen", ""]).map((h, i) => <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i >= 1 && i <= 3 ? "right" : "left" }}>{h}</span>)}
           </div>
           {assigned.map((c, i) => (
             <button key={c.cu} onClick={() => navigate("clients", { cu: c.cu })} style={{
-              display: "grid", gridTemplateColumns: "2fr 1fr 1fr 1fr 40px", alignItems: "center", width: "100%", textAlign: "left",
+              display: "grid", gridTemplateColumns: bancaEmpresa ? "2fr 1fr 1fr 1fr 1.25fr 40px" : "2fr 1fr 1fr 1fr 40px", alignItems: "center", width: "100%", textAlign: "left",
               padding: "13px 20px", borderBottom: i < assigned.length - 1 ? "1px solid var(--line-2)" : "none", transition: "background .12s" }}
               onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -148,6 +149,9 @@ function AccountView({ navigate, viewParams = {} }) {
               <div className="mono" style={{ textAlign: "right", fontSize: 13.5, fontWeight: 700, color: c.stats.acceptanceRate >= 70 ? "var(--green-700)" : "var(--ink)" }}>{c.stats.acceptanceRate}%</div>
               <div className="mono" style={{ textAlign: "right", fontSize: 13.5 }}>{c.stats.avgAcceptedSpread} bps</div>
               <div className="mono" style={{ textAlign: "right", fontSize: 13.5 }}>{fmt.usd(c.stats.totalVolumeUSD)}</div>
+              {bancaEmpresa && (window.clientForwardOpportunity?.(c)
+                ? <span className="pill" style={{ justifySelf: "start", background: "var(--blue-tint)", color: "var(--blue)", border: "1px solid var(--blue-soft)", fontSize: 10.5, fontWeight: 800 }}>Cotizar Forward</span>
+                : <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Sin señal</span>)}
               <div style={{ display: "grid", placeItems: "center", color: "var(--muted-2)" }}><Icon name="chevronR" size={15} /></div>
             </button>
           ))}

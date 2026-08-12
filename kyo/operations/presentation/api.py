@@ -17,6 +17,11 @@ from kyo.shared.infrastructure import upload_history_repository as history_db
 from kyo.clients.infrastructure import overrides_repository as overrides_db
 from kyo import settings as config
 from kyo.operations.domain import catalog
+from kyo.pricing.application.benchmark import (
+    benchmark_for,
+    client_trend,
+    forward_opportunity,
+)
 
 router = APIRouter()
 logger = logging.getLogger("kyo.api.data")
@@ -270,6 +275,7 @@ async def data_state():
         light = _sanitize(dict(pl))
         light["operations"] = []
         light["operationsCount"] = pl.get("operationsCount", 0)
+        _attach_forward_opportunities(light)
         # Aplicar correcciones manuales (nombre/sector/segmento) sobre el roster.
         if isinstance(light.get("clients"), list):
             try:
@@ -304,6 +310,33 @@ async def data_state():
             },
             "model_status": app_state.model_status.value,
         }
+
+
+def _attach_forward_opportunities(payload: dict) -> None:
+    """Añade al roster la oportunidad de Forward calculada por cliente.
+
+    La API de estado no conoce el perfil local del usuario. Calcula la señal
+    canónica de Banca Empresa y el frontend decide si la expone. Esto evita
+    recalcularla al abrir cada fila o depender de una simulación previa.
+    """
+    clients = payload.get("clients")
+    index = app_state.benchmark_index
+    if not isinstance(clients, list) or not isinstance(index, dict) or not index:
+        return
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        cu = str(client.get("cu") or "")
+        stats = client.get("stats") or {}
+        amount = stats.get("avgTicketUSD") or client.get("vol")
+        trend = client_trend(index, cu)
+        benchmark = benchmark_for(index, cu, amount)
+        client["forwardOpportunity"] = forward_opportunity(
+            "Banca Empresa",
+            trend,
+            client.get("product") or stats.get("mainProduct"),
+            benchmark,
+        )
 
 
 @router.post("/api/clients/override")

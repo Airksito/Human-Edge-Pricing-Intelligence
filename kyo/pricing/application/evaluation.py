@@ -353,6 +353,10 @@ def compact_result(evaluation: dict) -> dict:
         "conservative": result.get("conservative"),
         "recommended": result.get("recommended"),
         "aggressive": result.get("aggressive"),
+        "minimumChargeable": result.get("minimumChargeable"),
+        "minimumChargeableProbability": result.get("minimumChargeableProbability"),
+        "maximumChargeable": result.get("maximumChargeable"),
+        "maximumChargeableProbability": result.get("maximumChargeableProbability"),
         "pricingMode": result.get("pricingMode"),
         "pricingFloor": result.get("pricingFloor"),
         "pricingReason": result.get("pricingReason"),
@@ -381,20 +385,36 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         scenario = min(scenarios, key=lambda candidate: abs(float(candidate.get("probability", 0)) - target))
         return float(round(_finite(scenario.get("spread") or default, default)))
 
-    conservative = min(closest(0.85, recommended), recommended)
-    aggressive = max(closest(0.50, recommended), recommended)
-
-    # Piso defendible: el spread más ancho cuya aceptación todavía se sostiene.
-    # Responde "cuál es el mejor peor precio que le puedo ofrecer". No compite
-    # con el recomendado —que maximiza revenue esperado— sino que acota hasta
-    # dónde se puede estirar sin apostar.
-    sostenibles = [
-        _finite(scenario.get("spread"), 0.0) for scenario in scenarios
-        if _finite(scenario.get("probability"), 0.0) >= float(config.DEFENSIBLE_MIN_PROB)
+    minimum_chargeable = closest(
+        float(config.MINIMUM_CHARGEABLE_TARGET_PROB), recommended,
+    )
+    chargeable = [
+        scenario for scenario in scenarios
+        if _finite(scenario.get("probability"), 0.0)
+        >= float(config.MAXIMUM_CHARGEABLE_MIN_PROB)
     ]
-    defensible = float(round(max(sostenibles))) if sostenibles else None
+    maximum_chargeable = max(minimum_chargeable, (
+        float(round(max(_finite(scenario.get("spread"), 0.0)
+                            for scenario in chargeable)))
+        if chargeable else float(round(recommended))
+    ))
+    # El selector del dominio ya respeta el piso y 66%; estas defensas mantienen
+    # el contrato ordenado incluso ante una grilla incompleta o un modelo externo.
+    recommended = max(minimum_chargeable, min(float(round(recommended)), maximum_chargeable))
+
+    def probability_at(value: float, default: float) -> float:
+        if not scenarios:
+            return default
+        scenario = min(
+            scenarios,
+            key=lambda candidate: abs(_finite(candidate.get("spread"), value) - value),
+        )
+        return _finite(scenario.get("probability"), default)
+
+    minimum_probability = probability_at(minimum_chargeable, prob)
+    maximum_probability = probability_at(maximum_chargeable, prob)
+    rec_prob = probability_at(recommended, _finite(recommended_probability, prob))
     decision = "Acepta" if prob >= 0.66 else "Negocia" if prob >= 0.40 else "Rechaza"
-    rec_prob = _finite(recommended_probability, prob)
     scores = client.get("scores") or {}
     stats = client.get("stats") or {}
     spread_reference = _finite(benchmark or stats.get("medianAccepted") or recommended, recommended)
@@ -404,7 +424,7 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
     concession = max(1.0, min(5.0, max(0, spread_gap) * 0.35 + _finite(scores.get("neg"), 50) / 45))
     relationship = _finite(scores.get("rel"), 50)
     price = _finite(scores.get("price"), 50)
-    risk_score = int(max(0, min(96, max(0, proposed - aggressive) * 12 + price * 0.28 - relationship * 0.10)))
+    risk_score = int(max(0, min(96, max(0, proposed - maximum_chargeable) * 12 + price * 0.28 - relationship * 0.10)))
     drivers = [
         {"label": "Historial reciente del cliente", "val": round(-(spread_gap / max(recommended, 1)), 2)},
         {"label": "Sensibilidad al precio", "val": round(-(price / 100) * max(0, spread_gap) / 10, 2)},
@@ -417,16 +437,18 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         "recommendedProbability": round(rec_prob, 3),
         "decision": decision,
         "recommended": float(round(recommended)),
-        "conservative": float(round(conservative)),
-        "aggressive": float(round(aggressive)),
+        # Claves legacy conservadas para agenda/exportaciones existentes.
+        "conservative": float(round(minimum_chargeable)),
+        "aggressive": float(round(maximum_chargeable)),
+        "minimumChargeable": float(round(minimum_chargeable)),
+        "minimumChargeableProbability": round(minimum_probability, 3),
+        "maximumChargeable": float(round(maximum_chargeable)),
+        "maximumChargeableProbability": round(maximum_probability, 3),
         "pricingMode": "reactivacion" if offer.get("client_at_risk") else "normal",
-        "pricingFloor": float(round(commercial_spread_floor(
-            profile, benchmark, offer.get("portfolio_median"),
-            client_at_risk=bool(offer.get("client_at_risk")),
-        ))),
+        "pricingFloor": float(round(minimum_chargeable)),
         "pricingReason": offer.get("risk_reason") if offer.get("client_at_risk") else None,
-        "defensibleFloor": defensible,
-        "defensibleMinProb": float(config.DEFENSIBLE_MIN_PROB),
+        "recommendedMinProbability": float(config.RECOMMENDED_MIN_PROB),
+        "maximumChargeableMinProbability": float(config.MAXIMUM_CHARGEABLE_MIN_PROB),
         "counteroffer": {
             "prob": 0.55 if decision == "Negocia" else 0.22,
             "counter": float(round(max(1.0, proposed - concession))),
@@ -443,6 +465,6 @@ def frontend_result(client: dict, profile: dict, offer: dict, prob: float,
         # El benchmark es una referencia analítica, no un spread cotizable:
         # conserva su precisión (la prima de volatilidad es fraccionaria).
         "benchmark": round(float(benchmark or recommended), 1),
-        "threshold": round(_finite(stats.get("spreadThreshold") or aggressive, aggressive), 1),
+        "threshold": round(_finite(stats.get("spreadThreshold") or maximum_chargeable, maximum_chargeable), 1),
         "confidence": round(max(0.5, min(0.95, 0.56 + min(total_transactions / 500, 0.25) + abs(prob - 0.5) * 0.35)), 2),
     }

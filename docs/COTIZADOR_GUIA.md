@@ -270,38 +270,37 @@ del cliente.
 
 ## Cómo se elige el spread recomendado
 
-El recomendado parte de un piso comercial:
+Los tres precios salen de una sola curva de aceptación; el benchmark es una
+referencia para construirla, no un piso rígido que pueda forzar un precio con
+baja probabilidad de cierre.
 
 \[
-Piso=\max(\text{mínimo},\text{promedio},\text{mediana},\text{benchmark})
+Piso=\arg\min_s |p(s)-0.85|
 \]
 
-Hay una excepción explícita para reactivación. Si la lógica de actividad del
-perfil marca `activity.risk=true` porque el cliente rompió su cadencia habitual,
-el mínimo histórico pasa a ser el piso. En ese modo la recomendación puede
-quedar debajo del promedio o la mediana para recuperar conversión, pero nunca
-debajo del mínimo que el cliente ya observó. La API lo hace auditable mediante
-`pricingMode`, `pricingFloor` y `pricingReason`.
-
-Primero se conservan los escenarios sobre ese piso cuya probabilidad de
-aceptación sea al menos 60%. Entre ellos se elige el mayor ingreso esperado:
+El **Mínimo cobrable (Piso)** es el escenario más cercano a 85% de aceptación.
+Desde ese punto, el **Recomendado** maximiza ingreso esperado manteniendo una
+probabilidad conservadora de cierre de al menos 66%:
 
 \[
-\boxed{s^*=\arg\max_{s\ge Piso,\;p(s)\ge0.60} ER(s)}
+\boxed{s^*=\arg\max_{s\ge Piso,\;p(s)\ge0.66} ER(s)}
 \]
 
 `ER` ya incorpora una vez la probabilidad; multiplicarla de nuevo sesgaba la
-recomendación hacia spreads bajos y regalaba margen. Si ningún precio sobre el
-piso alcanza 60%, se usa el de mayor aceptación más cercano al piso, en lugar
-de perseguir ROF nominal en el extremo de la grilla.
+recomendación. El **Máximo cobrable (Techo)** es el spread más alto de la curva
+que todavía conserva al menos 60% de aceptación. Si una grilla incompleta no
+cruza los umbrales, se usa el punto de mayor aceptación disponible y se fuerza
+siempre `Piso <= Recomendado <= Techo`.
 
 Las alternativas de UI se extraen de la curva:
 
-- **Conservador:** escenario cuya probabilidad se aproxime a 85%, limitado a no
-  ser mayor que el recomendado.
-- **Agresivo:** escenario cercano a 50%, limitado a no ser menor que el
-  recomendado.
-- **Recomendado:** mayor ROF esperado sostenible sobre el piso comercial.
+- **Mínimo cobrable (Piso):** precio de alta aceptación, objetivo 85%.
+- **Recomendado:** mayor ROF esperado con aceptación mínima de 66%.
+- **Máximo cobrable (Techo):** mayor precio aún cobrable, aceptación mínima 60%.
+
+La API expone los nombres `minimumChargeable`, `recommended` y
+`maximumChargeable`. `conservative` y `aggressive` se conservan como alias de
+compatibilidad para integraciones anteriores.
 
 ## Tendencia del cliente (solo lectura)
 
@@ -323,6 +322,29 @@ equivoca un 17.4%.
 **La tendencia nunca entra al cálculo del precio.** Es una señal de lectura
 para la mesa, y siempre se muestra junto a su nivel de confianza (alta ≥20
 operaciones, media ≥8, baja en otro caso) para que no se lea como proyección.
+
+### Oportunidad de Forward para Banca Empresa
+
+Cuando el perfil activo es **Banca Empresa**, el Cotizador convierte una
+compresión fuerte y estadísticamente confiable en una recomendación comercial
+de Forward. La señal aparece si la tendencia es `cerrándose`, su confianza es
+media o alta y la caída mensual alcanza simultáneamente 1 bp y 8% del benchmark
+del cliente. Los umbrales viven en `settings.py` para poder calibrarlos.
+
+La recomendación propone cotizar un Forward para asegurar las condiciones de
+cobertura; no cambia el spread recomendado, no selecciona el producto de forma
+automática y no se muestra para otros perfiles de banca. Si la cotización ya es
+un Forward, la señal refuerza el cierre en lugar de proponer un cambio.
+
+En el **Cotizador**, la oportunidad se presenta como una tarjeta dentro del
+resultado de la simulación. En **Clientes**, Banca Empresa dispone además de la
+columna/tag `Oportunidad Forward`, un filtro con/sin oportunidad, un rango de
+compresión en bps/mes, ordenamiento, exportación y una vista guardada inicial.
+La columna y esos controles no se renderizan para otros perfiles de banca.
+
+El Cotizador no solicita una urgencia de ejecución manual. La recomendación se
+calcula con la oferta, el histórico y el contexto disponible, de forma uniforme
+para todos los perfiles.
 
 ## Riesgo relacional, decisión y contrapropuesta
 

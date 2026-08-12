@@ -27,7 +27,7 @@ def run_node(source: str) -> dict:
 
 class AgendaIntegrationStaticTest(unittest.TestCase):
     def test_router_sidebar_and_ai_badges_are_wired(self):
-        self.assertIn('src="agenda.jsx"', HE)
+        self.assertIn('src="agenda.jsx?', HE)
         self.assertIn('case "agenda":', HE)
         self.assertIn('<AgendaView navigate={navigate} viewParams={viewParams} />', HE)
         self.assertIn("Inteligencia comercial", SHELL)

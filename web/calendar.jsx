@@ -722,9 +722,9 @@ function CalendarPricingCell({ row }) {
   const result = row.pricing;
   if (!result) return <span style={{ fontSize: 11, color: "var(--muted-2)" }}>Resultado no disponible</span>;
   const boxes = [
-    ["Conservador", result.conservative, "var(--green-700)"],
+    ["Piso", result.minimumChargeable ?? result.conservative, "var(--green-700)"],
     ["Recomendado", result.recommended, "var(--ink)"],
-    ["Agresivo", result.aggressive, "var(--gold-600)"],
+    ["Techo", result.maximumChargeable ?? result.aggressive, "var(--gold-600)"],
   ];
   const acceptance = result.recommendedProbability == null ? null : Math.round(Number(result.recommendedProbability) * 100);
   return (

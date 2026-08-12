@@ -175,24 +175,30 @@ def commercial_spread_floor(client_profile: dict, benchmark_spread=None,
 
 def recommend_from_scenarios(client_profile: dict, offer: dict, benchmark_spread,
                              scenarios: list[dict]) -> dict | None:
-    """Selecciona la recomendacion sobre una grilla ya evaluada.
+    """Maximiza ROF esperado dentro de una probabilidad conservadora de cierre.
 
-    Permite que los consumidores batch generen las probabilidades una sola vez,
-    sin modificar la politica historica de scoring de ``recommend_spread``.
+    El benchmark no actua como un piso rigido: hacerlo podia recomendar un
+    precio con baja aceptacion por encima de otro que el propio modelo marcaba
+    como cobrable. El piso se deriva de la misma curva (objetivo 85%) y el
+    recomendado conserva al menos 66% de aceptacion.
     """
     if not scenarios: return None
 
-    floor = commercial_spread_floor(
-        client_profile, benchmark_spread, offer.get("portfolio_median"),
-        client_at_risk=bool(offer.get("client_at_risk")),
+    minimum = min(
+        scenarios,
+        key=lambda s: abs(
+            float(s.get("probability", 0.0))
+            - float(config.MINIMUM_CHARGEABLE_TARGET_PROB)
+        ),
     )
+    floor = float(minimum.get("spread", 0.0))
     eligible = [s for s in scenarios if float(s.get("spread", 0.0)) >= floor]
     if not eligible:
         eligible = list(scenarios)
 
     sustainable = [
         s for s in eligible
-        if float(s.get("probability", 0.0)) >= float(config.DEFENSIBLE_MIN_PROB)
+        if float(s.get("probability", 0.0)) >= float(config.RECOMMENDED_MIN_PROB)
     ]
     if sustainable:
         # ROF esperado ya incorpora P(aceptacion): no se vuelve a multiplicar
@@ -203,9 +209,8 @@ def recommend_from_scenarios(client_profile: dict, offer: dict, benchmark_spread
                            float(s.get("spread", 0.0))),
         )
 
-    # Si ningun precio sobre el piso alcanza 60%, no perseguir ROF nominal en
-    # el extremo de la grilla. Elegir el punto mas aceptable y mas cercano al
-    # piso produce una cotizacion razonable y explicable.
+    # Si la grilla no cruza 66%, usar el punto de mayor aceptacion a partir del
+    # piso; nunca saltar al benchmark solo porque sea mas alto.
     return max(
         eligible,
         key=lambda s: (float(s.get("probability", 0.0)),

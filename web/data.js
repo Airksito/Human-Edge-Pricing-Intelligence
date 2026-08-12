@@ -293,6 +293,25 @@
     };
   });
 
+  // Señales sintéticas para que el modo demo reproduzca la experiencia de
+  // Banca Empresa. En datos cargados estas oportunidades llegan calculadas
+  // por el backend con tendencia residualizada y benchmark por ticket.
+  clients.forEach((client, idx) => {
+    if (idx % 3 !== 0 && idx !== 4) return;
+    const benchmark = Number(client.stats?.medianAccepted || 12);
+    const compression = +(Math.max(1.1, benchmark * (0.09 + (idx % 2) * 0.015))).toFixed(1);
+    client.forwardOpportunity = {
+      code: "forward_spread_compression",
+      product: "Forward",
+      action: client.product === "Forward" ? "keep" : "switch",
+      title: "Oportunidad de cobertura con Forward",
+      message: `El spread del cliente se comprime ${compression.toFixed(1)} bps/mes. Evalúa ofrecer un Forward para asegurar hoy sus condiciones de cobertura.`,
+      compressionBpsPerMonth: compression,
+      compressionVsBenchmark: +(compression / benchmark).toFixed(3),
+      confidence: idx % 2 ? "media" : "alta",
+    };
+  });
+
   // Demo carteras catalog (mirrors the backend "carteras" payload contract).
   const DEMO_CARTERAS = TRADERS.map(t => ({ cartera: t, ejecutivos: DEMO_EJECUTIVOS[t] || [] }));
 
@@ -300,16 +319,15 @@
   //  PRICING ENGINE  (deterministic behavioral model)
   // ============================================================
   // logistic acceptance model around the client's median accepted spread,
-  // modulated by price sensitivity, urgency, volatility, relationship.
+  // modulated by price sensitivity, volatility and relationship.
   function acceptanceProbability(client, q) {
     const s = client.scores, st = client.stats;
     const gap = q.spread - st.medianAccepted;          // bps over comfort
     const sens = 0.18 + (s.price / 100) * 0.42;          // slope per bp
-    const urgencyBoost = (q.urgency / 100) * 1.7;        // urgency tolerates spread
     const volTol = (q.volatility / 100) * (s.risk / 100) * 1.5; // opportunists tolerate vol
     const relBoost = (s.rel / 100) * 0.8;
     const prodAdj = client.productMix[q.product] > 10 ? 0.25 : -0.45; // familiar product
-    const z = 1.15 - sens * gap + urgencyBoost + volTol + relBoost + prodAdj;
+    const z = 1.15 - sens * gap + volTol + relBoost + prodAdj;
     const p = 1 / (1 + Math.exp(-z));
     return clamp(p, 0.01, 0.985);
   }
@@ -354,12 +372,14 @@
   }
 
   function simulate(client, q) {
-    // q: { spread, volumeUSD, product, pair, tipo, urgency(0-100), volatility(0-100), channel, trader, tenor }
+    // q: { spread, volumeUSD, product, pair, tipo, volatility(0-100), channel, trader, tenor }
     const p = acceptanceProbability(client, q);
     const decision = decisionFromProb(p, client);
     const recommended = solveSpreadForProb(client, q, 0.66);
     const conservative = solveSpreadForProb(client, q, 0.85);
-    const aggressive = solveSpreadForProb(client, q, 0.50);
+    const aggressive = solveSpreadForProb(client, q, 0.60);
+    const minimumChargeableProbability = acceptanceProbability(client, { ...q, spread: conservative });
+    const maximumChargeableProbability = acceptanceProbability(client, { ...q, spread: aggressive });
     const co = counteroffer(client, q);
     const rr = relationshipRisk(client, q);
     const expRevenue = q.volumeUSD * (q.spread / 10000) * p;
@@ -371,7 +391,6 @@
     const gap = q.spread - st.medianAccepted;
     const drivers = [
       { label: "Spread vs. rango del cliente", val: -((0.18 + (s.price / 100) * 0.42) * gap) },
-      { label: "Urgencia de ejecución", val: (q.urgency / 100) * 1.7 },
       { label: "Sensibilidad al precio", val: -(s.price / 100) * Math.max(0, gap) * 0.3 },
       { label: "Profundidad de relación", val: (s.rel / 100) * 0.8 },
       { label: "Régimen de volatilidad", val: (q.volatility / 100) * (s.risk / 100) * 1.5 },
@@ -380,6 +399,9 @@
 
     return {
       probability: p, decision, recommended, conservative, aggressive,
+      minimumChargeable: conservative, minimumChargeableProbability,
+      maximumChargeable: aggressive, maximumChargeableProbability,
+      recommendedProbability: acceptanceProbability(client, { ...q, spread: recommended }),
       counteroffer: co, relationshipRisk: rr,
       expRevenue, maxRevenue, recRevenue, drivers,
       benchmark: Math.round(st.medianAccepted), threshold: Math.round(st.spreadThreshold),

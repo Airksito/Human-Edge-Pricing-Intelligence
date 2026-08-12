@@ -39,6 +39,11 @@ def test_pricing_export_is_one_sheet_and_contains_relevant_sections():
             "recRevenue": 900, "drivers": [{"label": "Historial", "val": -0.2}],
             "relationshipRisk": {"score": 35, "level": "Medio"},
             "counteroffer": {"prob": 0.55, "counter": 12, "concession": 2},
+            "productRecommendation": {
+                "title": "Oportunidad de cobertura con Forward",
+                "message": "Evalúa ofrecer un Forward.",
+                "compressionVsBenchmark": 0.12,
+            },
         },
         "rangeTcs": {"conservative": 3.723, "recommended": 3.724, "aggressive": 3.726},
         "lastQuotes": [{"date": "2026-07-30", "product": "Spot", "spreadQuoted": 12, "status": "Aceptada"}],
@@ -60,3 +65,4 @@ def test_pricing_export_is_one_sheet_and_contains_relevant_sections():
     assert _find_value(sheet, "Spread propuesto (bps)") == 14
     assert _find_value(sheet, "Probabilidad de aceptación") == 0.58
     assert _find_value(sheet, "Revenue recomendado") == 900
+    assert _find_value(sheet, "Oportunidad de producto") == "Oportunidad de cobertura con Forward"

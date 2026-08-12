@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import math
+import unicodedata
 
 import numpy as np
 import pandas as pd
@@ -394,3 +395,57 @@ def client_trend(index, cu) -> dict:
         return default
     trend = entry.get("trend")
     return dict(trend) if isinstance(trend, dict) else default
+
+
+def forward_opportunity(bank_profile, trend, current_product, benchmark_bps) -> dict | None:
+    """Recomienda conversar un Forward ante una compresion fuerte.
+
+    Es una senal comercial exclusiva de Banca Empresa. No cambia el spread ni
+    selecciona el producto automaticamente: la mesa conserva la decision.
+    """
+    profile = unicodedata.normalize("NFKD", str(bank_profile or ""))
+    profile = "".join(char for char in profile if not unicodedata.combining(char))
+    if " ".join(profile.casefold().split()) != "banca empresa":
+        return None
+    if not isinstance(trend, dict) or trend.get("direction") != "cerrándose":
+        return None
+    if str(trend.get("confidence") or "").casefold() not in {"media", "alta"}:
+        return None
+
+    try:
+        monthly_move = float(trend.get("bps_per_month"))
+        benchmark = float(benchmark_bps)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(monthly_move) and monthly_move < 0):
+        return None
+    if not (math.isfinite(benchmark) and benchmark > 0):
+        return None
+
+    compression = abs(monthly_move)
+    relative = compression / benchmark
+    if (compression < float(config.FORWARD_COMPRESSION_MIN_BPS_PER_MONTH)
+            or relative < float(config.FORWARD_COMPRESSION_MIN_RELATIVE)):
+        return None
+
+    already_forward = str(current_product or "").strip().casefold() == "forward"
+    action = "keep" if already_forward else "switch"
+    verb = "Prioriza cerrar este Forward" if already_forward else "Evalúa ofrecer un Forward"
+    return {
+        "code": "forward_spread_compression",
+        "product": "Forward",
+        "action": action,
+        "title": "Oportunidad de cobertura con Forward",
+        "message": (
+            f"El spread del cliente se comprime {compression:.1f} bps/mes "
+            f"({relative:.0%} de su benchmark). {verb} para asegurar hoy sus "
+            "condiciones de cobertura."
+        ),
+        "compressionBpsPerMonth": round(compression, 1),
+        "compressionVsBenchmark": round(relative, 3),
+        "thresholdBpsPerMonth": round(max(
+            float(config.FORWARD_COMPRESSION_MIN_BPS_PER_MONTH),
+            benchmark * float(config.FORWARD_COMPRESSION_MIN_RELATIVE),
+        ), 1),
+        "confidence": trend.get("confidence"),
+    }

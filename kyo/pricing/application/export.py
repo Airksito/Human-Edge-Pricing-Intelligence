@@ -169,7 +169,7 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Spread propuesto (bps)", params.get("spread"), '0.0'),
         ("TC usado", params.get("spot"), '0.0000'),
         ("TC implícito", params.get("impliedTc"), '0.0000'),
-        ("Urgencia", params.get("urgency"), None), ("Canal", params.get("channel"), None),
+        ("Canal", params.get("channel"), None),
         ("ROF estimado", params.get("rof"), '$#,##0.00'),
     ])
 
@@ -184,6 +184,9 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Tendencia (bps/mes)", _at(result, "trend", "bps_per_month"), '0.0'),
         ("Meses observados", _at(result, "trend", "months"), '0.0'),
         ("Confianza de la tendencia", _at(result, "trend", "confidence"), None),
+        ("Oportunidad de producto", _at(result, "productRecommendation", "title"), None),
+        ("Recomendación de Forward", _at(result, "productRecommendation", "message"), None),
+        ("Compresión vs benchmark", _at(result, "productRecommendation", "compressionVsBenchmark"), '0.0%'),
         ("Fuente aceptación", result.get("acceptance_source"), None),
         ("Transacciones del cliente", _at(result, "client_data_points", "transactions"), '#,##0'),
         ("Cotizaciones etiquetadas", _at(result, "client_data_points", "labeled_quotes"), '#,##0'),
@@ -203,9 +206,9 @@ def build_pricing_workbook(payload: dict) -> bytes:
     table(
         ["Escenario", "Spread (bps)", "TC implícito", "Lectura"],
         [
-            ["Conservador", result.get("conservative"), range_tcs.get("conservative"), "Mayor probabilidad de aceptación"],
-            ["Recomendado", result.get("recommended"), range_tcs.get("recommended"), "Óptimo según el modelo"],
-            ["Agresivo", result.get("aggressive"), range_tcs.get("aggressive"), "Mayor margen; probable negociación"],
+            ["Mínimo cobrable (Piso)", result.get("minimumChargeable", result.get("conservative")), range_tcs.get("conservative"), "Precio de alta aceptación (objetivo 85%)"],
+            ["Recomendado", result.get("recommended"), range_tcs.get("recommended"), "Máximo ROF esperado con cierre conservador (mínimo 66%)"],
+            ["Máximo cobrable (Techo)", result.get("maximumChargeable", result.get("aggressive")), range_tcs.get("aggressive"), "Mayor precio todavía cobrable (mínimo 60%)"],
         ],
         {2: '0.0', 3: '0.0000'},
     )
