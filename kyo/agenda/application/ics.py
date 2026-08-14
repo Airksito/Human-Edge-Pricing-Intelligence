@@ -204,6 +204,21 @@ def _event_lines(item: dict, stamp: str) -> list[str]:
         end = start + timedelta(minutes=30)
         _add(lines, "DTSTART", start.strftime("%Y%m%dT%H%M%SZ"))
         _add(lines, "DTEND", end.strftime("%Y%m%dT%H%M%SZ"))
+    recurrence = item.get("recurrence") or {}
+    frequency = str(recurrence.get("frequency") or "").upper()
+    if frequency in {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}:
+        parts = [f"FREQ={frequency}", f"INTERVAL={max(1, int(recurrence.get('interval') or 1))}"]
+        if frequency == "WEEKLY" and recurrence.get("weekdays"):
+            day_names = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+            parts.append("BYDAY=" + ",".join(day_names[int(day)] for day in recurrence["weekdays"]))
+        if recurrence.get("end") == "date" and recurrence.get("until"):
+            until = date.fromisoformat(recurrence["until"])
+            if item.get("allDay") or not item.get("scheduledTime"):
+                parts.append("UNTIL=" + until.strftime("%Y%m%d"))
+            else:
+                end_local = datetime(until.year, until.month, until.day, 23, 59, 59, tzinfo=LIMA)
+                parts.append("UNTIL=" + end_local.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+        _add(lines, "RRULE", ";".join(parts))
     _add(lines, "SUMMARY", _escape_text(item.get("title") or item.get("clientName") or "Agenda comercial"))
     _add(lines, "DESCRIPTION", _escape_text(_description(item)))
     _add(lines, "LOCATION", _escape_text(item.get("location") or item.get("channel") or ""))

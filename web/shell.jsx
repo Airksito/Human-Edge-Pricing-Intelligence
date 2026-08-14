@@ -362,7 +362,12 @@ function SearchModal({ open, onClose, navigate }) {
   const clientResults = React.useMemo(() => {
     if (!q || q.length < 2) return [];
     const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : (window.KYO.clients || []);
-    return clients.filter(c => _normSearch(c.name).includes(q) || _normSearch(c.cu).includes(q)).slice(0, 6);
+    const realEstate = !!window.KYO.isRealEstateProfile?.();
+    return clients.filter(c => {
+      const fields = [c.name, c.cu];
+      if (realEstate) fields.push(c.grupoEconomicoDisplay, c.grupo_economico, c.cliente_legal);
+      return fields.some(value => _normSearch(value).includes(q));
+    }).slice(0, 6);
   }, [q]);
 
   // Tickets/operaciones: server-side en modo uploaded (80k filas no caben en memoria),
@@ -388,7 +393,10 @@ function SearchModal({ open, onClose, navigate }) {
   }, [q]);
 
   const items = React.useMemo(() => ([
-    ...clientResults.map(c => ({ kind: "client", key: "c:" + c.cu, cu: c.cu, label: c.name, sub: c.cu })),
+    ...clientResults.map(c => ({
+      kind: "client", key: "c:" + c.cu, cu: c.cu, label: c.name,
+      sub: (window.KYO.isRealEstateProfile?.() && c.cliente_legal ? c.cliente_legal + " · " : "") + c.cu,
+    })),
     ...opResults.map(o => ({ kind: "op", key: "o:" + (o.ticket || o.cu) + Math.random(), ticket: o.ticket, label: o.nombre || o.cliente, sub: "Ticket " + (o.ticket || "—") + " · " + (o.producto || "Spot") })),
   ]), [clientResults, opResults]);
 
@@ -413,7 +421,7 @@ function SearchModal({ open, onClose, navigate }) {
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 18px", borderBottom: "1px solid var(--line)" }}>
           <Icon name="search" size={18} style={{ color: "var(--muted)", flexShrink: 0 }} />
           <input ref={inputRef} value={query} onChange={e => { setQuery(e.target.value); setActiveIdx(0); }} onKeyDown={onKeyDown}
-            placeholder="Buscar cliente, ticket o CU…"
+            placeholder={window.KYO.isRealEstateProfile?.() ? "Buscar grupo, cliente/proyecto, ticket o CU…" : "Buscar cliente, ticket o CU…"}
             style={{ flex: 1, border: "none", outline: "none", background: "transparent", fontSize: 15, fontFamily: "var(--font)", color: "var(--ink)" }} />
           <span className="kbd" style={{ flexShrink: 0 }}>Esc</span>
         </div>

@@ -6,18 +6,44 @@ import logging
 import threading
 import time
 
+import pandas as pd
+
 from kyo import settings as config
 from kyo.operations.application import ingest, clean, features, profile, payload
 from kyo.shared.application.state import app_state, DataStatus, ModelStatus
+from kyo.shared.domain.channel import channel_key
 
 logger = logging.getLogger("kyo.pipeline")
 
 
-def run_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
+def _fx_commercial_scope(selected_df: pd.DataFrame, all_channels_df: pd.DataFrame) -> pd.DataFrame:
+    """Universo del cliente/cotizador: USD/PEN seleccionado + Divisas OA.
+
+    OA es la mesa operativa de las filas ``DIVISAS`` del detalle Empresa. No se
+    mezclan CE, agencia u otros canales en los benchmarks de moneda extranjera.
+    """
+    selected = selected_df.copy() if selected_df is not None else pd.DataFrame()
+    full = all_channels_df.copy() if all_channels_df is not None else pd.DataFrame()
+    if len(full) == 0 or "moneda" not in full.columns:
+        return selected
+    selected_pair = selected["moneda"].fillna("USD/PEN").astype(str).str.strip().str.upper() if "moneda" in selected.columns else pd.Series("USD/PEN", index=selected.index)
+    usd_pen = selected[selected_pair == "USD/PEN"]
+    full_pair = full["moneda"].fillna("USD/PEN").astype(str).str.strip().str.upper()
+    oa = full["canal"].apply(channel_key).eq("OA") if "canal" in full.columns else pd.Series(False, index=full.index)
+    divisas_oa = full[(full_pair != "USD/PEN") & oa]
+    return pd.concat([usd_pen, divisas_oa], ignore_index=True, sort=False)
+
+
+def run_upload(
+    file_bytes: bytes,
+    filename: str,
+    schema: str = "auto",
+    selected_channels: object = None,
+) -> None:
     """Entry point desde api/data.py. Lanza ambas fases."""
     try:
-        result = _fast_phase(file_bytes, filename, schema)
-        _persist_upload(file_bytes, filename, schema)
+        result = _fast_phase(file_bytes, filename, schema, selected_channels)
+        _persist_upload(file_bytes, filename, schema, selected_channels)
         t = threading.Thread(target=_background_phase, args=(result,), daemon=True)
         t.start()
     except Exception as exc:
@@ -38,11 +64,16 @@ def restore_last_upload() -> None:
             meta_file = config.LAST_UPLOAD_META
             filename = "last_upload.xlsx"
             schema = "auto"
+            selected_channels = None
             if meta_file.exists():
                 meta = json.loads(meta_file.read_text(encoding="utf-8-sig"))
                 filename = meta.get("filename", filename)
                 schema = meta.get("schema", schema)
-            run_upload(config.LAST_UPLOAD_BIN.read_bytes(), filename, schema)
+                selected_channels = meta.get("selected_channels")
+            run_upload(
+                config.LAST_UPLOAD_BIN.read_bytes(), filename, schema,
+                selected_channels=selected_channels,
+            )
             logger.info(f"[pipeline] restored: {filename}")
         except Exception:
             logger.exception("[pipeline] restore failed")
@@ -52,7 +83,12 @@ def restore_last_upload() -> None:
 
 # ------------------------------------------------------------------
 
-def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
+def _fast_phase(
+    file_bytes: bytes,
+    filename: str,
+    schema: str = "auto",
+    selected_channels: object = None,
+) -> dict:
     with app_state._lock:
         app_state.data_status = DataStatus.PROCESSING
         app_state.filename    = filename
@@ -64,8 +100,28 @@ def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
     logger.info(f"[pipeline] ingest {time.perf_counter()-t1:.2f}s rows={ig.row_count}")
 
     t1 = time.perf_counter()
-    cl = clean.normalize(ig, schema_hint=schema)
+    cl = clean.normalize(
+        ig, schema_hint=schema, selected_channels=selected_channels
+    )
     logger.info(f"[pipeline] clean  {time.perf_counter()-t1:.2f}s rows={cl.row_count}")
+
+    # Reporte FX es un control comercial del libro completo. Su ROF mensual y
+    # sus gráficos no deben heredar la selección de canales usada por el
+    # cotizador/calibración. Normalizamos el mismo ingest (sin releer Excel) y
+    # conservamos todas las operaciones válidas de todos los canales.
+    t1 = time.perf_counter()
+    report_cl = clean.normalize(
+        ig, schema_hint=schema, selected_channels={"todos"}
+    )
+    logger.info(
+        f"[pipeline] report clean {time.perf_counter()-t1:.2f}s "
+        f"rows={report_cl.row_count} channels=all"
+    )
+    fx_commercial = _fx_commercial_scope(cl.df, report_cl.df)
+    logger.info(
+        f"[pipeline] client FX scope rows={len(fx_commercial)} "
+        "usdpen=selected divisas=OA"
+    )
 
     t1 = time.perf_counter()
     tx, clf = features.build(cl)
@@ -82,11 +138,15 @@ def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
     }
 
     t1 = time.perf_counter()
-    pl = payload.build(filename, cl, tx, prof, placeholder_model)
+    pl = payload.build(
+        filename, cl, tx, prof, placeholder_model,
+        history_df=fx_commercial,
+    )
     logger.info(f"[pipeline] payload {time.perf_counter()-t1:.2f}s")
 
     with app_state._lock:
         app_state.clean           = cl.df
+        app_state.report_clean    = report_cl.df
         app_state.tx_features     = tx
         app_state.client_features = clf
         app_state.profiles        = prof
@@ -94,11 +154,18 @@ def _fast_phase(file_bytes: bytes, filename: str, schema: str = "auto") -> dict:
         app_state.data_status     = DataStatus.READY
 
     logger.info(f"[pipeline] fast phase DONE {time.perf_counter()-t0:.2f}s")
-    return {"clean": cl, "tx": tx, "clf": clf, "prof": prof, "pl": pl}
+    return {
+        "clean": cl, "report_clean": report_cl, "fx_commercial": fx_commercial,
+        "tx": tx, "clf": clf,
+        "prof": prof, "pl": pl,
+    }
 
 
 def _background_phase(result: dict) -> None:
-    cl, tx, clf, prof = result["clean"], result["tx"], result["clf"], result["prof"]
+    cl, report_cl, fx_commercial, tx, clf, prof = (
+        result["clean"], result["report_clean"], result["fx_commercial"], result["tx"],
+        result["clf"], result["prof"],
+    )
 
     # Benchmark condicionado por ticket. Va ANTES del RandomForest: es barato
     # (groupby + OLS por cliente) y es lo que fija el precio, mientras que el
@@ -106,7 +173,7 @@ def _background_phase(result: dict) -> None:
     # por un modelo que no interviene en la cotización.
     try:
         from kyo.pricing.application.benchmark import build_benchmark_index
-        app_state.benchmark_index = build_benchmark_index(cl.df)
+        app_state.benchmark_index = build_benchmark_index(fx_commercial)
         logger.info(f"[pipeline] benchmark index clients={len(app_state.benchmark_index)}")
     except Exception:
         logger.exception("[pipeline] benchmark index failed")
@@ -121,7 +188,10 @@ def _background_phase(result: dict) -> None:
         app_state.model_results = mr
         app_state.model_status  = ModelStatus.READY
         # Actualizar payload con modelo real
-        app_state.payload = payload.build(app_state.filename, cl, tx, prof, mr)
+        app_state.payload = payload.build(
+            app_state.filename, cl, tx, prof, mr,
+            history_df=fx_commercial,
+        )
         logger.info(f"[pipeline] ML trained R²={mr.get('r2')}")
     except Exception:
         logger.exception("[pipeline] ML training failed")
@@ -131,7 +201,7 @@ def _background_phase(result: dict) -> None:
     # aceptación, que lo consume para valorar cada quote a su propio volumen.
     try:
         from kyo.pricing.application.benchmark import build_benchmark_index
-        app_state.benchmark_index = build_benchmark_index(cl.df)
+        app_state.benchmark_index = build_benchmark_index(fx_commercial)
         logger.info(f"[pipeline] benchmark index clients={len(app_state.benchmark_index)}")
     except Exception:
         logger.exception("[pipeline] benchmark index failed")
@@ -183,10 +253,21 @@ def _refit_acceptance() -> None:
         logger.exception("[pipeline] acceptance refit failed")
 
 
-def _persist_upload(file_bytes: bytes, filename: str, schema: str = "auto") -> None:
+def _persist_upload(
+    file_bytes: bytes,
+    filename: str,
+    schema: str = "auto",
+    selected_channels: object = None,
+) -> None:
     try:
         config.LAST_UPLOAD_BIN.parent.mkdir(parents=True, exist_ok=True)
         config.LAST_UPLOAD_BIN.write_bytes(file_bytes)
-        config.LAST_UPLOAD_META.write_text(json.dumps({"filename": filename, "schema": schema}), encoding="utf-8")
+        config.LAST_UPLOAD_META.write_text(json.dumps({
+            "filename": filename,
+            "schema": schema,
+            "selected_channels": (
+                sorted(selected_channels) if selected_channels is not None else None
+            ),
+        }), encoding="utf-8")
     except Exception:
         logger.warning("Could not persist upload to disk", exc_info=True)

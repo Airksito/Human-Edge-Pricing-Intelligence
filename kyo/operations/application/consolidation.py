@@ -17,12 +17,12 @@ from kyo.operations.application import clean, ingest
 
 
 PORTFOLIO_LABELS = {
-    "empresa": "Empresa",
-    "corpo": "Corpo",
-    "institucional": "Institucional",
+    "empresa": "Banca Empresa",
+    "corpo": "Banca Corporativa",
+    "institucional": "Banca Institucional",
     "vpc": "VPC",
     "banca_negocio": "Banca Negocio",
-    "real_estate": "Real Estate",
+    "real_estate": "Banca Inmobiliaria",
     "otra": "Otra",
 }
 VALID_SCHEMAS = {
@@ -76,6 +76,7 @@ def _validate_choice(value: str, allowed: set[str], label: str) -> str:
 
 def consolidate_operation_files(
     sources: list[tuple[bytes, str, str, str]],
+    selected_channels: object = None,
 ) -> ConsolidationResult:
     """Convierte N archivos heterogéneos en una tabla canónica y un Excel."""
     if not sources:
@@ -91,7 +92,9 @@ def consolidate_operation_files(
             consolidate_operation_files as consolidate_with_vpc,
         )
 
-        result = consolidate_with_vpc(sources)
+        result = consolidate_with_vpc(
+            sources, selected_channels=selected_channels
+        )
         return ConsolidationResult(
             workbook=result.workbook,
             rows=result.rows,
@@ -112,7 +115,11 @@ def consolidate_operation_files(
         schema_key = _validate_choice(schema, VALID_SCHEMAS, "Formato")
         try:
             ingested = ingest.load(content, filename)
-            normalized = clean.normalize(ingested, schema_hint=schema_key)
+            normalized = clean.normalize(
+                ingested,
+                schema_hint=schema_key,
+                selected_channels=selected_channels,
+            )
         except Exception as exc:
             raise ValueError(f"{filename}: {exc}") from exc
 
@@ -124,7 +131,7 @@ def consolidate_operation_files(
         if normalized.df.empty:
             raise ValueError(
                 f"{filename}: no quedaron operaciones válidas después de "
-                "normalizar y filtrar Canal = MD."
+                "normalizar y aplicar los canales seleccionados."
             )
 
         frame = normalized.df.copy()
@@ -141,6 +148,12 @@ def consolidate_operation_files(
             "filas_consolidadas": int(len(frame)),
             "filas_fuera_md": int(
                 normalized.meta.get("dropped_non_md_channel") or 0
+            ),
+            "filas_fuera_canales": int(
+                normalized.meta.get("dropped_unselected_channel") or 0
+            ),
+            "canales_seleccionados": ", ".join(
+                normalized.meta.get("selected_channels") or []
             ),
             "advertencias": " · ".join(normalized.warnings),
         })

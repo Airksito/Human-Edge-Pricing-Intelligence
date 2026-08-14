@@ -236,7 +236,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Ticket</span>
           <span className="eyebrow" style={{ fontSize: 10.5 }}>Trader</span>
           {hierarchyColumns.map(item => <span key={item.key} className="eyebrow" style={{ fontSize: 10.5 }}>{item.label}</span>)}
-          <span className="eyebrow" style={{ fontSize: 10.5 }}>ROF</span>
+          <span className="eyebrow" style={{ fontSize: 10.5 }}>ROF PEN</span>
         </div>
         {pageData.length === 0 ? (
           <div style={{ padding: "40px 20px", textAlign: "center", color: "var(--muted)" }}>
@@ -262,7 +262,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
             <span className="mono" style={{ fontSize: 11, color: op.ticket && op.ticket !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.ticket && op.ticket !== "0" ? op.ticket : "—"}</span>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>{op.trader}</span>
             {hierarchyColumns.map(item => <span key={item.key} style={{ fontSize: 11.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={op[item.key] || ""}>{op[item.key] || "—"}</span>)}
-            <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{op.rof ? fmt.usd(op.rof) : "—"}</span>
+            <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{op.rof ? fmt.sol(op.rof) : "—"}</span>
           </div>
         ))}
       </div>}

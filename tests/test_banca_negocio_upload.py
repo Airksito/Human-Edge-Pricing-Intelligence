@@ -159,7 +159,7 @@ class BancaNegocioUploadTest(unittest.TestCase):
         self.assertEqual("Proyecto Inmobiliario Uno S.A.C.", row["cliente_legal"])
         self.assertEqual("Sectorista Inmobiliario", row["trader"])
         self.assertEqual("Sectorista Inmobiliario", row["ejecutivo"])
-        self.assertEqual("REAL ESTATE", row["cartera"])
+        self.assertEqual("BANCA INMOBILIARIA", row["cartera"])
         self.assertEqual(350, row["rof"])
         self.assertEqual(125_000, row["volumen_usd"])
         self.assertEqual("OP-RE-1", row["cod_operacion"])
@@ -174,6 +174,33 @@ class BancaNegocioUploadTest(unittest.TestCase):
         self.assertEqual(1, result.row_count)
         self.assertEqual("0000000001", result.df["cu"].iloc[0])
         self.assertEqual("Mesa de dinero", result.df["canal"].iloc[0])
+
+    def test_selected_channels_can_include_electronic_operations(self) -> None:
+        df = pd.DataFrame([
+            {"Fecha Laboral": "2026-05-01", "CU": "1", "Nombre Cliente": "A", "Producto": "Spot", "Moneda": "USD", "Tipo Ope": "Compra", "Volumen USD": 100, "Spread": 10, "Canal": "MD", "Ticket": "T1", "Trader": "Mesa"},
+            {"Fecha Laboral": "2026-05-01", "CU": "2", "Nombre Cliente": "B", "Producto": "Spot", "Moneda": "USD", "Tipo Ope": "Compra", "Volumen USD": 100, "Spread": 10, "Canal": "CE", "Ticket": "T2", "Trader": "Mesa"},
+        ])
+        result = clean.normalize(
+            IngestResult(df, "empresa.csv", row_count=len(df)),
+            schema_hint="empresa_corporativa",
+            selected_channels=["electronico"],
+        )
+
+        self.assertEqual(1, result.row_count)
+        self.assertEqual("0000000002", result.df["cu"].iloc[0])
+        self.assertEqual("Canal electrónico", result.df["canal"].iloc[0])
+        self.assertEqual(["electronico"], result.meta["selected_channels"])
+
+    def test_inmobiliaria_uses_project_name_when_group_is_zero(self) -> None:
+        source = _real_estate_df()
+        source.loc[0, "GRUPO ECONOMICO"] = "0"
+        result = clean.normalize(
+            IngestResult(source, "inmobiliaria.csv", row_count=len(source))
+        )
+
+        row = result.df.iloc[0]
+        self.assertEqual("Proyecto Inmobiliario Uno S.A.C.", row["nombre_cliente"])
+        self.assertEqual("Proyecto Inmobiliario Uno S.A.C.", row["cliente_legal"])
 
     def test_forced_wrong_schema_fails_clearly(self) -> None:
         with self.assertRaisesRegex(ValueError, "Banca Negocio"):

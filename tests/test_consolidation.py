@@ -60,7 +60,9 @@ def test_consolidates_multiple_portfolios_into_one_workbook():
     assert consolidated.columns[:2].tolist() == [
         "tipo_cartera", "archivo_origen"
     ]
-    assert set(consolidated["tipo_cartera"]) == {"Empresa", "Corpo"}
+    assert set(consolidated["tipo_cartera"]) == {
+        "Banca Empresa", "Banca Corporativa"
+    }
     assert set(consolidated["cu"].astype(str).str.zfill(10)) == {
         "0000000123", "0000000456", "0000000789"
     }
@@ -135,14 +137,31 @@ def test_real_estate_remains_a_separate_portfolio_when_consolidated():
 
     assert result.rows == 2
     assert set(consolidated["tipo_cartera"]) == {
-        "Banca Negocio", "Real Estate"
+        "Banca Negocio", "Banca Inmobiliaria"
     }
     regular_row = consolidated[
         consolidated["tipo_cartera"] == "Banca Negocio"
     ].iloc[0]
     real_estate_row = consolidated[
-        consolidated["tipo_cartera"] == "Real Estate"
+        consolidated["tipo_cartera"] == "Banca Inmobiliaria"
     ].iloc[0]
     assert regular_row["nombre_cliente"] == "Proyecto Inmobiliario Uno S.A.C."
     assert real_estate_row["nombre_cliente"] == "Grupo Inmobiliario Demo"
     assert real_estate_row["cliente_legal"] == "Proyecto Inmobiliario Dos S.A.C."
+
+
+def test_consolidation_processes_only_selected_channels():
+    content = _detail_bytes([
+        ["2026-07-01", "123", "Mesa", "Spot", "USD", "Compra", 100_000, 12, "MD", "T-1", "Mesa A"],
+        ["2026-07-02", "456", "Digital", "Spot", "USD", "Compra", 120_000, 11, "CE", "T-2", "Mesa A"],
+    ])
+
+    result = consolidate_operation_files(
+        [(content, "Detalle_Empresa.csv", "empresa", "auto")],
+        selected_channels=["electronico"],
+    )
+    consolidated = pd.read_excel(BytesIO(result.workbook), sheet_name="Consolidado")
+
+    assert result.rows == 1
+    assert consolidated.iloc[0]["nombre_cliente"] == "Digital"
+    assert consolidated.iloc[0]["canal"] == "Canal electrónico"

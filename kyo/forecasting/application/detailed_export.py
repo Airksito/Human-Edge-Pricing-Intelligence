@@ -15,7 +15,7 @@ from kyo.forecasting.application.service import FEATURES
 
 
 EXPORT_COLUMNS = [
-    "fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real",
+    "fecha", "dia_semana", "cu", "nombre_cliente", "canal", "operacion_real",
     "direccion_esperada", "producto_esperado", "monto_estimado_usd",
     *FEATURES,
     "prob_logreg", "prob_gradient_boosting", "prob_ensemble",
@@ -31,7 +31,7 @@ PROBABILITY_COLUMNS = {
 
 
 def prepare_detailed_export(detail: pd.DataFrame) -> pd.DataFrame:
-    """Completa las mismas 27 columnas del exportador autocontenido."""
+    """Completa las mismas 28 columnas del exportador autocontenido."""
     output = detail.copy()
     for column in EXPORT_COLUMNS:
         if column not in output:
@@ -57,13 +57,14 @@ def build_detailed_calendar_workbook(detail: pd.DataFrame) -> bytes:
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("Calendario")
     sheet.sheet_view.showGridLines = False
-    sheet.freeze_panes = "E2"
+    sheet.freeze_panes = "F2"
 
     widths = {
         "fecha": 13,
         "dia_semana": 13,
         "cu": 16,
         "nombre_cliente": 42,
+        "canal": 22,
         "operacion_real": 15,
         "direccion_esperada": 18,
         "producto_esperado": 18,

@@ -29,7 +29,7 @@
 - Primary API journey tested: inspect two heterogeneous CSV files, consolidate them and open the returned Excel.
 - Workbook verified with sheets `Consolidado` and `Resumen`.
 - Calendario verificado con un detalle (`.xlsx`) y con dos detalles independientes (`.zip` con dos Excel).
-- Los Excel de Calendario conservan las 27 columnas esperadas y una única hoja `Calendario`.
+- Los Excel de Calendario conservan las 28 columnas esperadas y una única hoja `Calendario`.
 - Browser drag-and-drop, selection controls, download click and browser console errors: not tested because browser rendering is unavailable.
 
 **Required fidelity surfaces**

@@ -169,10 +169,17 @@ async def retrain_quotes():
     # rolling features) vacías o con defaults.
     qdf = pd.DataFrame(captured).rename(columns={
         "fecha": "fecha_laboral", "cliente": "nombre_cliente",
-        "tipo": "tipo_ope", "tc": "usd_pen",
+        "tipo": "tipo_ope", "volumen_div": "volumen_div",
+        "tc_tr": "div_usd_tr", "rof_pen": "rof", "spread_source": "spread_source",
     })
+    from kyo.shared.domain.fx import currency_code
+    quote_currency = qdf.get("moneda", pd.Series("USD/PEN", index=qdf.index)).apply(currency_code)
+    client_tc = pd.to_numeric(qdf.get("tc"), errors="coerce")
+    qdf["usd_pen"] = client_tc.where(quote_currency.eq("USD"))
+    qdf["div_usd"] = client_tc.where(quote_currency.ne("USD"))
     canon = ["fecha_laboral", "cu", "nombre_cliente", "producto", "moneda",
-             "tipo_ope", "volumen_usd", "spread", "usd_pen", "canal", "trader"]
+             "tipo_ope", "volumen_usd", "volumen_div", "spread", "spread_source",
+             "rof", "usd_pen", "div_usd", "div_usd_tr", "canal", "trader"]
     qdf = qdf[[c for c in canon if c in qdf.columns]]
 
     book = app_state.clean
@@ -208,8 +215,16 @@ def _export_consolidated(rejected_only: bool = False) -> bytes:
             "moneda": r.get("moneda"),
             "tipo": r.get("tipo"),
             "volumen_usd": r.get("volumen_usd"),
+            "volumen_div": r.get("volumen_div"),
             "spread": r.get("spread"),
+            "spread_source": r.get("spread_source"),
             "tc": r.get("tc"),
+            "tc_tr": r.get("tc_tr"),
+            "usd_pen_reference": r.get("usd_pen_reference"),
+            "rof_pen": r.get("rof_pen"),
+            "quote_convention": r.get("quote_convention"),
+            "volume_basis": r.get("volume_basis"),
+            "quality_flags": r.get("quality_flags"),
             "estado": r.get("estado"),
             "trader": r.get("trader"),
             "canal": r.get("canal"),
@@ -230,8 +245,16 @@ def _export_consolidated(rejected_only: bool = False) -> bytes:
                 "moneda": q.get("pair"),
                 "tipo": q.get("tipo"),
                 "volumen_usd": q.get("volumeUSD"),
+                "volumen_div": q.get("volumeDIV"),
                 "spread": q.get("spreadQuoted"),
+                "spread_source": q.get("spreadSource"),
                 "tc": q.get("tc"),
+                "tc_tr": q.get("deskRate"),
+                "usd_pen_reference": q.get("usdPenReference"),
+                "rof_pen": q.get("rofPen"),
+                "quote_convention": q.get("quoteConvention"),
+                "volume_basis": q.get("volumeBasis"),
+                "quality_flags": q.get("qualityFlags"),
                 "estado": q.get("status") or "Aceptada",
                 "trader": q.get("trader"),
                 "canal": q.get("channel"),
@@ -244,7 +267,9 @@ def _export_consolidated(rejected_only: bool = False) -> bytes:
 
     fields = [
         "fecha", "cu", "cliente", "producto", "moneda", "tipo", "volumen_usd",
-        "spread", "tc", "estado", "trader", "canal", "motivo_rechazo",
+        "volumen_div", "spread", "spread_source", "tc", "tc_tr",
+        "usd_pen_reference", "rof_pen", "quote_convention", "volume_basis",
+        "quality_flags", "estado", "trader", "canal", "motivo_rechazo",
         "spread_competidor", "contraoferta", "notas", "source",
     ]
     buf = io.StringIO()

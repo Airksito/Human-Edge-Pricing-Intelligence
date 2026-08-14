@@ -8,6 +8,9 @@ function AggStats() {
   const clients = window.KYO.getVisibleClients ? window.KYO.getVisibleClients() : window.KYO.clients;
   const ops = window.KYO.getVisibleOperations ? window.KYO.getVisibleOperations() : (window.KYO.operations || []);
   const totalVol = clients.reduce((s, c) => s + c.stats.totalVolumeUSD, 0);
+  const totalRofPen = clients.reduce((sum, client) => sum + Number(
+    client.activity?.totalRofPen ?? client.activity?.totalRevenue ?? 0
+  ), 0);
   const spotOps = ops.filter(o => ["spot", "trading"].includes(String(o.producto || "").toLowerCase()) && Number.isFinite(Number(o.spread)));
   const activitySpotOps = clients.reduce((s, c) => s + (c.activity?.spotOps || 0), 0);
   const activitySpotSum = clients.reduce((s, c) => s + ((c.activity?.spreadAvg?.bps || 0) * (c.activity?.spotOps || 0)), 0);
@@ -16,8 +19,9 @@ function AggStats() {
     : (activitySpotOps ? +(activitySpotSum / activitySpotOps).toFixed(1) : 0);
   const totalTx = clients.reduce((s, c) => s + c.stats.totalTransactions, 0);
   return (
-    <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 18, padding: "20px 24px" }}>
+    <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 18, padding: "20px 24px" }}>
       <Stat label="Volumen total gestionado" value={fmt.usd(totalVol)} sub="acumulado histórico" />
+      <Stat label="ROF total" value={fmt.sol(totalRofPen)} sub="detalle solizado · PEN" color="var(--green-700)" />
       <Stat label="Spot promedio aceptado" value={spotAvg + " bps"} sub={(spotOps.length || activitySpotOps) ? (spotOps.length || activitySpotOps) + " operaciones Spot" : "sin operaciones Spot"} />
       <Stat label="Transacciones totales" value={totalTx.toLocaleString()} sub={clients.length + " clientes activos"} />
     </div>

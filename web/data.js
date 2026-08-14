@@ -225,12 +225,16 @@
       const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
       const active = rng() < freq;
       const ops = active ? 1 + Math.floor(rng() * 6) : 0;
+      const monthVolume = active ? Math.round(c.vol * (0.5 + rng())) : 0;
+      const monthSpread = active ? +clamp(st.avgAcceptedSpread + (rng() - .5) * 6, 1, 2000).toFixed(1) : null;
       if (active) lastActiveIdx = 11 - i;
       monthly.push({
         month: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"),
         label: labels[d.getMonth()],
         active, ops,
-        volumeUsd: active ? Math.round(c.vol * (0.5 + rng())) : 0,
+        volumeUsd: monthVolume,
+        rofPen: active ? Math.round(monthVolume * monthSpread / 10000) : 0,
+        spreadAvgBps: monthSpread,
       });
     }
     const monthsSince = lastActiveIdx < 0 ? 12 : 11 - lastActiveIdx;
@@ -240,8 +244,32 @@
     const sMax = st.spreadThreshold + 2 + rng() * 4;
     const volumeUsd = st.totalVolumeUSD;
     const risk = monthsSince >= 2 && monthly.slice(0, 8).filter(m => m.active).length >= 4;
+    const byMonth = Object.fromEntries(monthly.map(row => [row.month, row]));
+    const annualMonthly = [];
+    for (const year of [today.getFullYear() - 1, today.getFullYear()]) {
+      for (let month = 1; month <= 12; month++) {
+        const key = year + "-" + String(month).padStart(2, "0");
+        const saved = byMonth[key];
+        const future = year === today.getFullYear() && month > today.getMonth() + 1;
+        const seed = (year * 17 + month * 31 + String(c.cu).length * 13) % 10;
+        const active = saved ? saved.active : !future && seed < Math.round(freq * 10);
+        annualMonthly.push(saved ? { ...saved, year, monthNumber: month } : {
+          month: key, year, monthNumber: month, label: labels[month - 1], active,
+          ops: active ? 1 + seed % 5 : 0,
+          volumeUsd: active ? Math.round(c.vol * (.55 + seed / 12)) : 0,
+          spreadAvgBps: active ? +clamp(st.avgAcceptedSpread + (seed - 4.5) * .7, 1, 2000).toFixed(1) : null,
+        });
+      }
+    }
+    annualMonthly.forEach(row => {
+      if (row.rofPen == null) row.rofPen = row.active
+        ? Math.round(Number(row.volumeUsd || 0) * Number(row.spreadAvgBps || 0) / 10000)
+        : 0;
+    });
     return {
       monthly,
+      annualMonthly,
+      comparisonYears: [today.getFullYear() - 1, today.getFullYear()],
       activeMonths12m: monthly.filter(m => m.active).length,
       operatedMonths: monthly.filter(m => m.active).map(m => m.month),
       totalOps: st.totalTransactions,
@@ -256,6 +284,8 @@
       volumePen: Math.round(volumeUsd * fxRef),
       marginUsd: Math.round(volumeUsd * st.avgAcceptedSpread / 10000),
       marginPen: Math.round(volumeUsd * st.avgAcceptedSpread / 10000 * fxRef),
+      totalRofPen: Math.round(volumeUsd * st.avgAcceptedSpread / 10000),
+      totalRevenue: Math.round(volumeUsd * st.avgAcceptedSpread / 10000),
       fx: fxRef,
       compraOps: Math.round(st.totalTransactions * 0.6),
       ventaOps: Math.round(st.totalTransactions * 0.4),
@@ -463,7 +493,69 @@
      Used wherever Human Edge shows a quote: the trader always sees BOTH the spread
      in bps and the TC it implies (≈ marks values derived with current spot). */
   const FX_PIP = 0.0001;
+  const FX_CURRENCIES = [
+    { currency: "USD", pair: "USD/PEN", quoteConvention: "pen_per_usd", label: "USD/PEN" },
+    { currency: "EUR", pair: "EUR/USD", quoteConvention: "usd_per_div", label: "EUR/USD · Euro" },
+    { currency: "GBP", pair: "GBP/USD", quoteConvention: "usd_per_div", label: "GBP/USD · Libra" },
+    { currency: "JPY", pair: "USD/JPY", quoteConvention: "div_per_usd", label: "USD/JPY · Yen" },
+    { currency: "CHF", pair: "USD/CHF", quoteConvention: "div_per_usd", label: "USD/CHF · Franco suizo" },
+    { currency: "BRL", pair: "USD/BRL", quoteConvention: "div_per_usd", label: "USD/BRL · Real" },
+    { currency: "CAD", pair: "USD/CAD", quoteConvention: "div_per_usd", label: "USD/CAD · Dólar canadiense" },
+    { currency: "AUD", pair: "AUD/USD", quoteConvention: "usd_per_div", label: "AUD/USD · Dólar australiano" },
+    { currency: "CLP", pair: "USD/CLP", quoteConvention: "div_per_usd", label: "USD/CLP · Peso chileno" },
+    { currency: "COP", pair: "USD/COP", quoteConvention: "div_per_usd", label: "USD/COP · Peso colombiano" },
+    { currency: "MXN", pair: "USD/MXN", quoteConvention: "div_per_usd", label: "USD/MXN · Peso mexicano" },
+    { currency: "CNY", pair: "USD/CNY", quoteConvention: "div_per_usd", label: "USD/CNY · Yuan" },
+  ];
   const fx = {
+    currencies: FX_CURRENCIES,
+    currency(value) {
+      const raw = String(value || "USD").toUpperCase();
+      return FX_CURRENCIES.find(item => item.currency === raw || item.pair === raw) || FX_CURRENCIES[0];
+    },
+    canonicalRate(displayRate, currency) {
+      const rate = Number(displayRate);
+      const item = fx.currency(currency);
+      if (!(rate > 0) || item.currency === "USD") return null;
+      return item.quoteConvention === "usd_per_div" ? rate : 1 / rate;
+    },
+    displayRate(canonicalRate, currency) {
+      const rate = Number(canonicalRate);
+      const item = fx.currency(currency);
+      if (!(rate > 0) || item.currency === "USD") return null;
+      return item.quoteConvention === "usd_per_div" ? rate : 1 / rate;
+    },
+    divisaQuote({ spreadBps, tipo, deskRate, usdPen, currency, volumeUSD, volumeDIV, volumeBasis = "USD" }) {
+      const desk = fx.canonicalRate(deskRate, currency);
+      const bps = Number(spreadBps), pen = Number(usdPen);
+      if (!(desk > 0) || !(bps >= 0) || !(pen > 0)) return null;
+      const margin = bps / (10000 * pen);
+      if (!(margin >= 0 && margin < 1)) return null;
+      const canonical = String(tipo || "").toLowerCase().startsWith("v")
+        ? desk / (1 - margin) : desk / (1 + margin);
+      let usd, div;
+      if (String(volumeBasis).toUpperCase() === "DIV") {
+        div = Number(volumeDIV);
+        if (!(div > 0)) return null;
+        usd = div * canonical;
+      } else {
+        usd = Number(volumeUSD);
+        if (!(usd > 0)) return null;
+        div = usd / canonical;
+      }
+      return {
+        clientRate: fx.displayRate(canonical, currency),
+        clientRateCanonical: canonical, volumeUSD: usd, volumeDIV: div,
+        rofPen: usd * bps / 10000,
+      };
+    },
+    divisaSpreadBps({ clientRate, deskRate, usdPen, currency }) {
+      const client = fx.canonicalRate(clientRate, currency);
+      const desk = fx.canonicalRate(deskRate, currency);
+      const pen = Number(usdPen);
+      if (!(client > 0) || !(desk > 0) || !(pen > 0)) return null;
+      return Math.abs(client - desk) / client * pen * 10000;
+    },
     spot() {
       const live = window.KYO && window.KYO.liveSpot;
       return Number(live) > 0 ? Number(live) : market.spot;
@@ -491,6 +583,28 @@
       const tc = Number(payload.tc);
       const hasSpread = Number.isFinite(spread) && spread !== 0;
       const hasTc = Number.isFinite(tc) && tc > 0;
+      const quoteCurrency = fx.currency(payload.moneda);
+      const isDivisaQuote = String(payload.producto || "Spot").toLowerCase() === "spot"
+        && quoteCurrency.currency !== "USD";
+      if (isDivisaQuote) {
+        if (!hasTc && hasSpread) {
+          const quote = fx.divisaQuote({
+            spreadBps: spread, tipo, deskRate: payload.tc_tr,
+            usdPen: payload.usd_pen_reference, currency: quoteCurrency.currency,
+            volumeUSD: payload.volumen_usd, volumeDIV: payload.volumen_div,
+            volumeBasis: payload.volume_basis,
+          });
+          if (quote?.clientRate) payload.tc = quote.clientRate;
+        }
+        if (hasTc && !hasSpread) {
+          const implied = fx.divisaSpreadBps({
+            clientRate: tc, deskRate: payload.tc_tr,
+            usdPen: payload.usd_pen_reference, currency: quoteCurrency.currency,
+          });
+          if (implied != null) payload.spread = implied;
+        }
+        return payload;
+      }
       if (!hasTc && hasSpread) {
         const implied = fx.impliedTc(spread, tipo);
         if (implied) payload.tc = +implied.toFixed(4);
@@ -542,7 +656,7 @@
       { key: "level3", label: "Nivel 3" },
       { key: "ejecutivo", label: "Ejecutivo" },
     ],
-    "Real Estate": [
+    "Banca Inmobiliaria": [
       { key: "trader", label: "Trader / Sectorista" },
       { key: "grupo_economico", label: "Grupo Económico" },
       { key: "cliente_legal", label: "Cliente / Proyecto" },
@@ -592,15 +706,27 @@
       : makeProfileId();
   }
 
+  function canonicalBankProfileName(value) {
+    const original = String(value || "").trim();
+    const normalized = original.normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[_-]+/g, " ");
+    if ([
+      "real estate", "banca real estate", "banca negocio real estate",
+      "inmobiliaria", "banca inmobiliaria", "banca negocio inmobiliaria",
+    ].includes(normalized)) return "Banca Inmobiliaria";
+    return original;
+  }
+
   function loadUserProfile() {
     try {
       const raw = localStorage.getItem("kyo_user_profile");
       if (!raw) return { ...DEFAULT_USER, profileId: makeProfileId() };
       const parsed = JSON.parse(raw);
       const profileId = normalizedProfileId(parsed.profileId);
-      const migrated = { ...DEFAULT_USER, ...parsed, profileId, email: String(parsed.email || "").trim() };
-      if (parsed.profileId !== profileId || parsed.email == null) {
-        localStorage.setItem("kyo_user_profile", JSON.stringify({ ...parsed, profileId, email: migrated.email }));
+      const team = canonicalBankProfileName(parsed.team || parsed.desk || DEFAULT_USER.team);
+      const migrated = { ...DEFAULT_USER, ...parsed, profileId, email: String(parsed.email || "").trim(), team, desk: team };
+      if (parsed.profileId !== profileId || parsed.email == null || parsed.team !== team || parsed.desk !== team) {
+        localStorage.setItem("kyo_user_profile", JSON.stringify({ ...parsed, profileId, email: migrated.email, team, desk: team }));
       }
       return migrated;
     } catch (_) {
@@ -610,7 +736,7 @@
 
   function saveUserProfile(next) {
     const position = next?.position || next?.role || DEFAULT_USER.position;
-    const team = next?.team || next?.desk || DEFAULT_USER.team;
+    const team = canonicalBankProfileName(next?.team || next?.desk || DEFAULT_USER.team);
     const fallbackTrader = TRADERS[0] || "";
     const portfolio = next?.portfolioName != null ? next.portfolioName : next?.traderName;
     const allBooks = portfolio === "__all__";
@@ -712,7 +838,7 @@
   }
 
   function getBankHierarchyConfig(team) {
-    const selectedTeam = team || window.KYO?.user?.team || window.KYO?.user?.desk || DEFAULT_USER.team;
+    const selectedTeam = canonicalBankProfileName(team || window.KYO?.user?.team || window.KYO?.user?.desk || DEFAULT_USER.team);
     return BANK_HIERARCHY_CONFIG[selectedTeam] || BANK_HIERARCHY_CONFIG["Banca Empresa"];
   }
 
@@ -904,6 +1030,31 @@
     return { value: Math.max(inc, Math.round(ticket / inc) * inc), basis };
   }
 
+  /* Detección compartida de Banca Inmobiliaria. Acepta nombres históricos y
+     guarda el usuario como el schema del archivo para que las vistas no
+     dependan de una coincidencia literal ni de recargar después del upload. */
+  function isRealEstateProfile(profile) {
+    const values = profile != null
+      ? [profile]
+      : [
+        window.KYO?.user?.team,
+        window.KYO?.user?.desk,
+        window.KYO?.dataMeta?.effective_schema,
+        window.KYO?.dataMeta?.detected_schema,
+        window.KYO?.dataMeta?.requested_schema,
+      ];
+    return values.some(value => {
+      const normalized = String(value || "").normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/[_-]+/g, " ");
+      return normalized === "real estate"
+        || normalized === "banca real estate"
+        || normalized === "banca negocio real estate"
+        || normalized === "inmobiliaria"
+        || normalized === "banca inmobiliaria"
+        || normalized === "banca negocio inmobiliaria";
+    });
+  }
+
   /* SQLite quote row (/api/quotes) → shape used everywhere c.quotes is read
      (QuotesTable, "Últimas cotizaciones", strip chart). Keeps `fecha` as the
      raw ISO timestamp so fmt.date() can parse it. */
@@ -917,8 +1068,15 @@
       product: row.producto || "Spot", pair: row.moneda || "USD/PEN",
       tipo: tipoRaw.startsWith("v") ? "Venta" : "Compra",
       volumeUSD: Number(row.volumen_usd) || 0,
+      volumeDIV: Number(row.volumen_div) || 0,
       spreadQuoted: spread,
       tc: row.tc != null && row.tc !== "" ? Number(row.tc) : null,
+      deskRate: row.tc_tr != null && row.tc_tr !== "" ? Number(row.tc_tr) : null,
+      usdPenReference: row.usd_pen_reference != null ? Number(row.usd_pen_reference) : null,
+      rofPen: row.rof_pen != null ? Number(row.rof_pen) : null,
+      spreadSource: row.spread_source != null ? Number(row.spread_source) : null,
+      quoteConvention: row.quote_convention || null,
+      volumeBasis: row.volume_basis || "USD", qualityFlags: row.quality_flags || "",
       accepted,
       counteroffer: row.contraoferta != null && row.contraoferta !== "",
       counterSpread: row.contraoferta != null && row.contraoferta !== "" ? Number(row.contraoferta) : null,
@@ -1818,6 +1976,29 @@
     return detail;
   }
 
+  /* Estado comercial binario. Una operación del detalle fue concretada y por
+     ello es Aceptada; Rechazada exige un estado o booleano explícito. */
+  function quoteStatus(row) {
+    const explicit = String(row?.status || row?.estado || "").trim().toLowerCase();
+    if (explicit.startsWith("ejecut") || explicit.startsWith("operad")) return "Aceptada";
+    if (explicit.startsWith("acept")) return "Aceptada";
+    if (explicit.startsWith("rech")) return "Rechazada";
+    if (explicit.startsWith("negoc")) return "Negociada";
+    if (explicit.startsWith("pend")) return "Pendiente";
+    if (["operation", "execution", "executed"].includes(String(row?.recordType || row?.record_type || "").toLowerCase())) return "Aceptada";
+    if (Object.prototype.hasOwnProperty.call(row || {}, "accepted") && typeof row.accepted === "boolean") {
+      return row.accepted ? "Aceptada" : "Rechazada";
+    }
+    return "Pendiente";
+  }
+
+  function agendaCanonicalDirection(value) {
+    const normalized = String(value == null ? "" : value).trim().toLowerCase().replace(/[\s_\-/]+/g, " ");
+    const compact = normalized.replace(/\s/g, "");
+    if (["v", "venta", "sell", "sale"].includes(compact) || normalized.startsWith("venta ")) return "Venta";
+    return "Compra";
+  }
+
   async function loadAgendaItems(filters = {}) {
     const date = filters.date ? String(filters.date).slice(0, 10) : "";
     const query = {
@@ -1840,6 +2021,7 @@
   async function createAgendaItem(item = {}, options = {}) {
     const body = { ...item, ownerId: agendaOwnerId(item.ownerId || options.ownerId) };
     if (Object.prototype.hasOwnProperty.call(body, "cu") && body.cu != null) body.cu = String(body.cu);
+    if (Object.prototype.hasOwnProperty.call(body, "direction")) body.direction = agendaCanonicalDirection(body.direction);
     const data = await agendaJsonRequest("/api/agenda/items", { method: "POST", body, signal: options.signal });
     return agendaMutationDone(data);
   }
@@ -1849,6 +2031,7 @@
     if (!itemId) throw new Error("Falta el identificador del compromiso.");
     const body = { ...changes, ownerId: agendaOwnerId(changes.ownerId || options.ownerId) };
     if (Object.prototype.hasOwnProperty.call(body, "cu") && body.cu != null) body.cu = String(body.cu);
+    if (Object.prototype.hasOwnProperty.call(body, "direction")) body.direction = agendaCanonicalDirection(body.direction);
     const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId), { method: "PATCH", body, signal: options.signal });
     return agendaMutationDone(data);
   }
@@ -1856,7 +2039,14 @@
   async function cancelAgendaItem(id, options = {}) {
     const itemId = String(id || "").trim();
     if (!itemId) throw new Error("Falta el identificador del compromiso.");
-    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { method: "DELETE", signal: options.signal });
+    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + agendaQuery({ ownerId: agendaOwnerId(options.ownerId), scope: options.scope || "occurrence" }), { method: "DELETE", signal: options.signal });
+    return agendaMutationDone(data);
+  }
+
+  async function stopAgendaRecurrence(id, options = {}) {
+    const itemId = String(id || "").trim();
+    if (!itemId) throw new Error("Falta el identificador del compromiso.");
+    const data = await agendaJsonRequest("/api/agenda/items/" + encodeURIComponent(itemId) + "/recurrence" + agendaQuery({ ownerId: agendaOwnerId(options.ownerId) }), { method: "DELETE", signal: options.signal });
     return agendaMutationDone(data);
   }
 
@@ -1953,16 +2143,17 @@
     generateTracker, exportClientProfile, exportPricing,
     generateClientReminders,
     saveUserProfile, hasUserProfile, logoutUser, initials, agendaOwner,
+    canonicalBankProfileName,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
-    dbQuoteToClientQuote, syncClientQuotes,
+    dbQuoteToClientQuote, syncClientQuotes, quoteStatus,
     clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,
     currentEjecutivoName, setActiveEjecutivo, getEjecutivoOptions, getCarteraCatalog, clientCartera,
     getBankHierarchyConfig, currentHierarchyFilters, getHierarchyOptions, setActiveHierarchyFilter,
     loadFeatured, getVisibleFeatured, loadFeaturedCalendar, getVisibleFeaturedCalendar, loadClientCalendar,
-    simulatePricingBatch, typicalTicket,
-    loadAgendaItems, loadAgendaItem, createAgendaItem, updateAgendaItem, cancelAgendaItem,
+    simulatePricingBatch, typicalTicket, isRealEstateProfile,
+    loadAgendaItems, loadAgendaItem, createAgendaItem, updateAgendaItem, cancelAgendaItem, stopAgendaRecurrence,
     addAgendaInteraction, loadAgendaContacts, saveAgendaContact, deleteAgendaContact,
     exportAgendaIcs, loadAgendaCounts,
     getSavedCalendarViews, saveCalendarView, deleteCalendarView, exportCalendar,

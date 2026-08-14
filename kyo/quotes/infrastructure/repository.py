@@ -11,15 +11,22 @@ COLUMNS = [
     "id", "fecha", "cu", "cliente", "producto", "moneda", "tipo",
     "volumen_usd", "spread", "tc", "estado", "trader", "canal",
     "motivo_rechazo", "spread_competidor", "contraoferta", "notas",
+    "volumen_div", "tc_tr", "usd_pen_reference", "rof_pen", "spread_source",
+    "quote_convention", "volume_basis", "quality_flags",
     "sim_meta", "source", "created_at", "updated_at",
 ]
 # Subset returned by the list endpoint — omits detail-only fields loaded lazily.
 SLIM_COLUMNS = [
     "id", "fecha", "cu", "cliente", "producto", "moneda", "tipo",
     "volumen_usd", "spread", "tc", "estado", "trader", "source",
+    "volumen_div", "tc_tr", "usd_pen_reference", "rof_pen", "spread_source",
+    "quote_convention", "volume_basis", "quality_flags",
 ]
-_FILTERABLE  = {"cu", "trader", "estado", "producto", "source"}
-_NUMERIC     = {"volumen_usd", "spread", "tc", "spread_competidor", "contraoferta"}
+_FILTERABLE  = {"cu", "trader", "estado", "producto", "moneda", "source"}
+_NUMERIC     = {
+    "volumen_usd", "spread", "tc", "spread_competidor", "contraoferta",
+    "volumen_div", "tc_tr", "usd_pen_reference", "rof_pen", "spread_source",
+}
 
 
 def _now() -> str:

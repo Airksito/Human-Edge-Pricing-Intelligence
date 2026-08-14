@@ -17,6 +17,8 @@ LIMA = ZoneInfo("America/Lima")
 
 KINDS = {"promised_operation", "follow_up", "meeting"}
 STATUSES = {"pending", "completed", "cancelled"}
+RECURRENCE_FREQUENCIES = {"daily", "weekly", "monthly", "yearly"}
+RECURRENCE_ENDS = {"never", "date"}
 CONTACT_STATES = {
     "required", "contacted", "no_answer", "rescheduled",
     "promise_confirmed", "will_not_operate",
@@ -26,7 +28,7 @@ OUTCOMES = {
     "promise_confirmed", "will_not_operate",
 }
 CONTACT_SCOPES = {"client", "bank"}
-DIRECTIONS = {"Compra", "Venta", "compra", "venta", "buy", "sell"}
+DIRECTIONS = {"Compra", "Venta"}
 
 EMAIL_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
@@ -111,6 +113,25 @@ def clean_enum(value, *, field: str, allowed: set[str], required: bool = False):
     return text
 
 
+def clean_direction(value):
+    """Normaliza variantes históricas al contrato público Compra/Venta.
+
+    Algunos archivos y cotizaciones guardan mayúsculas, códigos C/V o
+    BUY/SELL. El selector solo presenta dos opciones y el valor persistido debe
+    coincidir exactamente con una de ellas.
+    """
+    text = clean_text(value, field="direction", max_length=40)
+    if text is None:
+        return None
+    normalized = re.sub(r"[\s_\-/]+", " ", text).strip().casefold()
+    compact = normalized.replace(" ", "")
+    if compact in {"c", "compra", "buy", "purchase"} or normalized.startswith("compra "):
+        return "Compra"
+    if compact in {"v", "venta", "sell", "sale"} or normalized.startswith("venta "):
+        return "Venta"
+    raise ValidationError("direction invalido; use Compra o Venta")
+
+
 def clean_bool(value, *, field: str, default=None):
     if value is None:
         return default
@@ -131,6 +152,18 @@ def clean_number(value, *, field: str, minimum: float = 0):
     if not math.isfinite(number) or number < minimum:
         raise ValidationError(f"{field} debe ser finito y mayor o igual a {minimum:g}")
     return number
+
+
+def clean_integer(
+    value, *, field: str, minimum: int = 0, maximum: int | None = None
+) -> int:
+    number = clean_number(value, field=field, minimum=minimum)
+    if number is None or not float(number).is_integer():
+        raise ValidationError(f"{field} debe ser un entero")
+    result = int(number)
+    if maximum is not None and result > maximum:
+        raise ValidationError(f"{field} debe ser menor o igual a {maximum}")
+    return result
 
 
 def clean_email(value, *, field: str = "email"):
@@ -155,6 +188,62 @@ def _json_object(value, *, field: str):
     if not isinstance(value, dict):
         raise ValidationError(f"{field} debe ser un objeto")
     return value
+
+
+def normalize_recurrence(value, *, scheduled_date: str) -> dict | None:
+    """Valida una regla simple compatible con la UI y con RRULE/Outlook.
+
+    Los días usan la convención ISO/Python: lunes=0, domingo=6.
+    """
+    if value in (None, ""):
+        return None
+    if not isinstance(value, dict):
+        raise ValidationError("recurrence debe ser un objeto")
+    frequency = clean_text(
+        value.get("frequency"), field="recurrence.frequency", max_length=20
+    )
+    if not frequency or frequency == "none":
+        return None
+    if frequency not in RECURRENCE_FREQUENCIES:
+        raise ValidationError(
+            "recurrence.frequency invalido; use daily, weekly, monthly o yearly"
+        )
+    interval = clean_integer(
+        value.get("interval", 1), field="recurrence.interval", minimum=1, maximum=365
+    )
+    end = clean_text(value.get("end") or "never", field="recurrence.end", max_length=20)
+    if end not in RECURRENCE_ENDS:
+        raise ValidationError("recurrence.end invalido; use never o date")
+    until = clean_date(value.get("until"), field="recurrence.until") if end == "date" else None
+    if end == "date" and not until:
+        raise ValidationError("recurrence.until es requerido cuando recurrence.end es date")
+    if until and until < scheduled_date:
+        raise ValidationError("recurrence.until no puede ser anterior a scheduledDate")
+
+    weekdays: list[int] = []
+    if frequency == "weekly":
+        raw_days = value.get("weekdays")
+        if raw_days is None:
+            raw_days = [date.fromisoformat(scheduled_date).weekday()]
+        if not isinstance(raw_days, list):
+            raise ValidationError("recurrence.weekdays debe ser una lista")
+        for raw in raw_days:
+            day = clean_integer(
+                raw, field="recurrence.weekdays", minimum=0, maximum=6
+            )
+            if day not in weekdays:
+                weekdays.append(day)
+        if not weekdays:
+            raise ValidationError("recurrence.weekdays requiere al menos un día")
+        weekdays.sort()
+
+    return {
+        "frequency": frequency,
+        "interval": interval,
+        "weekdays": weekdays,
+        "end": end,
+        "until": until,
+    }
 
 
 def normalize_participant(data: dict) -> dict:
@@ -201,9 +290,7 @@ def normalize_item_create(data: dict) -> tuple[dict, list[dict]]:
         verb = "Operacion prometida" if kind == "promised_operation" else "Contactar"
         title = f"{verb}: {client_name}"
 
-    direction = clean_text(data.get("direction"), field="direction", max_length=40)
-    if direction and direction not in DIRECTIONS:
-        raise ValidationError("direction invalido; use Compra o Venta")
+    direction = clean_direction(data.get("direction"))
 
     row = {
         "owner_id": owner_id,
@@ -246,6 +333,9 @@ def normalize_item_create(data: dict) -> tuple[dict, list[dict]]:
             data.get("graphTransactionId"), field="graphTransactionId", max_length=500
         ),
         "sync_status": clean_text(data.get("syncStatus"), field="syncStatus", max_length=80),
+        "recurrence_rule": normalize_recurrence(
+            data.get("recurrence"), scheduled_date=scheduled_date
+        ),
     }
     participants = data.get("participants") or []
     if not isinstance(participants, list):
@@ -292,10 +382,7 @@ def normalize_item_patch(data: dict) -> tuple[str, dict, list[dict] | None]:
         if public in data:
             changes[stored] = cleaner(data[public])
     if "direction" in data:
-        direction = clean_text(data.get("direction"), field="direction", max_length=40)
-        if direction and direction not in DIRECTIONS:
-            raise ValidationError("direction invalido; use Compra o Venta")
-        changes["direction"] = direction
+        changes["direction"] = clean_direction(data.get("direction"))
     participants = None
     if "participants" in data:
         raw = data.get("participants")

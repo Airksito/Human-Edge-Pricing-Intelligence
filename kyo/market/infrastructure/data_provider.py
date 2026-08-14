@@ -69,6 +69,17 @@ SUPPORTED_PAIRS = {
     "EUR/PEN": {"base": "EUR", "quote": "PEN", "label": "Euro", "symbol": "EUR/PEN"},
     "JPY/PEN": {"base": "JPY", "quote": "PEN", "label": "Yen japonés", "symbol": "JPY/PEN"},
     "GBP/PEN": {"base": "GBP", "quote": "PEN", "label": "Libra esterlina", "symbol": "GBP/PEN"},
+    "EUR/USD": {"base": "EUR", "quote": "USD", "label": "Euro", "symbol": "EUR/USD"},
+    "GBP/USD": {"base": "GBP", "quote": "USD", "label": "Libra esterlina", "symbol": "GBP/USD"},
+    "AUD/USD": {"base": "AUD", "quote": "USD", "label": "Dólar australiano", "symbol": "AUD/USD"},
+    "USD/JPY": {"base": "USD", "quote": "JPY", "label": "Yen japonés", "symbol": "USD/JPY"},
+    "USD/CHF": {"base": "USD", "quote": "CHF", "label": "Franco suizo", "symbol": "USD/CHF"},
+    "USD/BRL": {"base": "USD", "quote": "BRL", "label": "Real brasileño", "symbol": "USD/BRL"},
+    "USD/CAD": {"base": "USD", "quote": "CAD", "label": "Dólar canadiense", "symbol": "USD/CAD"},
+    "USD/CLP": {"base": "USD", "quote": "CLP", "label": "Peso chileno", "symbol": "USD/CLP"},
+    "USD/COP": {"base": "USD", "quote": "COP", "label": "Peso colombiano", "symbol": "USD/COP"},
+    "USD/MXN": {"base": "USD", "quote": "MXN", "label": "Peso mexicano", "symbol": "USD/MXN"},
+    "USD/CNY": {"base": "USD", "quote": "CNY", "label": "Yuan chino", "symbol": "USD/CNY"},
 }
 
 _CACHE: dict[str, tuple[float, dict]] = {}
@@ -236,11 +247,12 @@ def fetch_currency_api_spot(pair: str) -> float | None:
     if not rates:
         return None
     base = cfg["base"].lower()
-    pen = rates.get("pen")
-    x = 1.0 if base == "usd" else rates.get(base)
-    if not pen or not x:
+    quote = cfg["quote"].lower()
+    base_rate = 1.0 if base == "usd" else rates.get(base)
+    quote_rate = 1.0 if quote == "usd" else rates.get(quote)
+    if not base_rate or not quote_rate:
         return None
-    spot = pen / x
+    spot = quote_rate / base_rate
     return spot if spot > 0 else None
 
 
@@ -411,6 +423,7 @@ def compute_dxy(rates: dict):
 
 
 _CDN_CACHE: dict = {}
+_LAST_VALID_SPOT: dict[str, dict] = {}
 
 
 def _currency_api_rates(date: str = "latest"):
@@ -445,15 +458,47 @@ def _pair_day_change(pair: str):
         prev = None
     if not prev:
         return None
-    base = SUPPORTED_PAIRS.get(pair, {}).get("base", "").lower()
+    cfg = SUPPORTED_PAIRS.get(pair, {})
+    base = cfg.get("base", "").lower()
+    quote = cfg.get("quote", "").lower()
 
     def cross(r):
-        pen = r.get("pen")
-        x = 1.0 if base == "usd" else r.get(base)
-        return (pen / x) if (pen and x) else None
+        b = 1.0 if base == "usd" else r.get(base)
+        q = 1.0 if quote == "usd" else r.get(quote)
+        return (q / b) if (q and b) else None
 
     t, p = cross(today), cross(prev)
     return round((t - p) / p * 100, 2) if (t and p) else None
+
+
+def get_spot_quote(pair: str) -> dict:
+    """Referencia real vigente o último valor real en caché, nunca sintético."""
+    normalized = normalize_pair(pair)
+    if normalized is None:
+        return {"pair": str(pair), "rate": None, "source": None, "stale": False}
+    rate = None
+    source = None
+    # Igual que el Spot local, USD/PEN usa Kambista como referencia primaria.
+    if normalized == "USD/PEN":
+        houses = get_peru_fx_houses()
+        rows = houses.get("houses") or []
+        if rows:
+            rate = float(rows[0]["mid"])
+            source = f"{rows[0]['name']} compra/venta"
+    if rate is None:
+        rate = fetch_currency_api_spot(normalized)
+        source = "currency-api (CDN)" if rate is not None else None
+    if rate is not None:
+        result = {
+            "pair": normalized, "rate": float(rate), "source": source,
+            "stale": False, "lastUpdated": _lima_iso(),
+        }
+        _LAST_VALID_SPOT[normalized] = result
+        return dict(result)
+    cached = _LAST_VALID_SPOT.get(normalized)
+    if cached:
+        return {**cached, "stale": True, "source": f"{cached['source']} · caché"}
+    return {"pair": normalized, "rate": None, "source": None, "stale": False}
 
 
 def fx_change_pct() -> dict:

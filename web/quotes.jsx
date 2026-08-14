@@ -20,8 +20,15 @@ function mapDbQuote(row) {
     pair: row.moneda || "USD/PEN",
     tipo: normalizeQuoteTipo(row.tipo || "Compra"),
     volumeUSD: Number(row.volumen_usd) || 0,
+    volumeDIV: Number(row.volumen_div) || 0,
     spreadQuoted: row.spread != null && row.spread !== "" ? Number(row.spread) : null,
     tc: row.tc != null && row.tc !== "" ? Number(row.tc) : null,
+    deskRate: row.tc_tr != null && row.tc_tr !== "" ? Number(row.tc_tr) : null,
+    usdPenReference: row.usd_pen_reference != null ? Number(row.usd_pen_reference) : null,
+    rofPen: row.rof_pen != null ? Number(row.rof_pen) : null,
+    spreadSource: row.spread_source != null ? Number(row.spread_source) : null,
+    quoteConvention: row.quote_convention || null,
+    volumeBasis: row.volume_basis || "USD", qualityFlags: row.quality_flags || "",
     trader: row.trader || "",
     status: row.estado || "Pendiente",
     cu: row.cu || "",
@@ -85,7 +92,11 @@ function saveQuotesCache(quotes) {
 function quoteToCacheRow(x) {
   return {
     id: x.id, fecha: x.fecha, cu: x.cu, cliente: x.clientName, producto: x.product, moneda: x.pair,
-    tipo: x.tipo, volumen_usd: x.volumeUSD, spread: x.spreadQuoted, tc: x.tc, estado: x.status,
+    tipo: x.tipo, volumen_usd: x.volumeUSD, volumen_div: x.volumeDIV,
+    spread: x.spreadQuoted, spread_source: x.spreadSource, tc: x.tc, tc_tr: x.deskRate,
+    usd_pen_reference: x.usdPenReference, rof_pen: x.rofPen,
+    quote_convention: x.quoteConvention, volume_basis: x.volumeBasis,
+    quality_flags: x.qualityFlags, estado: x.status,
     trader: x.trader, source: x.source,
   };
 }
@@ -104,6 +115,7 @@ function QuotesView({ navigate, viewParams = {} }) {
   const [search, setSearch] = useStateQ("");
   const [filterClient, setFilterClient] = usePersistentState("quotes.filterClient", "");
   const [filterProduct, setFilterProduct] = usePersistentState("quotes.filterProduct", "");
+  const [filterCurrency, setFilterCurrency] = usePersistentState("quotes.filterCurrency", "");
   // Multi-select months: array of "YYYY-MM" strings
   const [filterMonths, setFilterMonths] = useStateQ([]);
   const [showMonthPicker, setShowMonthPicker] = useStateQ(false);
@@ -196,10 +208,11 @@ function QuotesView({ navigate, viewParams = {} }) {
     let r = quotes.filter(q => statusMatches(q, tab));
     if (search) {
       const s = search.toLowerCase();
-      r = r.filter(q => ((q.clientName || "") + q.id + (q.product || "") + (q.trader || "")).toLowerCase().includes(s));
+      r = r.filter(q => ((q.clientName || "") + q.id + (q.product || "") + (q.pair || "") + (q.trader || "")).toLowerCase().includes(s));
     }
     if (filterClient) r = r.filter(q => q.cu === filterClient);
     if (filterProduct) r = r.filter(q => q.product === filterProduct);
+    if (filterCurrency) r = r.filter(q => q.pair === filterCurrency);
     if (filterMonths.length) {
       r = r.filter(q => {
         const f = q.fecha || q.date || "";
@@ -208,7 +221,7 @@ function QuotesView({ navigate, viewParams = {} }) {
       });
     }
     return r;
-  }, [quotes, tab, search, filterClient, filterProduct, filterMonths]);
+  }, [quotes, tab, search, filterClient, filterProduct, filterCurrency, filterMonths]);
 
   const updateStatus = useCbQ(async (q, newStatus) => {
     if (q.persisted) {
@@ -480,6 +493,10 @@ function QuotesView({ navigate, viewParams = {} }) {
           <option value="">Todos los productos</option>
           {productOptions.map(p => <option key={p} value={p}>{p}</option>)}
         </select>
+        <select value={filterCurrency} onChange={e => { setFilterCurrency(e.target.value); setQPage(0); }} style={{ ...selStyle, width: "auto", height: 40 }}>
+          <option value="">Todas las monedas</option>
+          {[...new Set(quotes.map(q => q.pair).filter(Boolean))].sort().map(pair => <option key={pair} value={pair}>{pair}</option>)}
+        </select>
         {/* Multi-month picker */}
         <div style={{ position: "relative" }}>
           <button onClick={() => setShowMonthPicker(v => !v)} style={{
@@ -520,8 +537,8 @@ function QuotesView({ navigate, viewParams = {} }) {
             </div>
           )}
         </div>
-        {(filterMonths.length || filterClient || filterProduct || search) && (
-          <button onClick={() => { setFilterMonths([]); setFilterClient(""); setFilterProduct(""); setSearch(""); setQPage(0); }}
+        {(filterMonths.length || filterClient || filterProduct || filterCurrency || search) && (
+          <button onClick={() => { setFilterMonths([]); setFilterClient(""); setFilterProduct(""); setFilterCurrency(""); setSearch(""); setQPage(0); }}
             style={{ height: 40, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface-2)", fontSize: 12.5, fontWeight: 600, color: "var(--muted)" }}>
             Limpiar filtros
           </button>
@@ -530,9 +547,9 @@ function QuotesView({ navigate, viewParams = {} }) {
 
       {/* Table */}
       <div className="card" style={{ overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.25fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
-          {["Fecha", "Ticket", "Cliente", "Producto", "Tipo", "Volumen", "Spread · TC", "Trader", "Origen", "Estado", ""].map((h, i) => (
-            <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i === 5 || i === 6 ? "right" : i === 10 ? "center" : "left" }}>{h}</span>
+        <div style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.15fr 0.72fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", padding: "12px 20px", borderBottom: "1px solid var(--line)", background: "var(--surface-2)", gap: 8 }}>
+          {["Fecha", "Ticket", "Cliente", "CU", "Producto · Par", "Tipo", "Volumen · ROF", "Spread · TC / TR", "Trader", "Origen", "Estado", ""].map((h, i) => (
+            <span key={i} className="eyebrow" style={{ fontSize: 10.5, textAlign: i === 6 || i === 7 ? "right" : i === 11 ? "center" : "left" }}>{h}</span>
           ))}
         </div>
         {filtered.length === 0 ? (
@@ -542,20 +559,28 @@ function QuotesView({ navigate, viewParams = {} }) {
         ) : filtered.slice(qPage * Q_PAGE_SIZE, (qPage + 1) * Q_PAGE_SIZE).map((q, i) => {
           const src = Q_SOURCE_STYLE[q.source] || (q.persisted ? Q_SOURCE_STYLE.manual : Q_SOURCE_STYLE.excel);
           return (
-            <div key={q.id + ":" + i} style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.25fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", alignItems: "center", padding: "12px 20px", gap: 8, borderBottom: i < Math.min(filtered.length, Q_PAGE_SIZE) - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s" }}
+            <div key={q.id + ":" + i} style={{ display: "grid", gridTemplateColumns: "96px 0.55fr 1.15fr 0.72fr 0.75fr 0.5fr 0.65fr 0.75fr 0.6fr 0.45fr 0.8fr 76px", alignItems: "center", padding: "12px 20px", gap: 8, borderBottom: i < Math.min(filtered.length, Q_PAGE_SIZE) - 1 ? "1px solid var(--line-2)" : "none", transition: "background .1s" }}
               onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
               onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
               <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{qShortDate(q.fecha || q.date)}</span>
               <span className="mono" style={{ fontSize: 11, color: !q.persisted && q.id && q.id !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{!q.persisted && q.id && q.id !== "0" ? q.id : "—"}</span>
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <button onClick={() => q.cu && navigate("clients", { cu: q.cu })} style={{ fontSize: 13, fontWeight: 700, color: "var(--ink-2)", textAlign: "left", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.clientName}</button>
-                {q.cu && <span className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)", flexShrink: 0 }}>{q.cu}</span>}
               </div>
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{q.product}</span>
+              <span className="mono" style={{ fontSize: 10.5, color: "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.cu || "—"}</span>
+              <div title={q.qualityFlags || ""}>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{q.product}</div>
+                <div className="mono" style={{ fontSize: 10.5, color: q.qualityFlags ? "var(--gold-600)" : "var(--muted)" }}>{q.pair || "USD/PEN"}{q.qualityFlags ? " · ⚠" : ""}</div>
+              </div>
               <span style={{ fontSize: 12.5, color: "var(--muted)" }}>{normalizeQuoteTipo(q.tipo)}</span>
-              <span className="mono" style={{ fontSize: 12.5, textAlign: "right" }}>{q.volumeUSD ? fmt.usd(q.volumeUSD) : "—"}</span>
+              <div className="mono" style={{ fontSize: 11.5, textAlign: "right" }}>
+                <div>{q.volumeUSD ? fmt.usd(q.volumeUSD) : "—"}</div>
+                {q.volumeDIV > 0 && <div style={{ color: "var(--muted)" }}>{q.volumeDIV.toLocaleString("es-PE", { maximumFractionDigits: 2 })} DIV</div>}
+                {q.rofPen > 0 && <div style={{ color: "var(--green-700)" }}>S/ {q.rofPen.toLocaleString("es-PE", { maximumFractionDigits: 0 })}</div>}
+              </div>
               <div style={{ textAlign: "right" }}>
                 <SpreadTcCell spreadBps={q.spreadQuoted} tc={q.tc} tipo={normalizeQuoteTipo(q.tipo)} />
+                {q.deskRate > 0 && <div className="mono" style={{ fontSize: 9.5, color: "var(--muted-2)" }}>TR {q.deskRate.toFixed(4)}</div>}
               </div>
               <span style={{ fontSize: 12, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.trader}</span>
               <span className="pill" style={{ fontSize: 10, padding: "2px 8px", background: "color-mix(in srgb," + src.color + " 10%, #fff)", color: src.color, justifySelf: "start" }}>{src.label}</span>

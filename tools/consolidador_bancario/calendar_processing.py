@@ -52,6 +52,7 @@ class CalendarResult:
     workbook: bytes
     files: int
     source_rows: int
+    operation_rows: int
     rows: int
     clients: int
     start: date
@@ -311,6 +312,7 @@ def predict_featured_calendar_detailed_fast(
         direction, product, amount = (
             calendar_engine._direction_and_product(group)
         )
+        channel = calendar_engine._dominant_channel(group)
         names = (
             group["nombre_cliente"].dropna().astype(str)
             if "nombre_cliente" in group
@@ -337,6 +339,7 @@ def predict_featured_calendar_detailed_fast(
                     ),
                     "cu": cu,
                     "nombre_cliente": name,
+                    "canal": channel,
                     "operacion_real": int(day in day_set),
                     "direccion_esperada": direction,
                     "producto_esperado": product,
@@ -419,7 +422,7 @@ def build_calendar_workbook_fast(
     output = BytesIO()
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("Calendario")
-    sheet.freeze_panes = "E2"
+    sheet.freeze_panes = "F2"
     sheet.sheet_view.showGridLines = False
     sheet.sheet_view.zoomScale = 80
 
@@ -428,6 +431,7 @@ def build_calendar_workbook_fast(
         "dia_semana": 13,
         "cu": 16,
         "nombre_cliente": 42,
+        "canal": 22,
         "operacion_real": 15,
         "direccion_esperada": 18,
         "producto_esperado": 18,
@@ -535,9 +539,10 @@ def process_calendar_file(
     months: int = 2,
     recent_months: int = 6,
     blank_client_names: bool = False,
+    channel_filter: object = None,
     progress: Callable[[str, int], None] | None = None,
 ) -> CalendarResult:
-    """Normaliza un detalle y devuelve su propio Excel de 27 columnas."""
+    """Normaliza un detalle y devuelve su propio Excel de 28 columnas."""
     if not 1 <= int(months) <= 12:
         raise ValueError("La ventana debe estar entre 1 y 12 meses.")
     if not 0 <= int(recent_months) <= 60:
@@ -546,7 +551,12 @@ def process_calendar_file(
     report = progress or (lambda _phase, _percent: None)
     content, filename, schema = source
     report("Leyendo y normalizando", 10)
-    normalized = normalize_source(content, filename, schema)
+    normalized = normalize_source(
+        content,
+        filename,
+        schema,
+        selected_channel_values=channel_filter,
+    )
     operations = normalized.frame.copy()
     operations = operations.drop_duplicates(keep="first").reset_index(drop=True)
     report("Preparando historial", 35)
@@ -588,6 +598,7 @@ def process_calendar_file(
         workbook=workbook,
         files=1,
         source_rows=normalized.source_rows,
+        operation_rows=len(operations),
         rows=len(predictions),
         clients=int(predictions["cu"].nunique()) if not predictions.empty else 0,
         start=start_date,

@@ -186,3 +186,14 @@ async def pairs():
         return get_all_pairs()
     except Exception as exc:
         return {"error": str(exc), "pairs": []}
+
+
+@router.get("/api/market/spot")
+async def spot(request: Request):
+    """TC de mercado sin fallback sintético para el Cotizador multimoneda."""
+    pair = request.query_params.get("pair", "USD/PEN")
+    from kyo.market.infrastructure.data_provider import get_spot_quote
+    quote = get_spot_quote(pair)
+    if quote.get("rate") is None:
+        raise HTTPException(503, f"No hay una referencia de mercado disponible para {pair}.")
+    return {"ok": True, **quote}

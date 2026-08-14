@@ -397,7 +397,7 @@ process.stdout.write(JSON.stringify({
     def test_month_defaults_are_compact_primary_columns_and_week_matches(self):
         expected = [
             "date", "name", "direction", "moneda", "amountUsd",
-            "pricingResult", "historicalSpread",
+            "pricingResult", "historicalSpread", "probability",
         ]
         self.assertEqual(expected, self.result["defaults"]["month"])
         self.assertEqual(expected, self.result["defaults"]["week"])
@@ -418,7 +418,7 @@ process.stdout.write(JSON.stringify({
         self.assertEqual("fixed", compact["tableLayout"])
         self.assertEqual(72, compact["dateHeaderWidth"])
         self.assertEqual(72, compact["dateCellWidth"])
-        self.assertEqual(1030, compact["tableMinWidth"])
+        self.assertEqual(1168, compact["tableMinWidth"])
         self.assertEqual(72, compact["oneColumnTableMinWidth"])
 
     def test_month_is_rendered_by_default_without_day_button(self):
@@ -730,17 +730,19 @@ class CalendarStaticContractTest(unittest.TestCase):
         self.assertIn('const currentRows = view === "week" ? weekAgendaRows : monthDetailRows;', CALENDAR)
         self.assertIn("buildCalendarExport({ view, rows: currentRows", CALENDAR)
 
-    def test_clear_selection_and_month_column_picker_are_present(self):
+    def test_clear_selection_and_column_picker_are_present_in_both_views(self):
         self.assertIn("onClick={() => setSelectedDays([])}", CALENDAR)
         self.assertIn(
-            'view === "month" && <CalendarColumnPicker view="month"', CALENDAR
+            '<CalendarColumnPicker view={view}', CALENDAR
         )
         self.assertIn('id: "pricingResult", label: "Cotizador"', CALENDAR)
         self.assertIn("Spread historico / 3M", CALENDAR)
         self.assertIn("Restablecer principales", CALENDAR)
 
-    def test_week_hides_column_picker_and_day_row_merge_is_gone(self):
-        self.assertNotIn("<CalendarColumnPicker view={view}", CALENDAR)
+    def test_week_has_column_picker_and_day_row_merge_is_gone(self):
+        self.assertIn("<CalendarColumnPicker view={view}", CALENDAR)
+        self.assertIn('draggable="true"', CALENDAR)
+        self.assertIn("Arrastra las columnas visibles", CALENDAR)
         self.assertNotIn("dayRowsByCu", CALENDAR)
         self.assertIn('role="link" tabIndex={0}', CALENDAR)
 

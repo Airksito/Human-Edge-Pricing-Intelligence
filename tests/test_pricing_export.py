@@ -64,5 +64,5 @@ def test_pricing_export_is_one_sheet_and_contains_relevant_sections():
     assert _find_value(sheet, "Cliente") == "Cliente Prueba"
     assert _find_value(sheet, "Spread propuesto (bps)") == 14
     assert _find_value(sheet, "Probabilidad de aceptación") == 0.58
-    assert _find_value(sheet, "Revenue recomendado") == 900
+    assert _find_value(sheet, "ROF recomendado (PEN)") == 900
     assert _find_value(sheet, "Oportunidad de producto") == "Oportunidad de cobertura con Forward"

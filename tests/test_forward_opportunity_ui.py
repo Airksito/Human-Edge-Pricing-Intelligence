@@ -14,12 +14,13 @@ class ForwardOpportunityUiTest(unittest.TestCase):
 
     def test_banca_empresa_has_forward_column_and_filters(self):
         self.assertIn('label: "Oportunidad Forward"', self.client)
-        self.assertIn('bank: "banca_empresa"', self.client)
+        self.assertIn('profile: "banca_empresa"', self.client)
         self.assertIn('option value="yes">Con oportunidad', self.client)
         self.assertIn('Compresión de spread (bps/mes)', self.client)
         self.assertIn('sort === "forward"', self.client)
         self.assertIn('dataMeta?.effective_schema', self.client)
-        self.assertIn('!allowed.includes("forward")', self.client)
+        self.assertIn('col.profile === "banca_empresa" && bancaEmpresa', self.client)
+        self.assertIn('const defaultRosterCols = rosterCols.filter(col => col.def).map(col => col.key);', self.client)
 
     def test_forward_card_lives_in_simulation_result(self):
         result_marker = self.simulator.index("Oportunidad comercial visible dentro del resultado")

@@ -6,6 +6,7 @@ const rpFmt = (value, digits = 0) => value == null || Number.isNaN(Number(value)
   ? "—"
   : new Intl.NumberFormat("es-PE", { maximumFractionDigits: digits }).format(value);
 const rpUsd = value => value == null ? "—" : `$ ${rpFmt(value, 0)}`;
+const rpPen = value => value == null ? "—" : `S/ ${rpFmt(value, 0)}`;
 const rpThousands = value => value == null ? "—" : rpFmt(Number(value) / 1000, Math.abs(Number(value)) < 10000 ? 1 : 0);
 const RP_COLORS = ["#0039A6", "#05BE50", "#E89B2E", "#6B5BD2", "#0E7C86", "#D64550", "#8A97AB"];
 const rpLocalDate = () => {
@@ -81,12 +82,23 @@ function rpChartScale(values, box, padding = 0.12) {
 /* ---------------- chart: grouped bars (ROF / volumen), optional target line ---------------- */
 function GroupedBarChart({ rows, years, field, showTarget, showTip, hideTip }) {
   const box = { l: 48, r: 705, t: 18, b: 238 };
-  const values = rows.flatMap(row => [row[`${field}_${years[0]}`], row[`${field}_${years[1]}`], showTarget ? row.target : null]).filter(v => v != null).map(Number);
+  const values = rows.flatMap(row => [
+    row[`${field}_${years[0]}`], row[`${field}_${years[1]}`],
+    showTarget ? row[`target_${years[0]}`] : null,
+    showTarget ? (row[`target_${years[1]}`] ?? row.target) : null,
+  ]).filter(v => v != null).map(Number);
   const scale = rpChartScale(values, box, 0.14);
   const groupWidth = (box.r - box.l) / rows.length;
   const barWidth = Math.min(17, groupWidth * 0.28);
   const yPos = scale.y;
-  const targetPoints = showTarget ? rows.map((row, i) => row.target == null ? null : [box.l + (i + 0.5) * groupWidth, yPos(row.target)]).filter(Boolean) : [];
+  const targetSeries = showTarget ? years.map((year, seriesIndex) => ({
+    year,
+    color: seriesIndex ? "var(--blue)" : "var(--gold-600)",
+    points: rows.map((row, i) => {
+      const value = row[`target_${year}`] ?? (seriesIndex ? row.target : null);
+      return value == null ? null : [box.l + (i + 0.5) * groupWidth, yPos(value), value, row.label];
+    }).filter(Boolean),
+  })) : [];
   return (
     <svg viewBox="0 0 720 280" style={{ width: "100%", height: "auto", display: "block" }}>
       {[0, 1, 2, 3, 4].map(i => {
@@ -120,21 +132,13 @@ function GroupedBarChart({ rows, years, field, showTarget, showTip, hideTip }) {
         );
       })}
       <line x1={box.l} x2={box.r} y1={scale.zeroY} y2={scale.zeroY} stroke="var(--muted-2)" strokeWidth="1.2" />
-      {showTarget && targetPoints.length > 0 && (
-        <polyline points={targetPoints.map(p => p.join(",")).join(" ")} fill="none" stroke="var(--blue)" strokeWidth="2.6" />
-      )}
-      {showTarget && rows.map((row, index) => {
-        if (row.target == null) return null;
-        const x = box.l + (index + 0.5) * groupWidth;
-        const y = yPos(row.target);
-        const label = `${row.label} · Meta ${years[1]}: ${rpThousands(row.target)} mil`;
-        return (
-          <g key={"t" + index}>
-            <circle cx={x} cy={y} r="4.5" fill="var(--blue)" {...rpMark(showTip, hideTip, label)} />
-            <text x={x} y={Math.max(box.t + 8, y - 8)} textAnchor="middle" fontSize="9" fontWeight="800" fill="var(--blue)">{rpThousands(row.target)}</text>
-          </g>
-        );
-      })}
+      {targetSeries.map(series => <g key={`target-${series.year}`}>
+        {series.points.length > 0 && <polyline points={series.points.map(point => `${point[0]},${point[1]}`).join(" ")} fill="none" stroke={series.color} strokeWidth="2.4" strokeDasharray={series.year === years[0] ? "5 4" : undefined} />}
+        {series.points.map(([x, y, value, monthLabel], index) => {
+          const label = `${monthLabel || "Mes"} · Meta ${series.year}: ${rpThousands(value)} mil`;
+          return <circle key={index} cx={x} cy={y} r="4" fill={series.color} {...rpMark(showTip, hideTip, label)} />;
+        })}
+      </g>)}
     </svg>
   );
 }
@@ -565,6 +569,109 @@ function ReportTable({ columns, rows }) {
   );
 }
 
+/* ---------------- metas editables generadas desde el detalle ---------------- */
+function rpTargetPasteNumber(raw) {
+  const original = String(raw ?? "").trim();
+  if (!original) return "";
+  let text = original.replace(/S\/?|PEN/gi, "").replace(/\s/g, "");
+  const negative = /^-/.test(text);
+  text = text.replace(/[^0-9.,]/g, "");
+  if (!text) return null;
+  const lastComma = text.lastIndexOf(",");
+  const lastDot = text.lastIndexOf(".");
+  const separator = Math.max(lastComma, lastDot);
+  const trailing = separator >= 0 ? text.length - separator - 1 : 0;
+  const decimal = separator >= 0 && trailing > 0 && trailing <= 2;
+  if (decimal) {
+    const whole = text.slice(0, separator).replace(/[.,]/g, "") || "0";
+    const fraction = text.slice(separator + 1).replace(/[.,]/g, "");
+    text = `${whole}.${fraction}`;
+  } else text = text.replace(/[.,]/g, "");
+  const value = Number((negative ? "-" : "") + text);
+  return Number.isFinite(value) && value >= 0 ? String(value) : null;
+}
+
+function rpTargetNameKey(value) {
+  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+}
+
+function ReportTargetsMatrix({ template, values, onChange, onBulkChange }) {
+  const [year, setYear] = useStateRp(2026);
+  const [query, setQuery] = useStateRp("");
+  const months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  if (!template) return null;
+  const actuals = new Map((template.actuals || []).map(row => [`${row.name}|${row.year}|${row.month}`, row]));
+  const normalizedQuery = query.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const entities = (template.entities || []).filter(entity => entity.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().includes(normalizedQuery));
+  const entityByName = new Map((template.entities || []).map(entity => [rpTargetNameKey(entity.name), entity]));
+  const pasteMatrix = (event, startRow, startMonth) => {
+    const clipboard = event.clipboardData?.getData("text/plain") || "";
+    if (!clipboard) return;
+    const rows = clipboard.replace(/\r/g, "").split("\n").filter((row, index, all) => row.length || index < all.length - 1).map(row => row.split("\t"));
+    const updates = {};
+    rows.forEach((cells, rowOffset) => {
+      let targetEntity = entities[startRow + rowOffset];
+      let firstValueColumn = 0;
+      if (cells.length > 1 && rpTargetPasteNumber(cells[0]) === null) {
+        targetEntity = entityByName.get(rpTargetNameKey(cells[0])) || targetEntity;
+        firstValueColumn = 1;
+      }
+      if (!targetEntity) return;
+      cells.slice(firstValueColumn).forEach((cell, columnOffset) => {
+        const month = startMonth + columnOffset;
+        if (month > 12) return;
+        const parsed = rpTargetPasteNumber(cell);
+        if (parsed !== null) updates[`${targetEntity.name}|${year}|${month}`] = parsed;
+      });
+    });
+    if (Object.keys(updates).length) {
+      event.preventDefault();
+      onBulkChange(updates);
+    }
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 6 }}>
+          {(template.years || [2025, 2026]).map(item => <button key={item} type="button" onClick={() => setYear(Number(item))} className="pill" style={{ padding: "7px 13px", border: "1px solid " + (year === Number(item) ? "var(--green)" : "var(--line)"), background: year === Number(item) ? "var(--green-soft)" : "var(--surface)", color: year === Number(item) ? "var(--green-700)" : "var(--muted)", fontWeight: 850 }}>{item}</button>)}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, border: "1px solid var(--line)", borderRadius: 9, padding: "0 10px", height: 36, minWidth: 260 }}>
+          <Icon name="search" size={14} style={{ color: "var(--muted)" }} />
+          <input value={query} onChange={event => setQuery(event.target.value)} placeholder={`Buscar ${String(template.dimensionLabel || "responsable").toLowerCase()}…`} style={{ border: 0, outline: 0, flex: 1, background: "transparent", fontSize: 12.5 }} />
+        </div>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 7, margin: "-3px 0 10px", color: "var(--muted)", fontSize: 11.5 }}>
+        <Icon name="copy" size={13} />
+        Copia un bloque de Excel y pégalo desde cualquier mes; se llenarán filas y meses en el mismo orden. También acepta una primera columna con nombres.
+      </div>
+      <div style={{ overflowX: "auto", border: "1px solid var(--line)", borderRadius: 12 }}>
+        <table style={{ borderCollapse: "collapse", minWidth: 1620, width: "100%", tableLayout: "fixed" }}>
+          <thead><tr style={{ background: "var(--surface-2)" }}>
+            <th style={{ width: 210, textAlign: "left", padding: "10px 12px", position: "sticky", left: 0, zIndex: 2, background: "var(--surface-2)", borderBottom: "1px solid var(--line)", fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase" }}>{template.dimensionLabel}</th>
+            {months.map(month => <th key={month} style={{ width: 116, padding: "10px 7px", borderBottom: "1px solid var(--line)", fontSize: 10.5, color: "var(--muted)", textTransform: "uppercase" }}>{month}</th>)}
+          </tr></thead>
+          <tbody>{entities.map((entity, rowIndex) => <tr key={entity.name} style={{ borderBottom: "1px solid var(--line-2)" }}>
+            <td style={{ position: "sticky", left: 0, zIndex: 1, background: "var(--surface)", padding: "9px 12px" }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={entity.name}>{entity.name}</div>
+              <div className="mono" style={{ fontSize: 9.5, color: "var(--muted)", marginTop: 2 }}>{Number(entity.operations || 0).toLocaleString("es-PE")} ops · ROF {rpPen(entity.rof)}</div>
+            </td>
+            {months.map((_month, index) => {
+              const month = index + 1;
+              const key = `${entity.name}|${year}|${month}`;
+              const actual = actuals.get(key);
+              return <td key={key} style={{ padding: "7px", verticalAlign: "top" }}>
+                <input type="number" min="0" step="100" aria-label={`Meta ${entity.name} ${year}-${month}`} value={values[key] ?? ""} onChange={event => onChange(key, event.target.value)} onPaste={event => pasteMatrix(event, rowIndex, month)} placeholder="Meta" className="mono" style={{ width: "100%", height: 32, borderRadius: 7, border: "1px solid " + (values[key] !== undefined && values[key] !== "" ? "var(--green)" : "var(--line)"), padding: "0 7px", fontSize: 11.5, fontWeight: 750, outline: 0 }} />
+                <div className="mono" title="ROF real del detalle" style={{ marginTop: 4, fontSize: 9.5, color: actual ? "var(--blue)" : "var(--muted-2)", whiteSpace: "nowrap" }}>Real: {actual ? rpPen(actual.actualRof) : "—"}</div>
+              </td>;
+            })}
+          </tr>)}</tbody>
+        </table>
+      </div>
+      {!entities.length && <div style={{ padding: 18, textAlign: "center", color: "var(--muted)", fontSize: 12.5 }}>No hay responsables con ese filtro.</div>}
+    </div>
+  );
+}
+
 /* ---------------- main view ---------------- */
 function ReportsView({ navigate, viewParams = {} }) {
   const [context, setContext] = useStateRp(null);
@@ -580,6 +687,11 @@ function ReportsView({ navigate, viewParams = {} }) {
   const [error, setError] = useStateRp("");
   const [payload, setPayload] = useStateRp(null);
   const [executive, setExecutive] = useStateRp(viewParams.executive || "");
+  const [dimension, setDimension] = useStateRp("executive");
+  const [targetTemplate, setTargetTemplate] = useStateRp(null);
+  const [matrixValues, setMatrixValues] = useStateRp({});
+  const [matrixLoading, setMatrixLoading] = useStateRp(false);
+  const [matrixSaveState, setMatrixSaveState] = useStateRp("");
   const [tip, showTip, hideTip] = useChartTip();
   const fileRef = useRefRp(null);
   const analyzeControllerRef = useRefRp(null);
@@ -594,6 +706,8 @@ function ReportsView({ navigate, viewParams = {} }) {
   const uploadControllerRef = useRefRp(null);
   const uploadRequestIdRef = useRefRp(0);
   const deleteRequestsRef = useRefRp(new Map());
+  const matrixSaveControllerRef = useRefRp(null);
+  const matrixSaveTimerRef = useRefRp(null);
   reportsRouteRef.current = {
     target: viewParams.target || "",
     signature: [viewParams.target || "", viewParams.cutoff || "", viewParams.executive || "", viewParams.run || ""].join("|"),
@@ -619,6 +733,58 @@ function ReportsView({ navigate, viewParams = {} }) {
       .finally(() => { if (!controller.signal.aborted) setContextLoading(false); });
     return () => controller.abort();
   }, []);
+
+  useEffectRp(() => {
+    if (!context?.ready) return undefined;
+    const cartera = window.KYO.currentTraderName ? window.KYO.currentTraderName() : "";
+    const controller = new AbortController();
+    setMatrixLoading(true); setError(""); setTargetTemplate(null);
+    fetch(`/api/reports/target-template?cartera=${encodeURIComponent(cartera)}&dimension=${encodeURIComponent(dimension)}`, { signal: controller.signal })
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.detail || "No se pudo generar la tabla de metas"); return data; })
+      .then(data => {
+        setTargetTemplate(data);
+        const storageKey = `kyo_report_targets_v2:${context.filename || "detalle"}:${dimension}`;
+        try {
+          const localSaved = JSON.parse(localStorage.getItem(storageKey) || "{}");
+          const serverSaved = data.savedTargets && typeof data.savedTargets === "object" ? data.savedTargets : {};
+          const saved = Object.keys(serverSaved).length ? serverSaved : localSaved;
+          setMatrixValues(saved && typeof saved === "object" ? saved : {});
+        } catch (e) { setMatrixValues({}); }
+        setMatrixSaveState(data.targetsUpdatedAt ? "Guardado" : "");
+      })
+      .catch(loadError => { if (loadError.name !== "AbortError") setError(loadError.message); })
+      .finally(() => { if (!controller.signal.aborted) setMatrixLoading(false); });
+    return () => controller.abort();
+  }, [context?.ready, context?.filename, dimension]);
+
+  useEffectRp(() => {
+    if (!targetTemplate || targetTemplate.dimension !== dimension) return undefined;
+    const storageKey = `kyo_report_targets_v2:${context?.filename || "detalle"}:${dimension}`;
+    try { localStorage.setItem(storageKey, JSON.stringify(matrixValues)); } catch (e) {}
+    if (matrixSaveTimerRef.current) window.clearTimeout(matrixSaveTimerRef.current);
+    matrixSaveControllerRef.current?.abort();
+    setMatrixSaveState("Guardando…");
+    matrixSaveTimerRef.current = window.setTimeout(() => {
+      const controller = new AbortController();
+      matrixSaveControllerRef.current = controller;
+      const nonEmpty = Object.fromEntries(Object.entries(matrixValues).filter(([_key, value]) => value !== "" && value != null));
+      fetch("/api/reports/target-matrix", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cartera: window.KYO.currentTraderName ? window.KYO.currentTraderName() : "",
+          dimension, values: nonEmpty,
+        }),
+      })
+        .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.detail || "No se pudieron guardar las metas"); return data; })
+        .then(() => { if (!controller.signal.aborted) setMatrixSaveState("Guardado"); })
+        .catch(saveError => { if (saveError.name !== "AbortError") setMatrixSaveState("Error al guardar"); });
+    }, 600);
+    return () => {
+      if (matrixSaveTimerRef.current) window.clearTimeout(matrixSaveTimerRef.current);
+      matrixSaveControllerRef.current?.abort();
+    };
+  }, [matrixValues, targetTemplate, context?.filename, dimension]);
 
   useEffectRp(() => {
     let cancelled = false;
@@ -669,6 +835,8 @@ function ReportsView({ navigate, viewParams = {} }) {
     uploadControllerRef.current?.abort();
     deleteRequestsRef.current.forEach(entry => entry.controller.abort());
     deleteRequestsRef.current.clear();
+    if (matrixSaveTimerRef.current) window.clearTimeout(matrixSaveTimerRef.current);
+    matrixSaveControllerRef.current?.abort();
   }, []);
 
   const runAnalysis = (targetId, runCutoff, runExecutive) => {
@@ -791,24 +959,48 @@ function ReportsView({ navigate, viewParams = {} }) {
       });
   };
 
+  const matrixRows = targetTemplate ? (targetTemplate.entities || []).flatMap(entity =>
+    (targetTemplate.years || [2025, 2026]).flatMap(year => Array.from({ length: 12 }, (_unused, index) => {
+      const month = index + 1;
+      const key = `${entity.name}|${year}|${month}`;
+      const raw = matrixValues[key];
+      return { name: entity.name, year, month, target: raw === "" || raw == null ? null : Number(raw) };
+    }))
+  ) : [];
+
+  const runMatrixAnalysis = (runExecutive = executive) => {
+    if (!targetTemplate || !matrixRows.length) { setError("Espera a que termine de generarse la tabla de metas."); return; }
+    analyzeControllerRef.current?.abort();
+    const controller = new AbortController();
+    analyzeControllerRef.current = controller;
+    const requestId = ++requestIdRef.current;
+    setLoading(true); setError(""); setNotice("");
+    const form = new FormData();
+    form.set("targets_json", JSON.stringify(matrixRows));
+    form.set("dimension", dimension);
+    form.set("cutoff", cutoff || "");
+    form.set("cartera", window.KYO.currentTraderName ? window.KYO.currentTraderName() : "");
+    form.set("executive", runExecutive || "");
+    fetch("/api/reports/analyze", { method: "POST", body: form, signal: controller.signal })
+      .then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.detail || "No se pudo generar el reporte"); return data; })
+      .then(data => {
+        if (requestId !== requestIdRef.current) return;
+        setPayload(data); setExecutive(runExecutive || "");
+        window.requestAnimationFrame(() => resultsRef.current?.focus());
+      })
+      .catch(runError => { if (requestId === requestIdRef.current && runError.name !== "AbortError") setError(runError.message); })
+      .finally(() => {
+        if (requestId === requestIdRef.current) { analyzeControllerRef.current = null; setLoading(false); }
+      });
+  };
+
   const onSubmit = e => {
     e.preventDefault();
-    if (!selectedTarget) { setError("Selecciona una meta guardada."); return; }
-    const runExecutive = executive || "";
-    const sameRun = viewParams.run === "1" && viewParams.target === selectedTarget.id
-      && (viewParams.cutoff || "") === cutoff && (viewParams.executive || "") === runExecutive;
     invalidateAnalysis();
-    autoRunRef.current = "";
-    if (sameRun) {
-      const key = [selectedTarget.id, cutoff, runExecutive].join("|");
-      autoRunRef.current = key;
-      runAnalysis(selectedTarget.id, cutoff, runExecutive);
-      return;
-    }
-    navigate("reports", { target: selectedTarget.id, cutoff, executive: runExecutive, run: "1" });
+    runMatrixAnalysis(executive || "");
   };
-  const onCutoffChange = value => { invalidateAnalysis(); autoRunRef.current = ""; navigate("reports", { target: selectedTarget?.id, cutoff: value }); };
-  const onExecutiveChange = value => { invalidateAnalysis(); autoRunRef.current = ""; navigate("reports", { target: selectedTarget?.id, cutoff, executive: value, run: "1" }); };
+  const onCutoffChange = value => { invalidateAnalysis(); setCutoff(value); };
+  const onExecutiveChange = value => { invalidateAnalysis(); setExecutive(value); window.setTimeout(() => runMatrixAnalysis(value), 0); };
 
   if (contextLoading) {
     return <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto", padding: "60px 0", textAlign: "center", color: "var(--muted)" }}>Cargando…</div>;
@@ -821,7 +1013,7 @@ function ReportsView({ navigate, viewParams = {} }) {
           <Icon name="compare" size={24} strokeWidth={1.7} style={{ color: "var(--muted)" }} />
         </div>
         <h2 style={{ margin: "0 0 8px", fontSize: 19, fontWeight: 800 }}>Carga primero el detalle de operaciones</h2>
-        <p style={{ margin: "0 0 20px", fontSize: 13.5, color: "var(--muted)" }}>Reportes FX cruza tus operaciones activas con el archivo oficial de metas. Sube el detalle en Fuentes de datos para continuar.</p>
+        <p style={{ margin: "0 0 20px", fontSize: 13.5, color: "var(--muted)" }}>Reportes FX genera responsables, resultados y la matriz editable de metas desde el detalle. Sube el detalle en Fuentes de datos para continuar.</p>
         <button onClick={() => navigate("data")} className="pill" style={{ background: "var(--green)", color: "#fff", padding: "10px 18px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", border: "none" }}>Ir a Fuentes de datos</button>
       </div>
     );
@@ -852,67 +1044,35 @@ function ReportsView({ navigate, viewParams = {} }) {
       </div>
 
       <form onSubmit={onSubmit} className="card" style={{ padding: 20, marginBottom: 20 }}>
-        <div className="rp-upload-grid">
-          <div className="card" style={{ padding: 0, overflow: "hidden" }}
-            onDragOver={e => { e.preventDefault(); if (!uploading) setDragOver(true); }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={e => { e.preventDefault(); setDragOver(false); if (!uploading) uploadTarget(e.dataTransfer.files?.[0]); }}>
-            <div className="rp-dropzone" role="button" tabIndex={uploading ? "-1" : "0"} aria-label="Seleccionar archivo de metas y resultados" aria-disabled={uploading} aria-busy={uploading} style={{
-              padding: "28px 20px", textAlign: "center", cursor: uploading ? "wait" : "pointer", opacity: uploading ? 0.72 : 1,
-              background: dragOver ? "var(--green-tint)" : "var(--surface-2)",
-              border: dragOver ? "2px dashed var(--green)" : "2px dashed var(--line)",
-              borderRadius: 14, margin: 10,
-            }} onClick={() => !uploading && fileRef.current?.click()} onKeyDown={e => { if (!uploading && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); fileRef.current?.click(); } }}>
-              <input ref={fileRef} type="file" disabled={uploading} accept=".csv,.xlsx,.xlsm,.xls" tabIndex="-1" aria-hidden="true" style={{ display: "none" }}
-                onChange={e => uploadTarget(e.target.files?.[0])} />
-              <Icon name="upload" size={22} strokeWidth={1.7} style={{ color: dragOver ? "var(--green-700)" : "var(--muted)", marginBottom: 8 }} />
-              <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 4 }}>
-                {uploading ? "Validando y guardando…" : selectedTarget ? selectedTarget.filename : (dragOver ? "Suelta el archivo aquí" : "Metas y resultados: arrastra o haz clic")}
-              </div>
-              <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
-                CSV mensual de metas o Excel Corporativa por grupos; detectamos el formato automáticamente
-              </div>
-            </div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 14, flexWrap: "wrap", marginBottom: 14 }}>
+          <div>
+            <div className="eyebrow">Metas mensuales 2025–2026</div>
+            <h3 style={{ margin: "4px 0", fontSize: 17, fontWeight: 850 }}>Completa las metas de ROF sobre los responsables detectados</h3>
+            <p style={{ margin: 0, color: "var(--muted)", fontSize: 12.5 }}>El ROF real usa todos los canales del detalle. Tus metas se guardan automáticamente y se recuperan en la próxima carga.</p>
           </div>
-          <div style={{ minWidth: 180 }}>
-            <label htmlFor="rp-cutoff" style={{ display: "block", fontSize: 11.5, fontWeight: 700, color: "var(--muted)", marginBottom: 6 }}>Fecha de corte</label>
-            <input id="rp-cutoff" type="date" value={cutoff} onChange={e => onCutoffChange(e.target.value)} style={{ width: "100%", height: 38, padding: "0 12px", borderRadius: 10, border: "1px solid var(--line)", fontSize: 13 }} />
+          <div style={{ display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase" }}>Agrupar por
+              <select value={dimension} onChange={event => { invalidateAnalysis(); setExecutive(""); setDimension(event.target.value); }} style={{ height: 38, minWidth: 150, borderRadius: 9, border: "1px solid var(--line)", padding: "0 10px", background: "var(--surface)", fontSize: 12.5, fontWeight: 750, textTransform: "none" }}>
+                {(targetTemplate?.dimensions || [{ id: "executive", label: "Ejecutivo" }, { id: "trader", label: "Trader" }, { id: "portfolio", label: "Cartera" }]).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+            <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase" }}>Fecha de corte
+              <input id="rp-cutoff" type="date" value={cutoff} onChange={event => onCutoffChange(event.target.value)} style={{ width: 160, height: 38, padding: "0 12px", borderRadius: 9, border: "1px solid var(--line)", fontSize: 13 }} />
+            </label>
           </div>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 16 }}>
-          <span role={error ? "alert" : "status"} aria-live={error ? "assertive" : "polite"} style={{ fontSize: 12.5, color: error ? "var(--reject)" : "var(--muted)" }}>{error || notice || (loading ? "Procesando el reporte…" : "Las metas validadas se guardan localmente en Human Edge.")}</span>
-          <button type="submit" disabled={loading || uploading || !selectedTarget} className="pill" style={{
-            background: loading || uploading || !selectedTarget ? "var(--muted-2)" : "var(--green)", color: "#fff", padding: "10px 20px", fontSize: 13.5, fontWeight: 700,
-            cursor: loading || uploading || !selectedTarget ? "default" : "pointer", border: "none",
+        {matrixLoading ? <div style={{ padding: 34, textAlign: "center", color: "var(--muted)" }}>Generando responsables y resultados mensuales desde el detalle…</div>
+          : <ReportTargetsMatrix template={targetTemplate} values={matrixValues} onChange={(key, value) => setMatrixValues(previous => ({ ...previous, [key]: value }))} onBulkChange={updates => setMatrixValues(previous => ({ ...previous, ...updates }))} />}
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 16, gap: 12, flexWrap: "wrap" }}>
+          <span role={error ? "alert" : "status"} aria-live={error ? "assertive" : "polite"} style={{ fontSize: 12.5, color: error ? "var(--reject)" : matrixSaveState === "Error al guardar" ? "var(--reject)" : "var(--muted)" }}>{error || notice || (loading ? "Procesando el reporte…" : `${targetTemplate?.entities?.length || 0} ${String(targetTemplate?.dimensionLabel || "responsables").toLowerCase()} detectados · ${matrixSaveState || "sin metas guardadas"}`)}</span>
+          <button type="submit" disabled={loading || matrixLoading || !targetTemplate} className="pill" style={{
+            background: loading || matrixLoading || !targetTemplate ? "var(--muted-2)" : "var(--green)", color: "#fff", padding: "10px 20px", fontSize: 13.5, fontWeight: 700,
+            cursor: loading || matrixLoading || !targetTemplate ? "default" : "pointer", border: "none",
           }}>{loading ? "Procesando…" : "Generar reporte"}</button>
         </div>
       </form>
-
-      <div className="card" style={{ padding: 18, marginBottom: 20 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, marginBottom: 12 }}>
-          <div><div className="eyebrow">Historial local</div><h3 style={{ margin: "4px 0 0", fontSize: 16, fontWeight: 800 }}>Metas guardadas</h3></div>
-          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>{targets.length} archivo{targets.length === 1 ? "" : "s"}</span>
-        </div>
-        {targetsLoading ? <div style={{ color: "var(--muted)", fontSize: 12.5 }}>Cargando historial…</div> : !targets.length ? (
-          <div style={{ color: "var(--muted)", fontSize: 12.5, padding: "8px 0" }}>Todavía no hay metas guardadas.</div>
-        ) : <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {targets.map(item => {
-            const active = item.id === selectedTarget?.id;
-            const schema = item.source_schema === "corporativa_grupos" ? "Corporativa" : "Banca Negocio";
-            return <div key={item.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 12px", borderRadius: 10, border: active ? "1.5px solid var(--green)" : "1px solid var(--line)", background: active ? "var(--green-tint)" : "var(--surface-2)", flexWrap: "wrap" }}>
-              <div style={{ minWidth: "min(280px, 100%)", flex: "1 1 360px" }}>
-                <div style={{ fontSize: 13, fontWeight: 750, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.filename}</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{schema} · {(item.rows || 0).toLocaleString()} filas · {Math.max(1, Math.round((item.size_bytes || 0) / 1024)).toLocaleString()} KB · usado {new Date(item.last_used_at).toLocaleString("es-PE")}</div>
-              </div>
-              <div style={{ display: "flex", gap: 7, flexShrink: 0, flexWrap: "wrap" }}>
-                <button type="button" onClick={() => chooseTarget(item)} disabled={active} style={{ padding: "7px 11px", borderRadius: 8, border: "1px solid var(--line)", background: active ? "var(--green-soft)" : "var(--surface)", color: active ? "var(--green-700)" : "var(--ink-2)", fontSize: 12, fontWeight: 750 }}>{active ? "En uso" : "Usar"}</button>
-                <button type="button" disabled={deletingIds.includes(item.id)} aria-label={`Eliminar ${item.filename}`} aria-busy={deletingIds.includes(item.id)} onClick={() => deleteTarget(item)} title={`Eliminar ${item.filename}`} style={{ width: 32, height: 32, display: "grid", placeItems: "center", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", color: "var(--reject)", opacity: deletingIds.includes(item.id) ? 0.45 : 1 }}><Icon name={deletingIds.includes(item.id) ? "refresh" : "trash"} size={14} strokeWidth={2} /></button>
-              </div>
-            </div>;
-          })}
-        </div>}
-      </div>
 
       {dashboard && (
         <div>
@@ -924,9 +1084,9 @@ function ReportsView({ navigate, viewParams = {} }) {
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               {dashboard.filters.executives.length > 0 && (
                 <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>
-                  Ejecutivo
+                  {dashboard.filters.dimensionLabel || "Ejecutivo"}
                   <select aria-label="Filtrar por ejecutivo" value={executive} onChange={e => onExecutiveChange(e.target.value)} style={{ height: 36, padding: "0 10px", borderRadius: 9, border: "1px solid var(--line)", fontSize: 12.5 }}>
-                    <option value="">Todos los ejecutivos</option>
+                    <option value="">Todos</option>
                     {dashboard.filters.executives.map(name => <option key={name} value={name}>{name}</option>)}
                   </select>
                 </label>
@@ -944,8 +1104,8 @@ function ReportsView({ navigate, viewParams = {} }) {
           )}
 
           <ReportKpis items={[
-            { label: "ROF acumulado", value: rpUsd(dashboard.summary.current_rof), sub: corporate ? "Excel Corporativa por grupos" : "cifra oficial CSV" },
-            { label: "Volumen acumulado", value: rpUsd(dashboard.summary.current_volume), sub: corporate ? "detalle de operaciones" : "cifra oficial CSV" },
+            { label: "ROF acumulado", value: rpPen(dashboard.summary.current_rof), sub: corporate ? "Excel Corporativa por grupos" : "detalle de operaciones · PEN" },
+            { label: "Volumen acumulado", value: rpUsd(dashboard.summary.current_volume), sub: "detalle de operaciones" },
             { label: "Spread promedio", value: rpFmt(dashboard.summary.current_spread, 1), sub: "detalle de operaciones" },
             { label: "Clientes únicos", value: rpFmt(dashboard.summary.current_clients, 0), sub: "detalle de operaciones" },
           ]} />
@@ -955,8 +1115,8 @@ function ReportsView({ navigate, viewParams = {} }) {
               <div className="eyebrow" style={{ marginBottom: 4 }}>Corporativa</div>
               <h3 style={{ margin: "0 0 12px", fontSize: 17, fontWeight: 800 }}>Avance acumulado por grupo</h3>
               <ReportKpis items={[
-                { label: "Meta acumulada", value: rpUsd(dashboard.group_progress.summary.target), sub: "fuente oficial Corporativa" },
-                { label: "ROF acumulado", value: rpUsd(dashboard.group_progress.summary.official_rof), sub: "fuente oficial Corporativa" },
+                { label: "Meta acumulada", value: rpPen(dashboard.group_progress.summary.target), sub: "fuente oficial Corporativa · PEN" },
+                { label: "ROF acumulado", value: rpPen(dashboard.group_progress.summary.official_rof), sub: "fuente oficial Corporativa · PEN" },
                 { label: "Avance", value: dashboard.group_progress.summary.progress == null ? "—" : `${rpFmt(dashboard.group_progress.summary.progress, 1)}%`, sub: "ROF / Meta" },
               ]} />
               <div style={{ marginTop: 16 }}>
@@ -969,7 +1129,7 @@ function ReportsView({ navigate, viewParams = {} }) {
                 <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Las filas "Total" se separan para evitar doble conteo</p>
                 <ReportTable columns={[
                   { key: "group", label: "Grupo" }, { key: "executive", label: "Ejecutivo" },
-                  { key: "target", label: "Meta", format: rpUsd }, { key: "official_rof", label: "ROF", format: rpUsd },
+                  { key: "target", label: "Meta", format: rpPen }, { key: "official_rof", label: "ROF", format: rpPen },
                   { key: "calculated_progress", label: "Avance", format: v => v == null ? "—" : `${rpFmt(v, 1)}%` },
                   { key: "reported_progress", label: "Avance informado", format: v => v == null ? "—" : `${rpFmt(v, 1)}%` },
                 ]} rows={dashboard.group_progress.executives} />
@@ -979,8 +1139,8 @@ function ReportsView({ navigate, viewParams = {} }) {
                 <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Compara el ROF acumulado oficial con el detalle al mismo corte</p>
                 <ReportTable columns={[
                   { key: "group", label: "Grupo" }, { key: "executive", label: "Ejecutivo" },
-                  { key: "official_rof", label: "ROF Excel", format: rpUsd }, { key: "detail_rof", label: "ROF detalle", format: rpUsd },
-                  { key: "rof_difference", label: "Diferencia", format: rpUsd, tone: v => Math.abs(v || 0) <= 1 ? "positive" : "negative" },
+                  { key: "official_rof", label: "ROF Excel", format: rpPen }, { key: "detail_rof", label: "ROF detalle", format: rpPen },
+                  { key: "rof_difference", label: "Diferencia", format: rpPen, tone: v => Math.abs(v || 0) <= 1 ? "positive" : "negative" },
                   { key: "detail_volume", label: "Volumen detalle", format: rpUsd }, { key: "operations", label: "Operaciones" },
                 ]} rows={dashboard.tables.group_reconciliation} />
               </div>
@@ -988,9 +1148,9 @@ function ReportsView({ navigate, viewParams = {} }) {
           )}
 
           <div className="rp-chart-grid">
-            <ChartCard title="ROF mensual" subtitle={corporate ? "Comparativo mensual desde el detalle · miles" : "Comparativo mensual y meta oficial · miles"} delta={dashboard.charts.rof.variation}
-              legend={rpYearLegend(years, corporate ? [] : [{ label: `Meta ${years[1]}`, color: "var(--blue)" }])}
-              downloadSpec={{ filename: `rof_${dashboard.period.current}`, rows: dashboard.charts.rof.rows, columns: [{ label: "Mes", key: "label" }, { label: `ROF ${years[0]}`, key: `rof_${years[0]}` }, { label: `ROF ${years[1]}`, key: `rof_${years[1]}` }, { label: "Meta", key: "target" }] }}>
+            <ChartCard title="ROF mensual" subtitle={corporate ? "Comparativo mensual desde el detalle · miles de PEN" : "Comparativo mensual y metas editadas · miles de PEN"} delta={dashboard.charts.rof.variation}
+              legend={rpYearLegend(years, corporate ? [] : [{ label: `Meta ${years[0]}`, color: "var(--gold-600)" }, { label: `Meta ${years[1]}`, color: "var(--blue)" }])}
+              downloadSpec={{ filename: `rof_${dashboard.period.current}`, rows: dashboard.charts.rof.rows, columns: [{ label: "Mes", key: "label" }, { label: `ROF ${years[0]}`, key: `rof_${years[0]}` }, { label: `Meta ${years[0]}`, key: `target_${years[0]}` }, { label: `ROF ${years[1]}`, key: `rof_${years[1]}` }, { label: `Meta ${years[1]}`, key: `target_${years[1]}` }] }}>
               <GroupedBarChart rows={dashboard.charts.rof.rows} years={years} field="rof" showTarget={!corporate} showTip={showTip} hideTip={hideTip} />
             </ChartCard>
             <ChartCard title="Volumen mensual" subtitle={corporate ? "Comparativo mensual desde el detalle · miles" : "Comparativo mensual oficial · miles"} delta={dashboard.charts.volume.variation}
@@ -1035,8 +1195,8 @@ function ReportsView({ navigate, viewParams = {} }) {
             <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Participación del Top 3 frente a los demás clientes</p>
             <ReportTable columns={[
               { key: "label", label: "Ejecutivo" }, { key: "top3", label: "Top 3", format: v => `${rpFmt(v, 1)}%` },
-              { key: "others", label: "Otros", format: v => `${rpFmt(v, 1)}%` }, { key: "top3_value", label: "ROF Top 3 (miles)", format: rpThousands },
-              { key: "total_value", label: "ROF total (miles)", format: rpThousands }, { key: "clients", label: "Clientes Top 3" },
+              { key: "others", label: "Otros", format: v => `${rpFmt(v, 1)}%` }, { key: "top3_value", label: "ROF Top 3 (miles PEN)", format: rpThousands },
+              { key: "total_value", label: "ROF total (miles PEN)", format: rpThousands }, { key: "clients", label: "Clientes Top 3" },
             ]} rows={dashboard.charts.top3_by_executive} />
           </div>
 
@@ -1045,8 +1205,8 @@ function ReportsView({ navigate, viewParams = {} }) {
               <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700 }}>Avance mensual y acumulado</h3>
               <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>El avance se recalcula como ROF oficial / Meta</p>
               <ReportTable columns={[
-                { key: "label", label: "Mes" }, { key: "target", label: "Meta", format: rpThousands }, { key: "rof", label: "ROF", format: rpThousands },
-                { key: "gap", label: "Gap", format: rpThousands, tone: v => v >= 0 ? "positive" : "negative" },
+                { key: "label", label: "Mes" }, { key: "target", label: "Meta (miles PEN)", format: rpThousands }, { key: "rof", label: "ROF (miles PEN)", format: rpThousands },
+                { key: "gap", label: "Gap (miles PEN)", format: rpThousands, tone: v => v >= 0 ? "positive" : "negative" },
                 { key: "progress", label: "Avance", format: v => v == null ? "—" : `${rpFmt(v, 1)}%` },
                 { key: "target_cumulative", label: "Meta acum.", format: rpThousands }, { key: "rof_cumulative", label: "ROF acum.", format: rpThousands },
                 { key: "gap_cumulative", label: "Gap acum.", format: rpThousands, tone: v => v >= 0 ? "positive" : "negative" },
@@ -1060,26 +1220,25 @@ function ReportsView({ navigate, viewParams = {} }) {
             <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Base resumida para revisión y exportación</p>
             <ReportTable columns={[
               { key: "label", label: "Mes" },
-              { key: `rof_${years[0]}`, label: `ROF ${years[0]}`, format: rpThousands }, { key: `rof_${years[1]}`, label: `ROF ${years[1]}`, format: rpThousands },
-              { key: "target", label: "Meta", format: rpThousands },
-              { key: `volume_${years[0]}`, label: `Vol. ${years[0]}`, format: rpThousands }, { key: `volume_${years[1]}`, label: `Vol. ${years[1]}`, format: rpThousands },
+              { key: `rof_${years[0]}`, label: `ROF ${years[0]} (miles PEN)`, format: rpThousands }, { key: `rof_${years[1]}`, label: `ROF ${years[1]} (miles PEN)`, format: rpThousands },
+              { key: `target_${years[0]}`, label: `Meta ${years[0]} (miles PEN)`, format: rpThousands }, { key: `target_${years[1]}`, label: `Meta ${years[1]} (miles PEN)`, format: rpThousands },
+              { key: `volume_${years[0]}`, label: `Vol. ${years[0]} (miles USD)`, format: rpThousands }, { key: `volume_${years[1]}`, label: `Vol. ${years[1]} (miles USD)`, format: rpThousands },
             ]} rows={dashboard.charts.rof.rows.map((row, index) => ({
               label: row.label,
-              [`rof_${years[0]}`]: row[`rof_${years[0]}`], [`rof_${years[1]}`]: row[`rof_${years[1]}`], target: row.target,
+              [`rof_${years[0]}`]: row[`rof_${years[0]}`], [`rof_${years[1]}`]: row[`rof_${years[1]}`],
+              [`target_${years[0]}`]: row[`target_${years[0]}`], [`target_${years[1]}`]: row[`target_${years[1]}`],
               [`volume_${years[0]}`]: dashboard.charts.volume.rows[index]?.[`volume_${years[0]}`], [`volume_${years[1]}`]: dashboard.charts.volume.rows[index]?.[`volume_${years[1]}`],
             }))} />
           </div>
 
           {!corporate && (
             <div className="card" style={{ padding: 18, margin: "16px 0 40px" }}>
-              <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700 }}>Conciliación CSV vs. detalle</h3>
-              <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>Las diferencias no reemplazan la cifra oficial; sirven para revisión</p>
+              <h3 style={{ margin: "0 0 4px", fontSize: 15, fontWeight: 700 }}>Detalle mensual por responsable</h3>
+              <p style={{ margin: "0 0 12px", fontSize: 12, color: "var(--muted)" }}>ROF, volumen y operaciones reconstruidos desde el detalle cargado</p>
               <ReportTable columns={[
-                { key: "year", label: "Año" }, { key: "month", label: "Mes" }, { key: "executive", label: "Ejecutivo" },
-                { key: "official_rof", label: "ROF CSV", format: v => rpFmt(v, 1) }, { key: "detail_rof", label: "ROF detalle", format: v => rpFmt(v, 1) },
-                { key: "rof_difference", label: "Diferencia ROF", format: v => rpFmt(v, 1), tone: v => Math.abs(v || 0) < 0.01 ? "positive" : "negative" },
-                { key: "official_volume", label: "Volumen CSV", format: v => rpFmt(v, 1) }, { key: "detail_volume", label: "Volumen detalle", format: v => rpFmt(v, 1) },
-                { key: "volume_difference", label: "Diferencia vol.", format: v => rpFmt(v, 1), tone: v => Math.abs(v || 0) < 0.01 ? "positive" : "negative" },
+                { key: "year", label: "Año" }, { key: "month", label: "Mes" }, { key: "executive", label: dashboard.filters.dimensionLabel || "Responsable" },
+                { key: "target", label: "Meta ROF (PEN)", format: rpPen }, { key: "detail_rof", label: "ROF real (PEN)", format: rpPen },
+                { key: "detail_volume", label: "Volumen real (USD)", format: rpUsd },
                 { key: "operations", label: "Operaciones" },
               ]} rows={dashboard.tables.reconciliation} />
             </div>

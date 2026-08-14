@@ -329,6 +329,29 @@ button { color: inherit; }
 .file-item.calendar-file-item {
   grid-template-columns: minmax(180px, 1.5fr) minmax(160px, .8fr) 33px;
 }
+.channel-picker {
+  grid-column: 1 / -1;
+  padding: 10px;
+  border-top: 1px solid var(--line-2);
+  background: var(--surface-2);
+  border-radius: 9px;
+}
+.channel-picker-heading { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 8px; }
+.channel-picker-heading span { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.channel-picker-heading strong { color: var(--ink-2); font-size: 10.5px; }
+.channel-picker-heading small { color: var(--muted); font-size: 9.5px; }
+.channel-picker-heading button { color: var(--green-700); font-size: 9.5px; font-weight: 800; }
+.channel-picker-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.channel-group { min-width: 0; padding: 7px; border: 1px solid var(--line); border-radius: 8px; }
+.channel-group legend { padding: 0 4px; color: var(--ink-2); font-size: 9.5px; font-weight: 800; }
+.channel-group legend span { color: var(--muted); font-weight: 600; }
+.channel-options { display: flex; flex-wrap: wrap; gap: 5px; max-height: 94px; overflow: auto; }
+.channel-option { display: inline-flex; max-width: 100%; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); cursor: pointer; }
+.channel-option:has(input:checked) { border-color: var(--green); background: var(--green-tint); color: var(--green-700); }
+.channel-option input { accent-color: var(--green); }
+.channel-option span { overflow: hidden; font-size: 9.5px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.channel-option small { color: var(--muted); font-size: 8.5px; }
+.channel-picker-error { margin-top: 7px; color: var(--red); font-size: 9.5px; font-weight: 750; }
 .file-main { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .file-icon {
   display: grid;
@@ -511,6 +534,8 @@ button { color: inherit; }
   .file-item .select-wrap:nth-of-type(3) { grid-row: 3; }
   .remove-button { grid-column: 2; grid-row: 1; }
   .calendar-file-item .select-wrap { grid-column: 1 / -1; grid-row: 2; }
+  .channel-picker { grid-column: 1 / -1; }
+  .channel-picker-groups { grid-template-columns: 1fr; }
   .card-footer { align-items: stretch; flex-direction: column; }
   .footer-actions { width: 100%; flex-direction: row; }
   .footer-actions .primary-button { min-width: 0; width: auto; padding: 0 8px; font-size: clamp(10px, 2.6vw, 12.5px); }

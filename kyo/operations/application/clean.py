@@ -9,7 +9,20 @@ import pandas as pd
 
 from kyo.operations.domain import catalog
 from kyo.operations.domain.models import CleanResult, IngestResult
-from kyo.shared.domain.channel import channel_key, is_mesa_channel
+from kyo.shared.domain.channel import (
+    channel_display,
+    channel_key,
+    channel_matches_selection,
+    is_mesa_channel,
+    normalize_channel_selection,
+)
+from kyo.shared.domain.fx import (
+    currency_code,
+    display_from_canonical,
+    infer_canonical_rate,
+    market_pair,
+    quote_convention,
+)
 
 logger = logging.getLogger("kyo.clean")
 
@@ -56,8 +69,26 @@ BANCA_EMPRESA_MARKERS = {
     "nivel 3", "ejecutivo", "trader de la cartera actual",
 }
 
+CHANNEL_FIELDS = ("canal", "canal_atencion", "canal_general")
+CHANNEL_SOURCE_ALIASES = {
+    "canal": {"canal", "canal operacion", "canal de operacion"},
+    "canal_atencion": {"canal de atencion", "canal atencion"},
+    "canal_general": {"cangen", "canal general", "canal gen"},
+}
+SCHEMA_CHANNEL_POSITIONS = {
+    SCHEMA_EMPRESA: (("canal", 8),),
+    SCHEMA_EMPRESA_DETALLE: (("canal", 14),),
+    SCHEMA_CORPO: (("canal", 14),),
+    SCHEMA_INSTITUCIONAL: (("canal", 14),),
+    SCHEMA_NEGOCIO: (("canal", 6), ("canal_atencion", 7)),
+}
 
-def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> CleanResult:
+
+def normalize(
+    ingest: IngestResult,
+    schema_hint: str | None = SCHEMA_AUTO,
+    selected_channels: object = None,
+) -> CleanResult:
     df = ingest.df.copy()
     warnings: list[str] = []
     requested_schema = _normalize_schema_hint(schema_hint)
@@ -65,14 +96,17 @@ def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> Cl
     effective_schema = detected_schema if requested_schema == SCHEMA_AUTO else requested_schema
     _validate_schema_hint(requested_schema, detected_schema, schema_confidence, df.columns)
 
+    df = _ensure_channel_source_columns(df, effective_schema)
     df, missing = _rename_columns(df, warnings)
     df = _apply_schema_roles(df, effective_schema)
     df = _repair_mojibake(df)
     df = _coerce_types(df, warnings)
-    df, channel_dropped = _filter_md_channel(df, warnings)
+    channel_selection = normalize_channel_selection(selected_channels)
+    df, channel_dropped = _filter_channels(df, warnings, channel_selection)
     rows_after_channel_filter = len(df)
     df = _normalize_products(df)
     df = _normalize_pairs(df)
+    df = _derive_fx_economics(df, warnings)
     before_invalid = len(df)
     df = _drop_invalid(df, warnings)
     invalid_dropped = before_invalid - len(df)
@@ -83,6 +117,8 @@ def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> Cl
         "clean_rows": len(df),
         "rows_after_channel_filter": rows_after_channel_filter,
         "dropped_non_md_channel": channel_dropped,
+        "dropped_unselected_channel": channel_dropped,
+        "selected_channels": sorted(channel_selection),
         "dropped_invalid_rows": invalid_dropped,
         "warnings": warnings,
         "missing_columns": missing,
@@ -92,6 +128,7 @@ def normalize(ingest: IngestResult, schema_hint: str | None = SCHEMA_AUTO) -> Cl
         "schema_confidence": schema_confidence,
         "date_range": date_range,
         "latest_date": date_range[1] if date_range else None,
+        "fx_quality": _fx_quality_summary(df),
     }
 
     return CleanResult(
@@ -185,6 +222,8 @@ def _normalize_schema_hint(schema_hint: str | None) -> str:
         "banca_negocio_real_estate": SCHEMA_NEGOCIO_REAL_ESTATE,
         "real_estate": SCHEMA_NEGOCIO_REAL_ESTATE,
         "realestate": SCHEMA_NEGOCIO_REAL_ESTATE,
+        "inmobiliaria": SCHEMA_NEGOCIO_REAL_ESTATE,
+        "banca_inmobiliaria": SCHEMA_NEGOCIO_REAL_ESTATE,
     }
     if key not in aliases:
         raise ValueError(f"Formato de archivo no soportado: {schema_hint}")
@@ -226,12 +265,17 @@ def _apply_schema_roles(df: pd.DataFrame, schema: str) -> pd.DataFrame:
         else:
             df["trader"] = df["trader"].where(df["trader"].notna(), df["ejecutivo"])
     if schema == SCHEMA_NEGOCIO_REAL_ESTATE:
-        # En Real Estate CLIENTE es la sociedad operativa, mientras que el
+        # En Banca Inmobiliaria CLIENTE es la sociedad/proyecto, mientras que el
         # agrupador comercial principal es GRUPO ECONOMICO. Ambos se conservan.
         if "nombre_cliente" in df.columns:
             df["cliente_legal"] = df["nombre_cliente"]
         if "grupo_economico" in df.columns:
-            df["nombre_cliente"] = df["grupo_economico"]
+            group_text = df["grupo_economico"].astype("string").str.strip()
+            valid_group = group_text.notna() & ~group_text.str.lower().isin(
+                {"", "0", "0.0", "nan", "none", "null"}
+            )
+            legal = df.get("cliente_legal", df.get("nombre_cliente"))
+            df["nombre_cliente"] = df["grupo_economico"].where(valid_group, legal)
         if "ejecutivo" in df.columns:
             if "trader" not in df.columns:
                 df["trader"] = df["ejecutivo"]
@@ -239,10 +283,7 @@ def _apply_schema_roles(df: pd.DataFrame, schema: str) -> pd.DataFrame:
                 df["trader"] = df["trader"].where(
                     df["trader"].notna(), df["ejecutivo"]
                 )
-        if "cartera" not in df.columns:
-            df["cartera"] = "REAL ESTATE"
-        else:
-            df["cartera"] = df["cartera"].fillna("REAL ESTATE")
+        df["cartera"] = "BANCA INMOBILIARIA"
     return df
 
 
@@ -275,8 +316,10 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
             warnings.append(f"Columnas canónicas duplicadas resueltas: {sorted(set(dropped))}")
         df = df.iloc[:, sorted(keep_idx)]
 
-    required = {"fecha_laboral", "cu", "volumen_usd", "spread", "canal"}
+    required = {"fecha_laboral", "cu", "volumen_usd", "spread"}
     missing = [c for c in required if c not in df.columns]
+    if not any(column in df.columns for column in CHANNEL_FIELDS):
+        missing.append("canal/canal_atencion/canal_general")
     if missing:
         warnings.append(f"Columnas requeridas ausentes: {missing}")
     return df, missing
@@ -359,26 +402,47 @@ def _normalize_products(df: pd.DataFrame) -> pd.DataFrame:
     return df[keep].reset_index(drop=True)
 
 
-def _filter_md_channel(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, int]:
-    channel_columns = [
-        column for column in ("canal", "canal_atencion") if column in df.columns
-    ]
+def _filter_channels(
+    df: pd.DataFrame,
+    warnings: list[str],
+    selected_channels: object = None,
+) -> tuple[pd.DataFrame, int]:
+    selected = normalize_channel_selection(selected_channels)
+    channel_columns = [column for column in CHANNEL_FIELDS if column in df.columns]
     if not channel_columns:
         warnings.append(
-            "No se pudo filtrar por MD porque no existe Canal ni Canal de Atención"
+            "No se pudo filtrar por canal porque no existe Canal, "
+            "Canal de Atención ni CANGEN"
         )
         return df, 0
     before = len(df)
     keep = pd.Series(False, index=df.index)
     for column in channel_columns:
-        keep |= df[column].apply(_channel_key).apply(_is_md_channel)
+        keep |= df[column].apply(
+            lambda value: channel_matches_selection(value, selected)
+        )
     dropped = int(before - keep.sum())
     if dropped:
-        warnings.append(f"{dropped} filas descartadas por canal distinto de MD")
+        warnings.append(f"{dropped} filas descartadas por canal no seleccionado")
     df = df[keep].copy()
     if len(df):
-        df["canal"] = "Mesa de dinero"
+        display = pd.Series(None, index=df.index, dtype="object")
+        for column in channel_columns:
+            raw = df[column]
+            usable = raw.notna() & raw.astype("string").str.strip().ne("")
+            selected_here = raw.apply(
+                lambda value: channel_matches_selection(value, selected)
+            )
+            display = display.where(
+                display.notna() | ~usable | ~selected_here, raw
+            )
+        df["canal"] = display.apply(channel_display)
     return df.reset_index(drop=True), dropped
+
+
+def _filter_md_channel(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame, int]:
+    """Compatibilidad para consumidores históricos que filtran únicamente MD."""
+    return _filter_channels(df, warnings, {"mesa"})
 
 
 # Alias conservados para los consumidores/tests historicos; la definicion vive
@@ -392,15 +456,193 @@ def _is_md_channel(key: str) -> bool:
 
 def _normalize_pairs(df: pd.DataFrame) -> pd.DataFrame:
     if "moneda" not in df.columns:
+        df["moneda_source"] = "USD/PEN"
+        df["currency_code"] = "USD"
+        df["moneda"] = "USD/PEN"
+        df["quote_convention"] = "pen_per_usd"
         return df
-    def _map(val):
-        if not val or str(val) in ("None", "nan"):
-            return "USD/PEN"
-        v = str(val).upper()
-        if "EUR" in v: return "EUR/PEN"
-        return "USD/PEN"
-    df["moneda"] = df["moneda"].apply(_map)
+    df["moneda_source"] = df["moneda"]
+    df["currency_code"] = df["moneda_source"].apply(currency_code)
+    df["moneda"] = df["currency_code"].apply(market_pair)
+    df["quote_convention"] = df["currency_code"].apply(quote_convention)
     return df
+
+
+def _ensure_channel_source_columns(df: pd.DataFrame, schema: str) -> pd.DataFrame:
+    """Recupera fuentes de canal por encabezado y layout bancario oficial."""
+    output = df.copy()
+    renames: dict[object, str] = {}
+    assigned: set[str] = set()
+    for field, aliases in CHANNEL_SOURCE_ALIASES.items():
+        matches = [
+            column for column in output.columns
+            if _column_key(column) in aliases
+        ]
+        if matches:
+            renames[matches[0]] = field
+            assigned.add(field)
+    for field, index in SCHEMA_CHANNEL_POSITIONS.get(schema, ()):
+        if field in assigned or index >= len(output.columns):
+            continue
+        column = output.columns[index]
+        if column in renames:
+            continue
+        renames[column] = field
+        assigned.add(field)
+    return output.rename(columns=renames) if renames else output
+
+
+def _derive_fx_economics(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
+    """Añade unidades canónicas sin destruir las columnas recibidas.
+
+    ``spread`` queda como la medida efectiva que consume el pipeline; el valor
+    del libro permanece en ``spread_source`` y el recalculado explícito en
+    ``spread_bps_economic``.
+    """
+    df = df.copy()
+    source_spread = pd.to_numeric(
+        df["spread"] if "spread" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    df["spread_source"] = source_spread
+    rof = pd.to_numeric(
+        df["rof"] if "rof" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    volume_usd = pd.to_numeric(
+        df["volumen_usd"] if "volumen_usd" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    economic = pd.Series(float("nan"), index=df.index, dtype=float)
+    economic_mask = rof.ge(0) & volume_usd.gt(0)
+    economic.loc[economic_mask] = (
+        rof.loc[economic_mask] / volume_usd.loc[economic_mask] * 10_000.0
+    )
+    df["spread_bps_economic"] = economic
+    # Cuando el archivo trae ROF, ese dato manda: una fila con ROF inválido no
+    # debe volver silenciosamente al spread legado. El fallback solo mantiene
+    # compatibilidad con formatos históricos que no incluyen ROF en absoluto.
+    df["spread"] = economic if "rof" in df.columns else source_spread
+
+    for source, audit in (("div_usd", "div_usd_source"),
+                          ("div_usd_tr", "div_usd_tr_source")):
+        values = pd.to_numeric(
+            df[source] if source in df.columns else pd.Series(index=df.index, dtype=float),
+            errors="coerce",
+        )
+        df[audit] = values
+
+    volume_div = pd.to_numeric(
+        df["volumen_div"] if "volumen_div" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    client_canonical = pd.Series(float("nan"), index=df.index, dtype=float)
+    valid_amounts = volume_usd.gt(0) & volume_div.gt(0)
+    client_canonical.loc[valid_amounts] = (
+        volume_usd.loc[valid_amounts] / volume_div.loc[valid_amounts]
+    )
+    df["client_rate_usd_per_div"] = client_canonical
+
+    desk_rates = []
+    orientations = []
+    raw_client_canonical = []
+    for idx in df.index:
+        code = df.at[idx, "currency_code"]
+        client = client_canonical.at[idx]
+        raw_client, _ = infer_canonical_rate(df.at[idx, "div_usd_source"], code, client)
+        desk, orientation = infer_canonical_rate(df.at[idx, "div_usd_tr_source"], code, client)
+        raw_client_canonical.append(raw_client)
+        desk_rates.append(desk)
+        orientations.append(orientation)
+    df["div_usd_normalized"] = raw_client_canonical
+    df["desk_rate_usd_per_div"] = desk_rates
+    df["fx_rate_orientation"] = orientations
+    df["client_rate_display"] = [
+        display_from_canonical(rate, code)
+        for rate, code in zip(client_canonical, df["currency_code"])
+    ]
+    df["desk_rate_display"] = [
+        display_from_canonical(rate, code)
+        for rate, code in zip(df["desk_rate_usd_per_div"], df["currency_code"])
+    ]
+
+    usd_pen = pd.to_numeric(
+        df["usd_pen"] if "usd_pen" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    usd_pen_tr = pd.to_numeric(
+        df["usd_pen_tr"] if "usd_pen_tr" in df.columns else pd.Series(index=df.index, dtype=float),
+        errors="coerce",
+    )
+    is_divisa_row = df["currency_code"].ne("USD")
+    mixed_leg = is_divisa_row & usd_pen.gt(0) & usd_pen_tr.gt(0)
+    df["mixed_leg"] = mixed_leg.fillna(False)
+
+    flags = []
+    client_rate_mismatch = pd.Series(False, index=df.index, dtype=bool)
+    for idx in df.index:
+        row_flags = []
+        if not volume_usd.at[idx] > 0:
+            row_flags.append("invalid_volume_usd")
+        if is_divisa_row.at[idx] and not volume_div.at[idx] > 0:
+            row_flags.append("invalid_volume_div")
+        if pd.notna(rof.at[idx]) and rof.at[idx] < 0:
+            row_flags.append("negative_rof")
+        if pd.isna(economic.at[idx]):
+            row_flags.append("economic_spread_unavailable")
+        if is_divisa_row.at[idx] and not pd.notna(df.at[idx, "desk_rate_usd_per_div"]):
+            row_flags.append("invalid_div_usd_tr")
+        if mixed_leg.at[idx]:
+            row_flags.append("mixed_leg")
+        raw_normalized = df.at[idx, "div_usd_normalized"]
+        canonical = client_canonical.at[idx]
+        if (
+            is_divisa_row.at[idx] and pd.notna(raw_normalized) and pd.notna(canonical)
+            and canonical > 0 and abs(raw_normalized / canonical - 1.0) > 0.01
+        ):
+            row_flags.append("client_rate_mismatch")
+            client_rate_mismatch.at[idx] = True
+        flags.append(",".join(row_flags))
+    df["fx_quality_flags"] = flags
+
+    # Los detalles de Banca Empresa rotulan las operaciones multimoneda como
+    # ``DIVISAS``. Comercialmente pertenecen al motor Spot; se conserva el
+    # producto original para auditoría y solo se normaliza la familia aquí.
+    spot = (
+        df.get("producto", pd.Series("Spot", index=df.index))
+        .astype(str).str.strip().str.lower()
+        .isin(("spot", "trading", "divisas"))
+    )
+    valid_spread = economic.gt(0) & ~mixed_leg.fillna(False)
+    valid_rate = (
+        valid_spread & client_canonical.gt(0)
+        & pd.to_numeric(df["desk_rate_usd_per_div"], errors="coerce").gt(0)
+        & ~client_rate_mismatch
+    )
+    df["eligible_divisa_spread"] = (is_divisa_row & spot & valid_spread).fillna(False)
+    df["eligible_divisa_rate"] = (is_divisa_row & spot & valid_rate).fillna(False)
+
+    fx_rows = int(is_divisa_row.sum())
+    excluded = int((is_divisa_row & ~df["eligible_divisa_spread"]).sum())
+    if fx_rows:
+        warnings.append(
+            f"Divisas Spot: {fx_rows - excluded} filas válidas para spread y "
+            f"{excluded} excluidas del modelo por calidad/doble pierna"
+        )
+    return df
+
+
+def _fx_quality_summary(df: pd.DataFrame) -> dict:
+    if "currency_code" not in df.columns:
+        return {"rows": 0, "currencies": [], "eligibleSpread": 0, "eligibleRate": 0}
+    divisa = df["currency_code"].astype(str).ne("USD")
+    return {
+        "rows": int(divisa.sum()),
+        "currencies": sorted(df.loc[divisa, "currency_code"].dropna().astype(str).unique().tolist()),
+        "eligibleSpread": int(df.get("eligible_divisa_spread", pd.Series(False, index=df.index)).sum()),
+        "eligibleRate": int(df.get("eligible_divisa_rate", pd.Series(False, index=df.index)).sum()),
+        "mixedLeg": int(df.get("mixed_leg", pd.Series(False, index=df.index)).sum()),
+    }
 
 
 def _drop_invalid(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:

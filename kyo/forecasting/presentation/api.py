@@ -50,8 +50,14 @@ async def get_featured(request: Request):
     cache = app_state.featured_cache
     if cache:
         try:
-            from kyo.forecasting.application.service import FEATURE_SCHEMA
-            if tuple(cache.get("featureSchema") or ()) != FEATURE_SCHEMA:
+            from kyo.forecasting.application.service import (
+                CACHE_SCHEMA_VERSION,
+                FEATURE_SCHEMA,
+            )
+            if (
+                tuple(cache.get("featureSchema") or ()) != FEATURE_SCHEMA
+                or cache.get("cacheSchemaVersion") != CACHE_SCHEMA_VERSION
+            ):
                 cache = None
         except Exception:
             cache = None
@@ -299,7 +305,7 @@ async def export_calendar(request: Request):
 
 @router.get("/api/featured/export-detailed")
 async def export_detailed_calendar(months: int = 2, recent_months: int = 6):
-    """Exporta la matriz cliente × fecha con las 27 columnas auditables."""
+    """Exporta la matriz cliente × fecha con las 28 columnas auditables."""
     if not (app_state.is_ready and app_state.clean is not None):
         raise HTTPException(
             400,

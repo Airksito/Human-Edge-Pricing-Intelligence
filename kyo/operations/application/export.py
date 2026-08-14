@@ -175,7 +175,7 @@ def _spread_ranges(tx: pd.DataFrame, profiles: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
     work = tx.copy()
     if "producto" in work:
-        work = work[work["producto"].astype(str).str.strip().str.lower().isin(("spot", "trading"))]
+        work = work[work["producto"].astype(str).str.strip().str.lower().isin(("spot", "trading", "divisas"))]
     work["spread"] = pd.to_numeric(work["spread"], errors="coerce")
     work = work.dropna(subset=["spread"])
     if work.empty:

@@ -71,6 +71,7 @@ def connect(db_path: Path) -> None:
                 new_conn.execute("PRAGMA foreign_keys=ON")
                 _run_migrations(new_conn)
                 _ensure_agenda_columns(new_conn)
+                _ensure_quote_fx_columns(new_conn)
                 _cleanup_retired_marketpulse_leads(new_conn)
         except Exception:
             new_conn.rollback()
@@ -127,6 +128,13 @@ MIGRATIONS = [
       source_schema TEXT NOT NULL, rows INTEGER NOT NULL, size_bytes INTEGER NOT NULL,
       created_at TEXT NOT NULL, last_used_at TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_report_targets_last_used ON report_targets(last_used_at DESC)",
+    # Matriz editable 2025/2026 generada desde el detalle. Se guarda por banca
+    # y dimensión (ejecutivo/trader/cartera), independiente del nombre físico
+    # del Excel, para que una recarga mensual no obligue a digitarla otra vez.
+    """CREATE TABLE IF NOT EXISTS report_target_matrices (
+      portfolio_key TEXT NOT NULL, dimension TEXT NOT NULL,
+      targets_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL,
+      PRIMARY KEY (portfolio_key, dimension))""",
     # Barras intradía (export Bloomberg/BQuant) para el motor de volatilidad.
     # Acumulativas por (pair, ts): re-subir una ventana que se solapa no duplica.
     """CREATE TABLE IF NOT EXISTS market_intraday_bars (
@@ -220,6 +228,44 @@ def _ensure_agenda_columns(conn: sqlite3.Connection) -> None:
     # Teléfono de contacto: se agregó después de la tabla original.
     _ensure_text_columns(conn, "agenda_contacts", ("phone",))
     _ensure_text_columns(conn, "client_overrides", ("phone",))
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(agenda_items)")}
+    definitions = {
+        "recurrence_series_id": "TEXT",
+        "recurrence_rule": "TEXT",
+        "recurrence_index": "INTEGER",
+        "recurrence_generated_until": "TEXT",
+    }
+    for name, definition in definitions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE agenda_items ADD COLUMN {name} {definition}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_agenda_items_owner_series "
+        "ON agenda_items(owner_id, recurrence_series_id, scheduled_date)"
+    )
+    conn.commit()
+
+
+def _ensure_quote_fx_columns(conn: sqlite3.Connection) -> None:
+    """Migración aditiva de cotizaciones anteriores al Spot multimoneda."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quotes'"
+    ).fetchone()
+    if not exists:
+        return
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(quotes)")}
+    definitions = {
+        "volumen_div": "REAL",
+        "tc_tr": "REAL",
+        "usd_pen_reference": "REAL",
+        "rof_pen": "REAL",
+        "spread_source": "REAL",
+        "quote_convention": "TEXT",
+        "volume_basis": "TEXT",
+        "quality_flags": "TEXT",
+    }
+    for name, sql_type in definitions.items():
+        if name not in columns:
+            conn.execute(f"ALTER TABLE quotes ADD COLUMN {name} {sql_type}")
     conn.commit()
 
 

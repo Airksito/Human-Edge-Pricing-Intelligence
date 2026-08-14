@@ -106,14 +106,19 @@ async def create_item(request: Request):
 @router.patch("/items/{item_id}")
 async def patch_item(item_id: str, request: Request):
     data = await _json_object(request)
+    scope = data.get("scope") or "occurrence"
     # Tolerar también `{ownerId, changes:{...}}` para clientes que prefieren
     # separar metadata de mutación, manteniendo el contrato directo principal.
     if isinstance(data.get("changes"), dict):
         data = {**data["changes"], "ownerId": data.get("ownerId")}
     try:
+        if scope not in {"occurrence", "series"}:
+            raise ValidationError("scope invalido; use occurrence o series")
         owner_id, changes, participants = normalize_item_patch(data)
         with connection_scope() as conn:
-            item = repository.update_item(conn, item_id, owner_id, changes, participants)
+            item = repository.update_item(
+                conn, item_id, owner_id, changes, participants, scope=scope
+            )
     except ValidationError as exc:
         raise _bad_request(exc) from exc
     if not item:
@@ -122,14 +127,32 @@ async def patch_item(item_id: str, request: Request):
 
 
 @router.delete("/items/{item_id}")
-async def delete_item(item_id: str, ownerId: str = Query(...)):
+async def delete_item(
+    item_id: str, ownerId: str = Query(...), scope: str = Query("occurrence")
+):
     """Cancelación recuperable; no borra la trazabilidad ni el UID ICS."""
+    try:
+        owner_id = clean_owner(ownerId)
+        if scope not in {"occurrence", "series"}:
+            raise ValidationError("scope invalido; use occurrence o series")
+    except ValidationError as exc:
+        raise _bad_request(exc) from exc
+    with connection_scope() as conn:
+        item = repository.cancel_item(conn, item_id, owner_id, scope)
+    if not item:
+        raise HTTPException(404, "agenda item no encontrado")
+    return {"ok": True, "item": item}
+
+
+@router.delete("/items/{item_id}/recurrence")
+async def delete_recurrence(item_id: str, ownerId: str = Query(...)):
+    """Detiene una serie: conserva esta ocurrencia y cancela las futuras."""
     try:
         owner_id = clean_owner(ownerId)
     except ValidationError as exc:
         raise _bad_request(exc) from exc
     with connection_scope() as conn:
-        item = repository.cancel_item(conn, item_id, owner_id)
+        item = repository.stop_recurrence(conn, item_id, owner_id)
     if not item:
         raise HTTPException(404, "agenda item no encontrado")
     return {"ok": True, "item": item}

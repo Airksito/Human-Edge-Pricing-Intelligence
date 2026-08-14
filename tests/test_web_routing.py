@@ -19,6 +19,7 @@ CALENDAR = (ROOT / "web" / "calendar.jsx").read_text(encoding="utf-8")
 DATA = (ROOT / "web" / "data.js").read_text(encoding="utf-8")
 SHELL = (ROOT / "web" / "shell.jsx").read_text(encoding="utf-8")
 ACCOUNT = (ROOT / "web" / "account.jsx").read_text(encoding="utf-8")
+DATASOURCES = (ROOT / "web" / "datasources.jsx").read_text(encoding="utf-8")
 OPERATIONS_API = (ROOT / "kyo" / "operations" / "presentation" / "api.py").read_text(encoding="utf-8")
 
 
@@ -56,6 +57,7 @@ console.log(JSON.stringify({
   client: hash(parsed('#/clients/CU%2F1?tab=notes&forecast=week&forecastDate=2026-07-13&junk=x')),
   quotes: hash(parsed('#/quotes?section=reports&tab=accepted&junk=x')),
   simulator: hash(parsed('#/simulator/CU%2F1?spread=14.5&product=Forward&volume=2500000&tipo=Venta&junk=x')),
+  simulatorMulticurrency: hash(parsed('#/simulator/CU1?spread=10&product=Spot&tipo=Compra&volume=750000&currency=JPY&volumeDIV=119602683.98&volumeBasis=DIV&junk=x')),
   simulatorInvalid: hash(parsed('#/simulator/CU1?spread=-2&product=Swap&volume=nope')),
   report: hash(parsed('#/reports?target=t1&cutoff=2026-07-13&executive=Ana%20Mar%C3%ADa&run=1&junk=x')),
   intraday: hash(parsed('#/data?tab=intraday')),
@@ -79,6 +81,10 @@ console.log(JSON.stringify({
         self.assertEqual("#/clients/CU%2F1?tab=notes&forecast=week&forecastDate=2026-07-13", self.routes["client"])
         self.assertEqual("#/quotes?section=reports&tab=accepted", self.routes["quotes"])
         self.assertEqual("#/simulator/CU%2F1?spread=14.5&product=Forward&tipo=Venta&volume=2500000", self.routes["simulator"])
+        self.assertEqual(
+            "#/simulator/CU1?spread=10&product=Spot&tipo=Compra&volume=750000&currency=JPY&volumeDIV=119602683.98&volumeBasis=DIV",
+            self.routes["simulatorMulticurrency"],
+        )
         self.assertEqual("#/simulator/CU1", self.routes["simulatorInvalid"])
         self.assertEqual("#/reports?target=t1&cutoff=2026-07-13&executive=Ana+Mar%C3%ADa&run=1", self.routes["report"])
         self.assertEqual("#/data?tab=intraday", self.routes["intraday"])
@@ -106,20 +112,20 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn("hierarchyColumns.map", OPERATIONS)
         self.assertIn('"typology_group": typology_group', OPERATIONS_API)
         self.assertIn('"level3": level3', OPERATIONS_API)
-        for bank in ("Banca Empresa", "Banca Corporativa", "Banca Institucional", "Banca Negocio", "Real Estate"):
+        for bank in ("Banca Empresa", "Banca Corporativa", "Banca Institucional", "Banca Negocio", "Banca Inmobiliaria"):
             start = DATA.index(f'"{bank}": [')
             first_field = DATA.index('key: "', start)
             self.assertEqual('key: "trader"', DATA[first_field:first_field + len('key: "trader"')])
 
-    def test_real_estate_is_a_separate_profile_with_required_detail(self):
-        self.assertIn("<option>Real Estate</option>", HE)
-        self.assertIn("<option>Real Estate</option>", ACCOUNT)
-        self.assertIn('"Real Estate": [', DATA)
+    def test_inmobiliaria_is_a_separate_profile_with_required_detail(self):
+        self.assertIn("<option>Banca Inmobiliaria</option>", HE)
+        self.assertIn("<option>Banca Inmobiliaria</option>", ACCOUNT)
+        self.assertIn('"Banca Inmobiliaria": [', DATA)
         self.assertIn('key: "grupo_economico"', DATA)
         self.assertIn('key: "cliente_legal"', DATA)
-        self.assertIn('Detalle Real Estate requerido', HE)
+        self.assertIn('Detalle de Banca Inmobiliaria requerido', HE)
         self.assertIn('handleExcelUpload(file, "banca_negocio_real_estate")', HE)
-        self.assertIn('form.team !== "Real Estate" || realEstateDetailReady', HE)
+        self.assertIn('form.team !== "Banca Inmobiliaria" || realEstateDetailReady', HE)
 
     def test_data_tabs_allow_intraday_consolidation_and_calendar_export(self):
         self.assertIn(
@@ -151,8 +157,8 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn("requestIdRef.current += 1", REPORTS)
         self.assertIn("analyzeControllerRef.current?.abort()", REPORTS)
         self.assertIn('if (viewParams.run !== "1") autoRunRef.current = "";', REPORTS)
-        self.assertIn("const sameRun = viewParams.run === \"1\"", REPORTS)
-        self.assertIn("runAnalysis(selectedTarget.id, cutoff, runExecutive)", REPORTS)
+        self.assertIn("const runMatrixAnalysis =", REPORTS)
+        self.assertIn('form.set("targets_json", JSON.stringify(matrixRows))', REPORTS)
         self.assertNotIn("new Date().toISOString().slice(0, 10)", REPORTS)
 
     def test_report_mutations_are_generation_guarded_and_non_active_delete_is_preserved(self):
@@ -166,18 +172,33 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn("if (!window.confirm", REPORTS)
         self.assertIn("const sameRoute = reportsRouteRef.current.signature === routeSignature", REPORTS)
         self.assertIn("if (sameRoute) navigate", REPORTS)
-        self.assertIn("disabled={uploading}", REPORTS)
-        self.assertIn("aria-disabled={uploading}", REPORTS)
-        self.assertIn("aria-busy={deletingIds.includes(item.id)}", REPORTS)
+        self.assertIn("ReportTargetsMatrix", REPORTS)
+        self.assertIn('form.set("dimension", dimension)', REPORTS)
 
     def test_simulator_route_params_sync_and_drive_controls(self):
-        self.assertIn("[viewParams.cu, viewParams.product, viewParams.tipo, viewParams.spread, viewParams.volume]", SIMULATOR)
+        self.assertIn(
+            "[viewParams.cu, viewParams.product, viewParams.tipo, viewParams.spread, "
+            "viewParams.volume, viewParams.currency, viewParams.volumeDIV, viewParams.volumeBasis]",
+            SIMULATOR,
+        )
+
+    def test_consolidator_selects_banking_profile_and_channels(self):
+        self.assertIn("CONSOLIDATION_CHANNELS", DATASOURCES)
+        self.assertIn('form.append("channels", channel)', DATASOURCES)
+        self.assertIn("Canales a procesar", DATASOURCES)
+        self.assertIn("Banca / perfil", DATASOURCES)
+        self.assertIn('value: "real_estate", label: "Banca Inmobiliaria"', DATASOURCES)
         self.assertIn('navigate("simulator", {', SIMULATOR)
-        self.assertIn("onChange={value => routeSimulator({ product: value })}", SIMULATOR)
+        self.assertIn("routeSimulator({ product: value", SIMULATOR)
+        self.assertIn('routeSimulator({ product: value, currency: "USD", volumeBasis: "USD" })', SIMULATOR)
         self.assertIn("onChange={value => routeSimulator({ spread: value })}", SIMULATOR)
         # El input de volumen sigue ruteando por routeSimulator, y además marca
         # la edición manual para que los defaults dinámicos no la pisen.
-        self.assertIn("routeSimulator({ volume:", SIMULATOR)
+        self.assertIn("setVolumeUSD(Math.max(0, Number(e.target.value) || 0))", SIMULATOR)
+        self.assertIn('setVolumeDIV(Math.max(0, Number(e.target.value) || 0))', SIMULATOR)
+        self.assertIn('onChange={e => setUsdPenManual(e.target.value)}', SIMULATOR)
+        self.assertNotIn('routeSimulator({ volume: Math.max(0, Number(e.target.value) || 0)', SIMULATOR)
+        self.assertNotIn('routeSimulator({ volumeDIV: Math.max(0, Number(e.target.value) || 0)', SIMULATOR)
         self.assertIn("volumeEditedRef.current = true", SIMULATOR)
         self.assertIn("simControllerRef.current?.abort()", SIMULATOR)
         self.assertIn("const requestId = ++simRequestIdRef.current", SIMULATOR)
@@ -188,10 +209,30 @@ class HashRouterWiringTest(unittest.TestCase):
         self.assertIn("onChange={e => setTcManual(e.target.value)}", SIMULATOR)
         self.assertIn("const [quoteReady, setQuoteReady]", SIMULATOR)
         self.assertIn("signature === lastQuotedSignatureRef.current", SIMULATOR)
-        self.assertIn("!quoteReady && (", SIMULATOR)
+        self.assertNotIn("!quoteReady && (", SIMULATOR)
         self.assertIn('"Cotizar cliente"', SIMULATOR)
         self.assertNotIn("Urgencia de ejecución", SIMULATOR)
         self.assertNotIn("setUrgency", SIMULATOR)
+
+    def test_calendar_channel_column_and_he_comparison_charts_are_wired(self):
+        self.assertIn('{ id: "canal", label: "Canal" }', CALENDAR)
+        self.assertIn('"moneda", "amountUsd", "pricingResult", "historicalSpread", "probability"', CALENDAR)
+        self.assertIn('"kyo_calendar_columns_v4:"', CALENDAR)
+        self.assertIn('metric="rofPen"', SIMULATOR)
+        self.assertIn('title="ROF mensual"', SIMULATOR)
+        self.assertIn('gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))"', SIMULATOR)
+        self.assertNotIn('strokeDasharray={yearIndex ? undefined : "6 4"}', SIMULATOR)
+        self.assertNotIn('strokeDasharray={yearIndex ? undefined : "3 2"}', SIMULATOR)
+        self.assertIn('strokeWidth="2.8" strokeLinecap="round"', SIMULATOR)
+
+    def test_client_profile_currency_scope_and_fx_tab_are_wired(self):
+        self.assertIn('label: "Divisas"', CLIENT)
+        self.assertIn("function ClientFxAnalysis", CLIENT)
+        self.assertIn("function ClientPairSelector", CLIENT)
+        self.assertIn("clientActivityForPair(c, selectedPair)", CLIENT)
+        self.assertIn("<ClientAnnualComparison activity={selectedActivity}", CLIENT)
+        self.assertIn("<ClientPairOperations c={c} pair={pair}", CLIENT)
+        self.assertIn("{act && <SimAnnualComparison activity={act} />}", SIMULATOR)
 
     def test_operations_search_and_fetch_are_latest_route_safe(self):
         self.assertIn('setSearch(initialSearch || "")', OPERATIONS)

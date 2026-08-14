@@ -31,6 +31,10 @@ class AppState:
 
     # Pipeline results (fase rápida)
     clean:           Any | None = None   # pd.DataFrame
+    # Universo completo del detalle, sin el filtro comercial de canales. El
+    # cotizador sigue consumiendo ``clean``; Reporte FX consume este snapshot
+    # para no perder ROF de canales electrónicos, agencias u otros.
+    report_clean:    Any | None = None   # pd.DataFrame
     tx_features:     Any | None = None   # pd.DataFrame
     client_features: Any | None = None   # pd.DataFrame
     profiles:        Any | None = None   # pd.DataFrame (con scores)
@@ -56,7 +60,8 @@ class AppState:
             self.data_status  = DataStatus.IDLE
             self.model_status = ModelStatus.UNTRAINED
             self.filename = self.error = None
-            self.clean = self.tx_features = self.client_features = None
+            self.clean = self.report_clean = None
+            self.tx_features = self.client_features = None
             self.profiles = self.payload = None
             self.model = self.model_results = None
             self.featured_model = self.featured_cache = None

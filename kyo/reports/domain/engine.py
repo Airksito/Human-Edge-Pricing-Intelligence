@@ -439,6 +439,7 @@ def analyze_operations(
         prev_d = detail_lookup.get((previous_year, month))
         curr_d = detail_lookup.get((current_year, month))
         target = _safe(getattr(curr_o, "target", None))
+        previous_target = _safe(getattr(prev_o, "target", None))
         current_rof = _safe(
             getattr(curr_o, "official_rof", None)
             if source_schema == "banca_negocio_mensual" else getattr(curr_d, "detail_rof", None)
@@ -455,7 +456,12 @@ def analyze_operations(
             getattr(prev_o, "official_volume", None)
             if source_schema == "banca_negocio_mensual" else getattr(prev_d, "detail_volume", None)
         )
-        rof_rows.append({"label": MONTHS[month - 1], f"rof_{previous_year}": previous_rof, f"rof_{current_year}": current_rof, "target": target})
+        rof_rows.append({
+            "label": MONTHS[month - 1],
+            f"rof_{previous_year}": previous_rof, f"rof_{current_year}": current_rof,
+            f"target_{previous_year}": previous_target, f"target_{current_year}": target,
+            "target": target,
+        })
         volume_rows.append({"label": MONTHS[month - 1], f"volume_{previous_year}": previous_volume, f"volume_{current_year}": current_volume})
         spread_rows.append({"label": MONTHS[month - 1], str(previous_year): _safe(getattr(prev_d, "spread", None)), str(current_year): _safe(getattr(curr_d, "spread", None))})
         client_rows.append({"label": MONTHS[month - 1], str(previous_year): _safe(getattr(prev_d, "clients", None)), str(current_year): _safe(getattr(curr_d, "clients", None))})
@@ -632,9 +638,11 @@ def export_workbook(result: AnalysisResult) -> bytes:
     spread = pd.DataFrame(dashboard["charts"]["spread"]["rows"])
     clients = pd.DataFrame(dashboard["charts"]["clients"]["rows"])
     monthly = rof.merge(volume, on="label").merge(spread, on="label").merge(clients, on="label", suffixes=("_spread", "_clients"))
-    monthly = monthly.rename(columns={
-        "label": "Mes", f"rof_{previous}": f"ROF {previous}", f"rof_{current}": f"ROF {current}",
-        "target": "Meta", f"volume_{previous}": f"Volumen {previous}", f"volume_{current}": f"Volumen {current}",
+    monthly = monthly.drop(columns=["target"], errors="ignore").rename(columns={
+        "label": "Mes",
+        f"rof_{previous}": f"ROF {previous} (PEN)", f"rof_{current}": f"ROF {current} (PEN)",
+        f"target_{previous}": f"Meta {previous} (PEN)", f"target_{current}": f"Meta {current} (PEN)",
+        f"volume_{previous}": f"Volumen {previous} (USD)", f"volume_{current}": f"Volumen {current} (USD)",
     })
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         monthly.to_excel(writer, sheet_name="Resumen mensual", index=False)

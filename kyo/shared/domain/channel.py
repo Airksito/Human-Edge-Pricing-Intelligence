@@ -1,15 +1,28 @@
-"""Canal de atencion: que operaciones cuentan como cotizadas en mesa.
+"""Canal de atención: normalización compartida para los universos comerciales.
 
-Lo usan dos contextos —la limpieza del libro y la calibracion de aceptacion—
-asi que vive en shared/domain. El cotizador debe mirar solo lo cotizado en
-mesa: un spread de canal digital o de tienda responde a una politica de precio
-distinta y contaminaria tanto el benchmark como la probabilidad de aceptacion.
+La selección general del libro continúa usando Mesa de Dinero por defecto.
+El orquestador arma aparte el universo multimoneda: USD/PEN conserva esa
+selección y las Divisas distintas de USD/PEN usan exclusivamente canal OA.
+Mantener la clasificación aquí evita comparar aliases incompatibles entre la
+limpieza, los filtros y la calibración de aceptación.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+
+
+CHANNEL_GROUP_LABELS = {
+    "mesa": "Mesa de dinero",
+    "banca_negocio": "Banca negocio",
+    "electronico": "Canal electrónico",
+    "agencia": "Tienda / agencia",
+    "telefonico": "Canal telefónico",
+    "otros": "Otros canales",
+    "sin_canal": "Sin canal",
+    "todos": "Todos los canales",
+}
 
 
 def channel_key(value: object) -> str:
@@ -32,6 +45,65 @@ def is_mesa_channel(value: object) -> bool:
     """
     tokens = set(channel_key(value).split())
     return bool(tokens & {"MD", "MESA"})
+
+
+def channel_group(value: object) -> str:
+    """Agrupa las variantes libres del libro en opciones estables de UI."""
+    key = channel_key(value)
+    tokens = set(key.split())
+    if not key:
+        return "sin_canal"
+    if is_mesa_channel(key):
+        return "mesa"
+    if {"BANCA", "NEGOCIO"}.issubset(tokens):
+        return "banca_negocio"
+    if tokens & {"DIGITAL", "APP", "WEB", "INTERNET", "ELECTRONICO", "ELECTRONICA", "CE"}:
+        return "electronico"
+    if tokens & {"TIENDA", "AGENCIA", "SUCURSAL", "OFICINA"}:
+        return "agencia"
+    if tokens & {"TELEFONO", "TELEFONICO", "TELEFONICA", "CALL", "CONTACT"}:
+        return "telefonico"
+    return "otros"
+
+
+def normalize_channel_selection(values: object) -> set[str]:
+    """Valida la selección del consolidador; vacío conserva el histórico MD."""
+    if values is None:
+        return {"mesa"}
+    if isinstance(values, str):
+        candidates = [values]
+    else:
+        candidates = list(values)
+    aliases = {
+        "md": "mesa", "mesa de dinero": "mesa",
+        "banca negocio": "banca_negocio",
+        "canal electronico": "electronico", "digital": "electronico",
+        "tienda": "agencia", "sucursal": "agencia",
+        "telefonica": "telefonico",
+        "otro": "otros", "all": "todos", "*": "todos",
+    }
+    selected: set[str] = set()
+    for value in candidates:
+        raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        friendly = channel_key(value).lower()
+        key = aliases.get(friendly, raw)
+        if key not in CHANNEL_GROUP_LABELS:
+            raise ValueError(f"Canal no válido: {value}.")
+        selected.add(key)
+    return selected or {"mesa"}
+
+
+def channel_matches_selection(value: object, selected: object) -> bool:
+    groups = normalize_channel_selection(selected)
+    return "todos" in groups or channel_group(value) in groups
+
+
+def channel_display(value: object) -> str:
+    """Etiqueta canónica para filtros y exportaciones, sin perder 'Otros'."""
+    group = channel_group(value)
+    if group == "otros":
+        return str(value or "").strip() or CHANNEL_GROUP_LABELS[group]
+    return CHANNEL_GROUP_LABELS[group]
 
 
 def is_explicitly_other_channel(value: object) -> bool:

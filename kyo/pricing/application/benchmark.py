@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from kyo import settings as config
+from kyo.shared.domain.fx import currency_code
 
 logger = logging.getLogger("kyo.pricing.benchmark")
 
@@ -34,6 +35,7 @@ logger = logging.getLogger("kyo.pricing.benchmark")
 DAYS_PER_MONTH = 30.4
 
 REQUIRED_COLUMNS = ("cu", "spread", "volumen_usd", "fecha_laboral")
+FX_INDEX_KEY = "__fx__"
 
 
 def weighted_quantile(values, weights, q: float) -> float | None:
@@ -98,22 +100,40 @@ def _clean_frame(clean_df) -> pd.DataFrame | None:
         return None
 
     columns = list(REQUIRED_COLUMNS)
-    if "moneda" in clean_df.columns:
-        columns.append("moneda")
+    for optional in (
+        "moneda", "currency_code", "tipo_ope", "producto",
+        "eligible_divisa_spread", "mixed_leg",
+    ):
+        if optional in clean_df.columns:
+            columns.append(optional)
     df = clean_df.loc[:, columns].copy()
-    # Mismo universo que la UI lista (payload._build_all_quotes) y que usa
-    # clients/domain/activity.py. Agregar sobre otro universo mezclaría
-    # escalas: EUR/PEN y spreads de 0 bps no son cotizaciones comparables.
     df["spread"] = pd.to_numeric(df["spread"], errors="coerce")
     df["volumen_usd"] = pd.to_numeric(df["volumen_usd"], errors="coerce")
     df["fecha_laboral"] = pd.to_datetime(df["fecha_laboral"], errors="coerce")
-    mask = (
-        (df["moneda"].astype(str) == "USD/PEN")
-        if "moneda" in df.columns else pd.Series(True, index=df.index)
-    )
+    if "currency_code" not in df.columns:
+        source = df["moneda"] if "moneda" in df.columns else pd.Series("USD/PEN", index=df.index)
+        df["currency_code"] = source.apply(currency_code)
+    if "moneda" not in df.columns:
+        df["moneda"] = "USD/PEN"
+    if "tipo_ope" not in df.columns:
+        df["tipo_ope"] = "N/A"
+    if "producto" not in df.columns:
+        df["producto"] = "Spot"
+    # ``DIVISAS`` y ``Trading`` son etiquetas históricas de la misma familia
+    # Spot. El DataFrame es una copia: esta normalización afecta las claves del
+    # benchmark, no el valor original que se muestra o exporta.
+    product_family = df["producto"].astype(str).str.strip().str.lower()
+    df.loc[product_family.isin(("spot", "trading", "divisas")), "producto"] = "Spot"
+    df["_is_fx"] = df["currency_code"].astype(str).ne("USD")
+    if "eligible_divisa_spread" in df.columns:
+        fx_eligible = df["eligible_divisa_spread"].fillna(False).astype(bool)
+    else:
+        mixed = df.get("mixed_leg", pd.Series(False, index=df.index)).fillna(False).astype(bool)
+        spot = df["producto"].astype(str).str.strip().str.lower().eq("spot")
+        fx_eligible = df["_is_fx"] & spot & ~mixed
+    df["_fx_eligible"] = fx_eligible
     df = df[
-        mask
-        & df["spread"].notna() & (df["spread"] > 0)
+        df["spread"].notna() & (df["spread"] > 0)
         & df["volumen_usd"].notna() & (df["volumen_usd"] > 0)
         & df["fecha_laboral"].notna()
     ]
@@ -139,21 +159,62 @@ def _build_benchmark_index(clean_df) -> dict:
     if df is None:
         return {}
 
-    if "moneda" in df.columns:
-        df = df.drop(columns=["moneda"])
     df["_log_spread"] = np.log(df["spread"].to_numpy(dtype=float))
     df["_log_volume"] = np.log(df["volumen_usd"].to_numpy(dtype=float))
 
     index: dict[str, dict] = {}
-    for cu, group in df.groupby("cu", sort=False):
+    usd_pen = df[~df["_is_fx"]]
+    for cu, group in usd_pen.groupby("cu", sort=False):
         entry = _client_entry(group)
         if entry is not None:
             index[str(cu)] = entry
-    if not index:
-        return {}
+    if index:
+        _apply_pooled_elasticity(index)
 
-    _apply_pooled_elasticity(index)
+    fx = df[df["_is_fx"] & df["_fx_eligible"]].copy()
+    if not fx.empty:
+        fx_clients: dict[str, dict] = {}
+        fx_pools: dict[str, dict] = {}
+        for keys, group in fx.groupby(
+            ["cu", "currency_code", "tipo_ope", "producto"], sort=False,
+        ):
+            entry = _client_entry(group)
+            if entry is not None:
+                fx_clients[_fx_key(*keys)] = entry
+        for keys, group in fx.groupby(
+            ["currency_code", "tipo_ope", "producto"], sort=False,
+        ):
+            entry = _client_entry(group)
+            if entry is not None:
+                fx_pools[_fx_pool_key(*keys)] = entry
+        portfolio = _client_entry(fx)
+        if fx_clients:
+            _apply_pooled_elasticity(fx_clients)
+        if fx_pools:
+            _apply_pooled_elasticity(fx_pools)
+        if portfolio is not None:
+            portfolio_box = {"portfolio": portfolio}
+            _apply_pooled_elasticity(portfolio_box)
+            portfolio = portfolio_box["portfolio"]
+        index[FX_INDEX_KEY] = {
+            "clients": fx_clients,
+            "pools": fx_pools,
+            "portfolio": portfolio,
+            "rows": int(len(fx)),
+        }
     return index
+
+
+def _fx_part(value) -> str:
+    return str(value or "").strip().lower()
+
+
+def _fx_key(cu, currency, tipo, product) -> str:
+    return "|".join((str(cu), currency_code(currency), _fx_part(tipo), _fx_part(product)))
+
+
+def _fx_pool_key(currency, tipo, product) -> str:
+    return "|".join((currency_code(currency), _fx_part(tipo), _fx_part(product)))
 
 
 def _client_entry(group: pd.DataFrame) -> dict | None:
@@ -212,6 +273,14 @@ def _client_entry(group: pd.DataFrame) -> dict | None:
         "_log_volume": log_volume,
         "_weights": weights,
         "_months": months_relative,
+        "history_profile": {
+            "avg_spread": float(group["spread"].mean()),
+            "median_spread": float(group["spread"].median()),
+            "min_spread": float(group["spread"].min()),
+            "max_spread": float(group["spread"].max()),
+            "spread_std": float(group["spread"].std(ddof=0) or 0.0),
+            "total_transactions": int(n),
+        },
     }
 
 
@@ -270,11 +339,75 @@ def _apply_band(entry: dict) -> None:
     entry["band_hi_log"] = float(high)
 
 
-def client_band(index, cu, amount_usd) -> tuple[float, float] | None:
+def _fx_entry(index, cu, currency, tipo, product) -> tuple[dict | None, str | None]:
+    block = index.get(FX_INDEX_KEY) if isinstance(index, dict) else None
+    if not isinstance(block, dict):
+        return None, None
+    exact = (block.get("clients") or {}).get(_fx_key(cu, currency, tipo, product))
+    if isinstance(exact, dict):
+        source = "cliente_ajustado" if exact.get("elasticity_source") == "own" else "cliente_pool"
+        return exact, source
+    pool = (block.get("pools") or {}).get(_fx_pool_key(currency, tipo, product))
+    if isinstance(pool, dict):
+        return pool, "moneda_flujo"
+    portfolio = block.get("portfolio")
+    if isinstance(portfolio, dict):
+        return portfolio, "cartera_divisas"
+    return None, None
+
+
+def _entry_value(entry, amount_usd) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    try:
+        amount = float(amount_usd)
+        value = math.exp(
+            entry["base"]
+            + float(entry["elasticity"]) * (math.log(amount) - entry["ref_log_vol"])
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def benchmark_details(index, cu, amount_usd, *, currency=None, tipo=None,
+                      product="Spot") -> dict:
+    """Benchmark y suficiencia de datos para una combinación cotizable."""
+    code = currency_code(currency)
+    if code == "USD" or str(product or "Spot").strip().lower() != "spot":
+        entry = index.get(str(cu)) if isinstance(index, dict) else None
+        value = _entry_value(entry, amount_usd)
+        source = None
+        if isinstance(entry, dict):
+            source = "cliente_ajustado" if entry.get("elasticity_source") == "own" else "cliente_pool"
+    else:
+        entry, source = _fx_entry(index, cu, code, tipo, product)
+        value = _entry_value(entry, amount_usd)
+    n = int((entry or {}).get("n") or 0)
+    confidence = "alta" if n >= 20 else "media" if n >= 8 else "baja"
+    exact_source = source in {"cliente_ajustado", "cliente_pool"}
+    sufficiency = "sufficient" if exact_source and n >= 8 else "limited" if exact_source else "fallback"
+    return {
+        "value": value,
+        "source": source,
+        "valid_operations": n,
+        "effective_n": (entry or {}).get("effective_n"),
+        "confidence": confidence,
+        "data_sufficiency": sufficiency,
+        "insufficient": sufficiency != "sufficient",
+        "profile": dict((entry or {}).get("history_profile") or {}),
+    }
+
+
+def client_band(index, cu, amount_usd, *, currency=None, tipo=None,
+                product="Spot") -> tuple[float, float] | None:
     """Banda reciente del cliente en bps, condicionada al monto cotizado."""
     if not isinstance(index, dict) or not index:
         return None
-    entry = index.get(str(cu))
+    if currency_code(currency) != "USD" and str(product or "Spot").strip().lower() == "spot":
+        entry, _source = _fx_entry(index, cu, currency, tipo, product)
+    else:
+        entry = index.get(str(cu))
     if not isinstance(entry, dict):
         return None
     low, high = entry.get("band_lo_log"), entry.get("band_hi_log")
@@ -347,42 +480,33 @@ def _confidence(n: int) -> str:
     return "baja"
 
 
-def benchmark_for(index, cu, amount_usd) -> float | None:
+def benchmark_for(index, cu, amount_usd, *, currency=None, tipo=None,
+                  product="Spot") -> float | None:
     """Benchmark del cliente para el monto cotizado, o ``None`` ante duda."""
     if not isinstance(index, dict) or not index:
         return None
-    entry = index.get(str(cu))
-    if not isinstance(entry, dict):
-        return None
-    try:
-        amount = float(amount_usd)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(amount) or amount <= 0:
-        return None
-    try:
-        value = math.exp(
-            entry["base"]
-            + float(entry["elasticity"]) * (math.log(amount) - entry["ref_log_vol"])
-        )
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(value) or value <= 0:
-        return None
-    return float(value)
+    if currency_code(currency) != "USD" and str(product or "Spot").strip().lower() == "spot":
+        entry, _source = _fx_entry(index, cu, currency, tipo, product)
+    else:
+        entry = index.get(str(cu))
+    return _entry_value(entry, amount_usd)
 
 
-def benchmark_source_for(index, cu) -> str | None:
+def benchmark_source_for(index, cu, *, currency=None, tipo=None,
+                         product="Spot") -> str | None:
     """Escalón de la cascada que aportaría este índice, o ``None``."""
     if not isinstance(index, dict):
         return None
+    if currency_code(currency) != "USD" and str(product or "Spot").strip().lower() == "spot":
+        _entry, source = _fx_entry(index, cu, currency, tipo, product)
+        return source
     entry = index.get(str(cu))
     if not isinstance(entry, dict):
         return None
     return "cliente_ajustado" if entry.get("elasticity_source") == "own" else "cliente_pool"
 
 
-def client_trend(index, cu) -> dict:
+def client_trend(index, cu, *, currency=None, tipo=None, product="Spot") -> dict:
     """Señal de display. NUNCA entra al cálculo del precio."""
     default = {
         "direction": "sin_datos", "slope": None, "bps_per_month": None,
@@ -390,7 +514,10 @@ def client_trend(index, cu) -> dict:
     }
     if not isinstance(index, dict):
         return default
-    entry = index.get(str(cu))
+    if currency_code(currency) != "USD" and str(product or "Spot").strip().lower() == "spot":
+        entry, _source = _fx_entry(index, cu, currency, tipo, product)
+    else:
+        entry = index.get(str(cu))
     if not isinstance(entry, dict):
         return default
     trend = entry.get("trend")

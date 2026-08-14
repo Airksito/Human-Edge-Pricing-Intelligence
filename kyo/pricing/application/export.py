@@ -166,11 +166,15 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Producto", params.get("product"), None), ("Tipo", params.get("tipo"), None),
         ("Moneda / par", params.get("pair") or client.get("pair"), None),
         ("Volumen USD", params.get("volumeUSD"), '$#,##0.00'),
+        ("Volumen DIV", params.get("volumeDIV"), '#,##0.00'),
+        ("Nominal preservado", params.get("volumeBasis"), None),
         ("Spread propuesto (bps)", params.get("spread"), '0.0'),
-        ("TC usado", params.get("spot"), '0.0000'),
-        ("TC implícito", params.get("impliedTc"), '0.0000'),
+        ("TC base mesa (TR)", params.get("deskRate") or params.get("spot"), '0.000000'),
+        ("TC cliente", params.get("impliedTc"), '0.000000'),
+        ("Referencia USD/PEN", params.get("usdPenReference"), '0.0000'),
+        ("Convención", params.get("quoteConvention"), None),
         ("Canal", params.get("channel"), None),
-        ("ROF estimado", params.get("rof"), '$#,##0.00'),
+        ("ROF estimado (PEN)", params.get("rofPen") or params.get("rof"), '"S/" #,##0.00'),
     ])
 
     section("3. Resultado y recomendación")
@@ -190,15 +194,19 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Fuente aceptación", result.get("acceptance_source"), None),
         ("Transacciones del cliente", _at(result, "client_data_points", "transactions"), '#,##0'),
         ("Cotizaciones etiquetadas", _at(result, "client_data_points", "labeled_quotes"), '#,##0'),
+        ("Operaciones válidas del segmento", result.get("validOperations"), '#,##0'),
+        ("Suficiencia de datos", result.get("dataSufficiency"), None),
+        ("Confianza de datos", result.get("dataConfidence"), None),
+        ("Flag de datos insuficientes", result.get("insufficientData"), None),
         ("Umbral de riesgo (bps)", result.get("threshold"), '0.0'),
         ("Riesgo de relación", _at(result, "relationshipRisk", "level"), None),
         ("Score riesgo de relación", _at(result, "relationshipRisk", "score"), '0'),
         ("Contraoferta esperada (bps)", _at(result, "counteroffer", "counter"), '0.0'),
         ("Probabilidad contraoferta", _at(result, "counteroffer", "prob"), '0.0%'),
         ("Concesión estimada (bps)", _at(result, "counteroffer", "concession"), '0.0'),
-        ("Revenue esperado", result.get("expRevenue"), '$#,##0.00'),
-        ("Revenue máximo", result.get("maxRevenue"), '$#,##0.00'),
-        ("Revenue recomendado", result.get("recRevenue"), '$#,##0.00'),
+        ("ROF esperado (PEN)", result.get("expRevenue"), '"S/" #,##0.00'),
+        ("ROF máximo (PEN)", result.get("maxRevenue"), '"S/" #,##0.00'),
+        ("ROF recomendado (PEN)", result.get("recRevenue"), '"S/" #,##0.00'),
     ])
 
     range_tcs = payload.get("rangeTcs") or {}
@@ -238,7 +246,7 @@ def build_pricing_workbook(payload: dict) -> bytes:
         ("Meses activos (12M)", activity.get("activeMonths12m"), '0'),
         ("Última operación", activity.get("lastOp"), None),
         ("Meses sin operar", activity.get("monthsSinceLast"), '0'),
-        ("ROF total", activity.get("totalRevenue"), '$#,##0.00'),
+        ("ROF total (PEN)", activity.get("totalRofPen", activity.get("totalRevenue")), '"S/" #,##0.00'),
     ])
 
     section("7. Scores conductuales")

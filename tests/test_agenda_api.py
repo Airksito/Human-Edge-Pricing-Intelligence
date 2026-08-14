@@ -188,6 +188,151 @@ def test_patch_cancel_and_interaction_timeline_are_atomic(agenda):
     assert cancelled["interactions"]  # cancelación no borra el historial
 
 
+def test_weekly_recurrence_specific_days_and_stop_series(agenda):
+    client, _ = agenda
+    created = _create(
+        client,
+        scheduledDate="2026-08-17",  # lunes
+        scheduledTime=None,
+        recurrence={
+            "frequency": "weekly", "interval": 1, "weekdays": [0, 2],
+            "end": "date", "until": "2026-08-26",
+        },
+    )
+    assert created["seriesId"]
+    assert created["recurrence"] == {
+        "frequency": "weekly", "interval": 1, "weekdays": [0, 2],
+        "end": "date", "until": "2026-08-26",
+    }
+    rows = client.get(
+        "/api/agenda/items",
+        params={
+            "ownerId": "trader-001", "dateFrom": "2026-08-17",
+            "dateTo": "2026-08-26",
+        },
+    ).json()["items"]
+    series = [row for row in rows if row["seriesId"] == created["seriesId"]]
+    assert [row["scheduledDate"] for row in series] == [
+        "2026-08-17", "2026-08-19", "2026-08-24", "2026-08-26",
+    ]
+
+    stopped = client.delete(
+        f"/api/agenda/items/{created['id']}/recurrence",
+        params={"ownerId": "trader-001"},
+    )
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["item"]["recurrence"] is None
+    after = client.get(
+        "/api/agenda/items",
+        params={
+            "ownerId": "trader-001", "dateFrom": "2026-08-17",
+            "dateTo": "2026-08-26", "includeCompleted": "true",
+        },
+    ).json()["items"]
+    by_date = {row["scheduledDate"]: row for row in after if row["seriesId"] == created["seriesId"]}
+    assert by_date["2026-08-17"]["status"] == "pending"
+    assert all(by_date[day]["status"] == "cancelled" for day in ["2026-08-19", "2026-08-24", "2026-08-26"])
+
+
+def test_recurring_items_can_edit_one_occurrence_or_the_whole_series(agenda):
+    client, _ = agenda
+    created = _create(
+        client,
+        scheduledDate="2026-08-17",
+        scheduledTime="09:30",
+        recurrence={
+            "frequency": "weekly", "interval": 1, "weekdays": [0, 2],
+            "end": "date", "until": "2026-08-26",
+        },
+    )
+    rows = client.get(
+        "/api/agenda/items",
+        params={"ownerId": "trader-001", "dateFrom": "2026-08-17", "dateTo": "2026-08-26"},
+    ).json()["items"]
+    series = [row for row in rows if row["seriesId"] == created["seriesId"]]
+
+    one = client.patch(
+        f"/api/agenda/items/{series[1]['id']}",
+        json={"ownerId": "trader-001", "scope": "occurrence", "title": "Solo miércoles"},
+    )
+    assert one.status_code == 200, one.text
+    unchanged = client.get(
+        f"/api/agenda/items/{series[0]['id']}", params={"ownerId": "trader-001"}
+    ).json()["item"]
+    assert unchanged["title"] != "Solo miércoles"
+
+    all_rows = client.patch(
+        f"/api/agenda/items/{series[0]['id']}",
+        json={
+            "ownerId": "trader-001", "scope": "series",
+            "title": "Seguimiento de serie", "scheduledDate": "2026-08-18",
+            "scheduledTime": "10:15", "allDay": False,
+        },
+    )
+    assert all_rows.status_code == 200, all_rows.text
+    shifted = client.get(
+        "/api/agenda/items",
+        params={"ownerId": "trader-001", "dateFrom": "2026-08-18", "dateTo": "2026-08-27"},
+    ).json()["items"]
+    shifted = [row for row in shifted if row["seriesId"] == created["seriesId"]]
+    assert [row["scheduledDate"] for row in shifted] == [
+        "2026-08-18", "2026-08-20", "2026-08-25", "2026-08-27",
+    ]
+    assert all(row["title"] == "Seguimiento de serie" for row in shifted)
+    assert all(row["scheduledTime"] == "10:15" for row in shifted)
+    assert all(row["recurrence"]["weekdays"] == [1, 3] for row in shifted)
+    assert all(row["recurrence"]["until"] == "2026-08-27" for row in shifted)
+
+    invalid = client.patch(
+        f"/api/agenda/items/{created['id']}",
+        json={"ownerId": "trader-001", "scope": "future", "title": "No válido"},
+    )
+    assert invalid.status_code == 400
+
+
+def test_monthly_recurrence_clamps_month_end_and_series_cancel(agenda):
+    client, _ = agenda
+    created = _create(
+        client,
+        scheduledDate="2026-01-31",
+        scheduledTime=None,
+        recurrence={
+            "frequency": "monthly", "interval": 1,
+            "end": "date", "until": "2026-04-30",
+        },
+    )
+    rows = client.get(
+        "/api/agenda/items",
+        params={"ownerId": "trader-001", "dateFrom": "2026-01-01", "dateTo": "2026-04-30"},
+    ).json()["items"]
+    series = [row for row in rows if row["seriesId"] == created["seriesId"]]
+    assert [row["scheduledDate"] for row in series] == [
+        "2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30",
+    ]
+    cancelled = client.delete(
+        f"/api/agenda/items/{created['id']}",
+        params={"ownerId": "trader-001", "scope": "series"},
+    )
+    assert cancelled.status_code == 200
+    assert client.get(
+        "/api/agenda/items",
+        params={"ownerId": "trader-001", "dateFrom": "2026-01-01", "dateTo": "2026-04-30"},
+    ).json()["items"] == []
+
+
+def test_recurrence_validation(agenda):
+    client, _ = agenda
+    invalid_rules = [
+        {"frequency": "weekly", "weekdays": [], "end": "date", "until": "2026-08-01"},
+        {"frequency": "hourly", "end": "never"},
+        {"frequency": "monthly", "interval": 0, "end": "never"},
+        {"frequency": "weekly", "weekdays": [7], "end": "never"},
+    ]
+    for rule in invalid_rules:
+        response = client.post("/api/agenda/items", json=_payload(recurrence=rule))
+        assert response.status_code == 400, (rule, response.text)
+
+
 def test_contacts_crud_scope_and_snapshots_survive_delete(agenda):
     client, _ = agenda
     empty = client.post("/api/agenda/contacts", json={"ownerId": "trader-001", "scope": "client"})
@@ -259,6 +404,32 @@ def test_validation_preserves_cu_as_text_and_rejects_invalid_values(agenda):
         "/api/agenda/items",
         params={"ownerId": "trader-001", "dateFrom": "2026-09-01", "dateTo": "2026-08-01"},
     ).status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("raw_direction", "expected"),
+    [
+        ("COMPRA", "Compra"),
+        (" Compra ", "Compra"),
+        ("BUY", "Compra"),
+        ("C", "Compra"),
+        ("VENTA", "Venta"),
+        ("SELL", "Venta"),
+        ("V", "Venta"),
+    ],
+)
+def test_agenda_normalizes_historical_direction_variants(
+    agenda, raw_direction, expected
+):
+    client, _ = agenda
+    created = _create(client, direction=raw_direction)
+    assert created["direction"] == expected
+    patched = client.patch(
+        f"/api/agenda/items/{created['id']}",
+        json={"ownerId": "trader-001", "direction": raw_direction},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["item"]["direction"] == expected
 
 
 def test_ics_individual_rfc5545_timezone_attendees_spreads_and_stable_uid(agenda):

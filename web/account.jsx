@@ -15,11 +15,7 @@ function AccountView({ navigate, viewParams = {} }) {
     const acceptedQuotes = quotes.filter(q => /acept/i.test(q.status || q.estado || "")).length;
     const acceptanceRate = quotes.length ? Math.round((acceptedQuotes / Math.max(quotes.length, 1)) * 100) : Math.round(assigned.reduce((s, c) => s + (c.stats?.acceptanceRate || 0), 0) / Math.max(assigned.length, 1));
     const avgSpread = assigned.length ? +(assigned.reduce((s, c) => s + (c.stats?.avgAcceptedSpread || c.stats?.medianAccepted || 0), 0) / assigned.length).toFixed(1) : 0;
-    const revenue = operations.reduce((sum, op) => {
-      const vol = Number(op.volumeUSD ?? op.volumen_usd ?? op.volumenUSD ?? op.vol ?? 0) || 0;
-      const spread = Number(op.spread ?? op.spread_bps ?? op.avgSpread ?? 0) || 0;
-      return sum + (vol * spread / 10000);
-    }, 0);
+    const revenue = operations.reduce((sum, op) => sum + (Number(op.rofPen ?? op.rof ?? 0) || 0), 0);
     return {
       totalQuotes,
       acceptedQuotes,
@@ -82,7 +78,7 @@ function AccountView({ navigate, viewParams = {} }) {
       <div className="card" style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 18, padding: "20px 24px", marginBottom: 20 }}>
         <Stat label="Cotizaciones realizadas" value={liveStats.totalQuotes.toLocaleString()} color="var(--blue)" />
         <Stat label="Tasa de aceptación" value={liveStats.acceptanceRate + "%"} color="var(--green-700)" />
-        <Stat label="Revenue estimado" value={fmt.usd(liveStats.totalRevenue)} />
+        <Stat label="ROF total" value={fmt.sol(liveStats.totalRevenue)} />
         <Stat label="Spread promedio" value={liveStats.avgSpread + " bps"} />
         <Stat label="Clientes asignados" value={liveStats.clientsAssigned} />
       </div>
@@ -118,7 +114,7 @@ function AccountView({ navigate, viewParams = {} }) {
           <div className="card" style={{ padding: 22 }}>
             <h3 style={{ margin: "0 0 16px", fontSize: 16, fontWeight: 700 }}>Rendimiento este mes</h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              {[["Cotizaciones", String(liveStats.totalQuotes), "var(--blue)"], ["Aceptadas", liveStats.acceptedQuotes + " (" + liveStats.acceptanceRate + "%)", "var(--green-700)"], ["Revenue", fmt.usd(liveStats.totalRevenue), "var(--ink)"], ["Clientes activos", String(liveStats.activeClients), "var(--gold-600)"]].map(([l, v, c], i) => (
+              {[["Cotizaciones", String(liveStats.totalQuotes), "var(--blue)"], ["Aceptadas", liveStats.acceptedQuotes + " (" + liveStats.acceptanceRate + "%)", "var(--green-700)"], ["ROF (PEN)", fmt.sol(liveStats.totalRevenue), "var(--ink)"], ["Clientes activos", String(liveStats.activeClients), "var(--gold-600)"]].map(([l, v, c], i) => (
                 <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ fontSize: 13.5, color: "var(--muted)" }}>{l}</span>
                   <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: c }}>{v}</span>
@@ -273,7 +269,7 @@ function ProfileEditor({ user, onSave, onCancel }) {
             <option value="Banca Corporativa">Banca Corpo</option>
             <option>Banca Institucional</option>
             <option>Banca Negocio</option>
-            <option>Real Estate</option>
+            <option>Banca Inmobiliaria</option>
           </select>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>

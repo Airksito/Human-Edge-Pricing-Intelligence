@@ -50,6 +50,7 @@ const CAL_COLUMNS = {
     { id: "product", label: "Producto esperado" },
     { id: "direction", label: "Compra/Venta" },
     { id: "moneda", label: "Moneda" },
+    { id: "canal", label: "Canal" },
     { id: "amountUsd", label: "Volumen esperado" },
     { id: "pricingResult", label: "Cotizador" },
     { id: "historicalSpread", label: "Spread historico / 3M" },
@@ -67,6 +68,7 @@ const CAL_COLUMNS = {
     { id: "product", label: "Producto esperado" },
     { id: "direction", label: "Compra/Venta" },
     { id: "moneda", label: "Moneda" },
+    { id: "canal", label: "Canal" },
     { id: "amountUsd", label: "Volumen esperado" },
     { id: "pricingResult", label: "Cotizador" },
     { id: "historicalSpread", label: "Spread historico / 3M" },
@@ -75,7 +77,7 @@ const CAL_COLUMNS = {
   ],
 };
 
-const CAL_PRIMARY_COLUMNS = ["date", "name", "direction", "moneda", "amountUsd", "pricingResult", "historicalSpread"];
+const CAL_PRIMARY_COLUMNS = ["date", "name", "direction", "moneda", "amountUsd", "pricingResult", "historicalSpread", "probability"];
 const CAL_COLUMN_WIDTHS = {
   date: 72,
   weekday: 92,
@@ -87,6 +89,7 @@ const CAL_COLUMN_WIDTHS = {
   product: 130,
   direction: 112,
   moneda: 90,
+  canal: 124,
   amountUsd: 126,
   pricingResult: 222,
   historicalSpread: 238,
@@ -95,15 +98,27 @@ const CAL_COLUMN_WIDTHS = {
 };
 
 function calDefaultVisibleColumns() {
-  // Real Estate ve Grupo Económico / Cliente-Proyecto activadas desde el
-  // arranque; el resto de equipos las tiene disponibles en el selector pero
-  // apagadas por defecto (esos campos vienen vacíos para ellos).
-  const isRealEstate = window.KYO.user && window.KYO.user.team === "Real Estate";
-  const primary = isRealEstate ? [...CAL_PRIMARY_COLUMNS, "grupoEconomico", "clienteLegal"] : CAL_PRIMARY_COLUMNS;
   return {
-    week: primary.filter(id => CAL_COLUMNS.week.some(column => column.id === id)),
-    month: primary.filter(id => CAL_COLUMNS.month.some(column => column.id === id)),
+    week: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.week.some(column => column.id === id)),
+    month: CAL_PRIMARY_COLUMNS.filter(id => CAL_COLUMNS.month.some(column => column.id === id)),
   };
+}
+
+function calColumnsStorageKey() {
+  const profile = String(window.KYO?.user?.team || window.KYO?.user?.desk || "general")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  return "kyo_calendar_columns_v4:" + (profile || "general");
+}
+
+function calStoredVisibleColumns() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(calColumnsStorageKey()) || "null");
+    if (saved && typeof saved === "object") return {
+      week: calVisibleColumnsFor("week", saved.week),
+      month: calVisibleColumnsFor("month", saved.month),
+    };
+  } catch (e) {}
+  return calDefaultVisibleColumns();
 }
 
 function calVisibleColumnsFor(view, savedColumns) {
@@ -292,9 +307,9 @@ function calMoneySpot() {
 function calEstimateRof(row) {
   const spread = calNum(row.pricing && row.pricing.recommended);
   const amount = calNum(row.amountUsd);
-  const spot = calMoneySpot();
-  if (spread == null || amount == null || spot == null) return null;
-  return amount * (spread / 10000) * spot;
+  if (spread == null || amount == null) return null;
+  // El spread económico ya es ROF PEN / volumen USD × 10,000.
+  return amount * (spread / 10000);
 }
 
 function calPricingSignature(row) {
@@ -703,28 +718,51 @@ function CalendarChips({ chips, remove, clear }) {
 }
 
 function CalendarColumnPicker({ view, visibleColumns, setVisibleColumns }) {
+  const [draggedColumn, setDraggedColumn] = useStateCal("");
   const cols = CAL_COLUMNS[view].filter(c => c.id !== "actions");
-  const active = new Set(calVisibleColumnsFor(view, visibleColumns[view]));
+  const ordered = calVisibleColumnsFor(view, visibleColumns[view]);
+  const active = new Set(ordered);
   const toggle = (id) => {
-    const next = new Set(active);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    if (!next.size) next.add(cols[0].id);
-    setVisibleColumns(prev => ({ ...prev, [view]: [...next] }));
+    const next = active.has(id) ? ordered.filter(columnId => columnId !== id) : [...ordered, id];
+    setVisibleColumns(prev => ({ ...prev, [view]: next.length ? next : [cols[0].id] }));
   };
+  const reorder = (source, target) => {
+    if (!source || !target || source === target || !active.has(source) || !active.has(target)) return;
+    const sourceIndex = ordered.indexOf(source);
+    const targetIndex = ordered.indexOf(target);
+    const next = ordered.filter(id => id !== source);
+    const insertAt = next.indexOf(target) + (sourceIndex < targetIndex ? 1 : 0);
+    next.splice(insertAt, 0, source);
+    setVisibleColumns(prev => ({ ...prev, [view]: next }));
+  };
+  const showAll = () => setVisibleColumns(prev => ({ ...prev, [view]: [
+    ...ordered, ...cols.map(column => column.id).filter(id => !active.has(id)),
+  ] }));
   const restore = () => setVisibleColumns(prev => ({ ...prev, [view]: calDefaultVisibleColumns()[view] }));
   return (
     <details style={{ position: "relative" }}>
       <summary aria-label={active.size + " columnas visibles. Abrir selector de columnas"} style={{ listStyle: "none", cursor: "pointer", height: 36, padding: "0 11px", borderRadius: 9, border: "1px solid var(--line)", background: "var(--surface)", display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, color: "var(--ink-2)" }}>
         <Icon name="filter" size={14} strokeWidth={2} />Columnas <span className="mono" style={{ color: "var(--green-700)", fontSize: 11 }}>{active.size}</span>
       </summary>
-      <div className="card" style={{ position: "absolute", right: 0, top: 42, zIndex: 20, width: 240, padding: 10, boxShadow: "var(--sh-2)", display: "flex", flexDirection: "column", gap: 6 }}>
-        {cols.map(c => (
-          <label key={c.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 650, color: "var(--ink-2)" }}>
-            <input type="checkbox" checked={active.has(c.id)} onChange={() => toggle(c.id)} />
-            {c.label}
-          </label>
-        ))}
-        <button type="button" onClick={restore} style={{ marginTop: 4, padding: "7px 8px", borderTop: "1px solid var(--line-2)", color: "var(--green-700)", fontSize: 11.5, fontWeight: 850, textAlign: "left" }}>Restablecer principales</button>
+      <div className="card" style={{ position: "absolute", right: 0, top: 42, zIndex: 20, width: 310, maxHeight: 470, overflowY: "auto", padding: 10, boxShadow: "var(--sh-2)", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ padding: "3px 2px 7px", color: "var(--muted)", fontSize: 10.8, fontWeight: 650 }}>Arrastra las columnas visibles de arriba hacia abajo para reordenarlas.</div>
+        {[...ordered.map(id => cols.find(c => c.id === id)).filter(Boolean), ...cols.filter(c => !active.has(c.id))].map(c => {
+          return <div key={c.id}
+            onDragOver={event => { if (active.has(c.id) && draggedColumn) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }}
+            onDrop={event => { event.preventDefault(); reorder(draggedColumn, c.id); setDraggedColumn(""); }}
+            style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 650, color: "var(--ink-2)", padding: "3px 2px", borderRadius: 7, background: draggedColumn === c.id ? "var(--blue-tint)" : "transparent" }}>
+            <input type="checkbox" checked={active.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Mostrar ${c.label}`} />
+            <button type="button" onClick={() => toggle(c.id)} style={{ flex: 1, textAlign: "left", color: active.has(c.id) ? "var(--ink-2)" : "var(--muted)" }}>{c.label}</button>
+            {active.has(c.id) && <span draggable="true" role="button" tabIndex="0" aria-label={`Arrastrar ${c.label}`} title="Arrastra para reordenar"
+              onDragStart={event => { setDraggedColumn(c.id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", c.id); }}
+              onDragEnd={() => setDraggedColumn("")}
+              style={{ width: 28, height: 26, display: "grid", placeItems: "center", color: "var(--blue)", cursor: "grab", userSelect: "none", fontSize: 18, letterSpacing: -3 }}>⠿</span>}
+          </div>;
+        })}
+        <div style={{ display: "flex", gap: 6, borderTop: "1px solid var(--line-2)", marginTop: 5, paddingTop: 8 }}>
+          <button type="button" onClick={showAll} style={{ flex: 1, padding: "7px 8px", borderRadius: 7, background: "var(--blue-tint)", color: "var(--blue)", fontSize: 11.5, fontWeight: 850 }}>Ver más columnas</button>
+          <button type="button" onClick={restore} style={{ flex: 1, padding: "7px 8px", borderRadius: 7, color: "var(--green-700)", fontSize: 11.5, fontWeight: 850 }}>Restablecer principales</button>
+        </div>
       </div>
     </details>
   );
@@ -816,7 +854,7 @@ function CalendarDetailCell({ row, column, fmt, navigate }) {
 }
 
 function CalendarDetailTable({ rows, columns, schema = "month", fmt, navigate, sort, sortDir, onSort, emptyMessage }) {
-  const visible = CAL_COLUMNS[schema].filter(c => columns.includes(c.id));
+  const visible = columns.map(id => CAL_COLUMNS[schema].find(c => c.id === id)).filter(Boolean);
   const sortable = new Set(["date", "weekday", "name", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "rof", "probability"]);
   const activeKey = sort === "prob" ? "probability" : sort === "volume" ? "amountUsd" : sort;
   const tableMinWidth = visible.reduce((total, column) => total + (CAL_COLUMN_WIDTHS[column.id] || 120), 0);
@@ -1204,7 +1242,7 @@ function calExportColumnMeta(column) {
 function buildCalendarExport({ view, rows, visibleColumns, fmt, savedViewName }) {
   const safeView = view === "week" ? "week" : "month";
   const selectedColumns = calVisibleColumnsFor(safeView, visibleColumns && visibleColumns[safeView]);
-  const cols = CAL_COLUMNS[safeView].filter(column => selectedColumns.includes(column.id));
+  const cols = selectedColumns.map(id => CAL_COLUMNS[safeView].find(column => column.id === id)).filter(Boolean);
   const headers = [];
   const cellTypes = [];
   cols.forEach(column => {
@@ -1243,7 +1281,7 @@ function CalendarView({ navigate, viewParams }) {
   const [showMore, setShowMore] = useStateCal(false);
   const [savedViews, setSavedViews] = useStateCal(() => window.KYO.getSavedCalendarViews ? window.KYO.getSavedCalendarViews() : []);
   const [activeSaved, setActiveSaved] = useStateCal("");
-  const [visibleColumns, setVisibleColumns] = useStateCal(calDefaultVisibleColumns);
+  const [visibleColumns, setVisibleColumns] = useStateCal(calStoredVisibleColumns);
   const [selectedDays, setSelectedDays] = useStateCal(() => [calNearestBusinessDay(initialAnchor)]);
   const [expandedDays, setExpandedDays] = useStateCal({});
   const [notice, setNotice] = useStateCal("");
@@ -1256,6 +1294,10 @@ function CalendarView({ navigate, viewParams }) {
   const pendingSelectionRef = useRefCal(null);
   const pricingRequestRef = useRefCal(0);
   const pricingAbortRef = useRefCal(null);
+
+  useEffectCal(() => {
+    try { localStorage.setItem(calColumnsStorageKey(), JSON.stringify(visibleColumns)); } catch (e) {}
+  }, [visibleColumns, version]);
 
   useEffectCal(() => {
     const nextView = viewParams?.view === "week" ? "week" : "month";
@@ -1331,7 +1373,10 @@ function CalendarView({ navigate, viewParams }) {
   }, []);
 
   useEffectCal(() => {
-    const onUser = () => setVersion(v => v + 1);
+    const onUser = () => {
+      setVisibleColumns(calStoredVisibleColumns());
+      setVersion(v => v + 1);
+    };
     window.addEventListener("kyo:user-updated", onUser);
     window.addEventListener("kyo:data-updated", onUser);
     return () => {
@@ -1548,7 +1593,7 @@ function CalendarView({ navigate, viewParams }) {
           <button onClick={() => saveView()} style={navBtn}><Icon name="check" size={14} strokeWidth={2.4} />Guardar vista</button>
           <button onClick={() => activeSaved && saveView(activeSaved)} disabled={!activeSaved} style={{ ...navBtn, opacity: activeSaved ? 1 : 0.5 }}>Actualizar</button>
           <button onClick={deleteSaved} disabled={!activeSaved} title="Eliminar vista" style={{ ...navBtn, width: 36, padding: 0, justifyContent: "center", opacity: activeSaved ? 1 : 0.5 }}><Icon name="trash" size={14} strokeWidth={2} /></button>
-          {view === "month" && <CalendarColumnPicker view="month" visibleColumns={visibleColumns} setVisibleColumns={setVisibleColumns} />}
+          <CalendarColumnPicker view={view} visibleColumns={visibleColumns} setVisibleColumns={setVisibleColumns} />
           <button onClick={() => exportPayload()} disabled={pricingLoading} style={{ ...navBtn, background: "var(--green)", color: "#fff", border: "1px solid var(--green)", opacity: pricingLoading ? 0.55 : 1 }}><Icon name="download" size={14} strokeWidth={2.2} />Exportar Excel</button>
         </div>
       </div>

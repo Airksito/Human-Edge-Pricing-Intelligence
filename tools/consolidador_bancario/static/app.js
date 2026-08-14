@@ -32,11 +32,12 @@ const elements = {
 };
 
 const portfolios = [
-  ["empresa", "Empresa"],
-  ["corporativa", "Corporativa"],
-  ["institucional", "Institucional"],
+  ["empresa", "Banca Empresa"],
+  ["corporativa", "Banca Corporativa"],
+  ["institucional", "Banca Institucional"],
   ["vpc", "VPC"],
   ["banca_negocio", "Banca Negocio"],
+  ["real_estate", "Banca Inmobiliaria"],
   ["otra", "Otra"],
 ];
 const schemas = [
@@ -44,11 +45,12 @@ const schemas = [
   ["banca_empresa", "Banca Empresa"],
   ["banca_corpo", "Banca Corpo"],
   ["banca_negocio", "Banca Negocio"],
+  ["banca_negocio_real_estate", "Banca Inmobiliaria"],
   ["banca_institucional", "Banca Institucional"],
   ["empresa_corporativa", "Empresa / Corpo (genérico)"],
 ];
 const calendarColumns = [
-  "fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real",
+  "fecha", "dia_semana", "cu", "nombre_cliente", "canal", "operacion_real",
   "direccion_esperada", "producto_esperado", "monto_estimado_usd",
   "days_since_last", "ops_7d", "ops_30d", "ops_90d", "dow_rate",
   "month_end", "avg_gap_days", "ops_so_far", "log_avg_volume",
@@ -72,14 +74,15 @@ const modeCopy = {
       "Lee cada Excel o CSV por separado.",
       "Detecta la hoja y fila de encabezados.",
       "Homologa columnas y formatos.",
-      "Conserva operaciones de Mesa de Dinero.",
+      "Detecta Canal y Canal de Atención; en Banca Negocio también respalda por las columnas G y H.",
+      "Permite elegir exactamente qué contenidos de canal procesar por archivo.",
       "Identifica cartera y archivo de origen.",
       "Con VPC entrega Consolidado, Operaciones_Unificadas, VPC_Limpia y Resumen.",
     ],
   },
   calendar: {
     title: "Calendario para HE",
-    description: "Procesa los detalles bancarios en un Calendario independiente con las mismas 27 columnas del export de HE.",
+    description: "Procesa los detalles bancarios en un Calendario independiente con las mismas 28 columnas del export de HE.",
     uploadTitle: "Insumos del calendario",
     uploadDescription: "Arrastra uno o varios detalles; cada archivo se entrena y exporta por separado.",
     icon: "calendar_month",
@@ -89,10 +92,11 @@ const modeCopy = {
     guideTitle: "Cómo procesa el calendario",
     guide: [
       "Lee cada detalle de forma independiente.",
-      "Conserva operaciones de Mesa de Dinero.",
+      "Detecta los canales según el formato de cada banca.",
+      "Procesa los contenidos de canal seleccionados en cada archivo.",
       "Entrena LogReg y Gradient Boosting.",
       "Proyecta una fila por cliente y día hábil.",
-      "Calcula las 12 features y probabilidades.",
+      "Calcula features, probabilidades y el canal dominante.",
       "Entrega un Excel distinto por cada detalle.",
     ],
   },
@@ -100,6 +104,7 @@ const modeCopy = {
 
 function suggestPortfolio(name) {
   const key = name.toLowerCase();
+  if (key.includes("inmobiliaria") || (key.includes("real") && key.includes("estate"))) return "real_estate";
   if (key.includes("negocio")) return "banca_negocio";
   if (key.includes("institucional")) return "institucional";
   if (key.includes("corpo")) return "corporativa";
@@ -125,6 +130,39 @@ function optionMarkup(options, selected) {
   ).join("");
 }
 
+function channelSelectionCount(entry) {
+  return Object.values(entry.channelFilter || {}).reduce(
+    (total, values) => total + (Array.isArray(values) ? values.length : 0), 0
+  );
+}
+
+function channelPickerMarkup(entry) {
+  if (entry.status === "loading" || entry.portfolio === "vpc") return "";
+  const columns = entry.meta && Array.isArray(entry.meta.channelColumns)
+    ? entry.meta.channelColumns : [];
+  if (!columns.length) return "";
+  const groups = columns.map(column => {
+    const selected = new Set((entry.channelFilter && entry.channelFilter[column.field]) || []);
+    const values = (column.values || []).map((row, index) => `
+      <label class="channel-option" title="${escapeHtml(row.value)}">
+        <input type="checkbox" data-action="channel-value" data-field="${escapeHtml(column.field)}" data-index="${index}" ${selected.has(row.value) ? "checked" : ""}>
+        <span>${escapeHtml(row.value)}</span><small>${Number(row.count || 0).toLocaleString("es-PE")}</small>
+      </label>`).join("");
+    return `<fieldset class="channel-group">
+      <legend>${escapeHtml(column.label)} <span>${escapeHtml(column.columnLetter ? "Columna " + column.columnLetter : column.sourceColumn || "")}</span></legend>
+      <div class="channel-options">${values}</div>
+    </fieldset>`;
+  }).join("");
+  return `<div class="channel-picker">
+    <div class="channel-picker-heading">
+      <span><strong>Contenidos a exportar</strong><small>Se incluye una fila si coincide con cualquiera de las selecciones.</small></span>
+      <button type="button" data-action="channel-all">Seleccionar todo</button>
+    </div>
+    <div class="channel-picker-groups">${groups}</div>
+    ${channelSelectionCount(entry) ? "" : '<div class="channel-picker-error">Selecciona al menos un contenido de canal.</div>'}
+  </div>`;
+}
+
 function statusMarkup(entry) {
   if (entry.status === "loading") {
     return `<span class="file-status loading"><span class="material-symbols-rounded">progress_activity</span>Validando estructura…</span>`;
@@ -137,15 +175,22 @@ function statusMarkup(entry) {
   }
   if (entry.status === "completed") {
     const label = state.mode === "calendar" ? "Calendario listo" : "Procesado";
-    return `<span class="file-status valid"><span class="material-symbols-rounded">check_circle</span>${label} · ${formatBytes(entry.file.size)}</span>`;
+    const retained = Number(entry.processedRows ?? entry.meta?.validRows ?? 0).toLocaleString("es-PE");
+    const source = Number(entry.sourceRows ?? entry.meta?.sourceRows ?? 0).toLocaleString("es-PE");
+    const unit = entry.portfolio === "vpc" ? "clientes" : "operaciones conservadas";
+    const channels = entry.portfolio === "vpc" ? "" : ` · ${channelSelectionCount(entry)} contenidos`;
+    return `<span class="file-status valid"><span class="material-symbols-rounded">check_circle</span>${label} · ${retained}/${source} ${unit}${channels} · ${formatBytes(entry.file.size)}</span>`;
   }
   if (entry.status === "error") {
     return `<span class="file-status error" title="${escapeHtml(entry.error)}"><span class="material-symbols-rounded">error</span>${escapeHtml(entry.error)}</span>`;
   }
   const meta = entry.meta;
   const rows = Number(meta.validRows || 0).toLocaleString("es-PE");
+  const sourceRows = Number(meta.sourceRows || 0).toLocaleString("es-PE");
   const unit = entry.portfolio === "vpc" ? "clientes VPC" : "operaciones";
-  return `<span class="file-status valid"><span class="material-symbols-rounded">check_circle</span>${rows} ${unit} · ${formatBytes(entry.file.size)}</span>`;
+  const channels = entry.portfolio === "vpc" ? "" : ` · ${channelSelectionCount(entry)} contenidos de canal`;
+  const detected = meta.detectedSchema ? ` · ${escapeHtml(String(meta.detectedSchema).replaceAll("_", " "))}` : "";
+  return `<span class="file-status valid"><span class="material-symbols-rounded">check_circle</span>${rows}/${sourceRows} ${unit}${channels}${detected} · ${formatBytes(entry.file.size)}</span>`;
 }
 
 function renderMode() {
@@ -180,7 +225,7 @@ function renderMode() {
   const chips = document.querySelector("#columns-chips");
   if (state.mode === "calendar") {
     columnsTitle.innerHTML = `<span class="material-symbols-rounded">view_column</span>Columnas Calendario HE`;
-    columnsDescription.textContent = "La descarga conserva exactamente este orden de 27 columnas.";
+    columnsDescription.textContent = "La descarga conserva exactamente este orden de 28 columnas.";
     chips.innerHTML = calendarColumns.map(column => `<code>${column}</code>`).join("");
   } else {
     columnsTitle.innerHTML = `<span class="material-symbols-rounded">view_column</span>Columnas base`;
@@ -230,6 +275,7 @@ function render() {
         <select data-action="schema" aria-label="Formato de ${escapeHtml(entry.file.name)}">${optionMarkup(schemas, entry.schema)}</select>
       </label>
       <button class="remove-button" type="button" data-action="remove" aria-label="Quitar ${escapeHtml(entry.file.name)}"><span class="material-symbols-rounded">delete</span></button>
+      ${channelPickerMarkup(entry)}
     </article>
   `}).join("");
 
@@ -238,11 +284,16 @@ function render() {
   const valid = state.files.filter(
     file => ["valid", "queued", "completed"].includes(file.status)
   ).length;
-  const ready = state.files.length > 0 && valid === state.files.length && !state.busy;
+  const emptyChannels = state.files.filter(file =>
+    file.status === "valid" && file.portfolio !== "vpc" && channelSelectionCount(file) === 0
+  ).length;
+  const ready = state.files.length > 0 && valid === state.files.length && !emptyChannels && !state.busy;
   elements.consolidate.disabled = !ready;
   elements.blankClientNames.disabled = !ready;
   elements.summary.classList.toggle("error", invalid > 0);
-  if (invalid) {
+  if (emptyChannels) {
+    elements.summary.innerHTML = `<span class="material-symbols-rounded">error</span>Selecciona al menos un contenido de Canal, Canal de Atención o CANGEN por archivo.`;
+  } else if (invalid) {
     elements.summary.innerHTML = `<span class="material-symbols-rounded">error</span>${invalid} archivo${invalid === 1 ? " necesita" : "s necesitan"} atención antes de procesar.`;
   } else if (loading) {
     elements.summary.innerHTML = `<span class="material-symbols-rounded">progress_activity</span>Validando ${loading} archivo${loading === 1 ? "" : "s"}…`;
@@ -279,6 +330,9 @@ function updateSteps(valid, loading, invalid) {
 }
 
 async function inspectEntry(entry) {
+  const entryMode = entry.mode || state.mode;
+  const requestId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  entry.inspectionRequest = requestId;
   entry.status = "loading";
   entry.error = "";
   render();
@@ -286,16 +340,26 @@ async function inspectEntry(entry) {
   form.append("file", entry.file, entry.file.name);
   form.append("schema", entry.schema);
   form.append("portfolio", entry.portfolio);
+  form.append("purpose", entryMode);
   try {
     const response = await fetch("/api/inspect", { method: "POST", body: form });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || "No se pudo validar el archivo.");
+    if (entry.inspectionRequest !== requestId || !state.filesByMode[entryMode].includes(entry)) return;
     entry.meta = data;
+    const previous = entry.channelFilter || {};
+    entry.channelFilter = {};
+    (data.channelColumns || []).forEach(column => {
+      const available = (column.values || []).map(row => row.value);
+      const kept = (previous[column.field] || []).filter(value => available.includes(value));
+      entry.channelFilter[column.field] = kept.length ? kept : available;
+    });
     entry.status = "valid";
     if (entry.portfolio === "otra" && data.suggestedPortfolio !== "otra") {
       entry.portfolio = data.suggestedPortfolio;
     }
   } catch (error) {
+    if (entry.inspectionRequest !== requestId || !state.filesByMode[entryMode].includes(entry)) return;
     entry.status = "error";
     entry.error = error.message || "Archivo no válido";
   }
@@ -324,15 +388,17 @@ function addFiles(fileList) {
     }
     const entry = {
       id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      mode: state.mode,
       file,
       portfolio: suggestPortfolio(file.name),
       schema: "auto",
-      status: state.mode === "calendar" ? "queued" : "loading",
+      status: "loading",
       meta: null,
+      channelFilter: {},
       error: "",
     };
     state.files.push(entry);
-    if (state.mode === "consolidate") inspectEntry(entry);
+    inspectEntry(entry);
   }
   elements.input.value = "";
   render();
@@ -364,6 +430,7 @@ async function consolidate(blankClientNames = false) {
   state.files.forEach(entry => form.append("files", entry.file, entry.file.name));
   form.append("portfolios", JSON.stringify(state.files.map(entry => entry.portfolio)));
   form.append("schemas", JSON.stringify(state.files.map(entry => entry.schema)));
+  form.append("channel_filters", JSON.stringify(state.files.map(entry => entry.channelFilter || {})));
   form.append("blank_client_names", String(blankClientNames));
   try {
     const createResponse = await fetch("/api/consolidate/jobs", { method: "POST", body: form });
@@ -385,6 +452,8 @@ async function consolidate(blankClientNames = false) {
         entry.status = fileState.status;
         entry.phase = fileState.phase;
         entry.percent = fileState.percent;
+        if (fileState.sourceRows != null) entry.sourceRows = fileState.sourceRows;
+        if (fileState.retainedRows != null) entry.processedRows = fileState.retainedRows;
         if (fileState.status === "error") entry.error = fileState.phase;
       });
       render();
@@ -466,6 +535,7 @@ async function processCalendar(blankClientNames = false) {
   const form = new FormData();
   state.files.forEach(entry => form.append("files", entry.file, entry.file.name));
   form.append("schemas", JSON.stringify(state.files.map(entry => entry.schema)));
+  form.append("channel_filters", JSON.stringify(state.files.map(entry => entry.channelFilter || {})));
   form.append("start", elements.calendarStart.value);
   form.append("end", elements.calendarEnd.value);
   form.append("months", elements.calendarMonths.value || "2");
@@ -492,6 +562,8 @@ async function processCalendar(blankClientNames = false) {
         entry.status = fileState.status;
         entry.phase = fileState.phase;
         entry.percent = fileState.percent;
+        if (fileState.sourceRows != null) entry.sourceRows = fileState.sourceRows;
+        if (fileState.retainedRows != null) entry.processedRows = fileState.retainedRows;
         if (fileState.status === "error") entry.error = fileState.phase;
       });
       render();
@@ -524,8 +596,8 @@ async function processCalendar(blankClientNames = false) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1500);
     showCalendarResult(response.headers);
     const message = state.files.length > 1
-      ? "El ZIP contiene un Excel de 27 columnas por cada detalle."
-      : "El Excel conserva las 27 columnas del export Calendario para HE.";
+      ? "El ZIP contiene un Excel de 28 columnas por cada detalle."
+      : "El Excel conserva las 28 columnas del export Calendario para HE.";
     showToast("Calendario descargado", message);
   } catch (error) {
     showToast("No se pudo procesar", error.message || "Revisa los archivos e intenta nuevamente.", true);
@@ -588,6 +660,19 @@ elements.dropzone.addEventListener("keydown", event => {
 elements.dropzone.addEventListener("drop", event => addFiles(event.dataTransfer.files));
 
 elements.list.addEventListener("click", event => {
+  const allButton = event.target.closest("[data-action='channel-all']");
+  if (allButton) {
+    const item = allButton.closest(".file-item");
+    const entry = state.files.find(candidate => candidate.id === item.dataset.id);
+    if (entry && entry.meta) {
+      entry.channelFilter = {};
+      (entry.meta.channelColumns || []).forEach(column => {
+        entry.channelFilter[column.field] = (column.values || []).map(row => row.value);
+      });
+      render();
+    }
+    return;
+  }
   const button = event.target.closest("[data-action='remove']");
   if (!button) return;
   const item = button.closest(".file-item");
@@ -601,14 +686,18 @@ elements.list.addEventListener("change", event => {
   const entry = state.files.find(candidate => candidate.id === item.dataset.id);
   if (!entry) return;
   if (action === "portfolio") entry.portfolio = event.target.value;
+  if (action === "channel-value") {
+    const column = (entry.meta && entry.meta.channelColumns || []).find(row => row.field === event.target.dataset.field);
+    const value = column && column.values && column.values[Number(event.target.dataset.index)] && column.values[Number(event.target.dataset.index)].value;
+    if (value != null) {
+      const selected = new Set((entry.channelFilter && entry.channelFilter[column.field]) || []);
+      if (event.target.checked) selected.add(value); else selected.delete(value);
+      entry.channelFilter = { ...(entry.channelFilter || {}), [column.field]: [...selected] };
+    }
+  }
   if (action === "schema") {
     entry.schema = event.target.value;
-    if (state.mode === "calendar") {
-      entry.status = "queued";
-      entry.error = "";
-    } else {
-      inspectEntry(entry);
-    }
+    inspectEntry(entry);
   }
   render();
 });

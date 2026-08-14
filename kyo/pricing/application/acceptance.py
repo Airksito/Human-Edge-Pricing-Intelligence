@@ -19,6 +19,8 @@ import math
 
 import pandas as pd
 
+from kyo.shared.domain.fx import currency_code
+
 from kyo import settings as config
 from kyo.pricing.domain.profile import canonical_cu
 from kyo.shared.domain.channel import is_explicitly_other_channel
@@ -57,7 +59,7 @@ def _gap(spread: float, benchmark: float) -> float:
 
 def _bench_for(cu, lookup: dict, portfolio_median: float,
                benchmark_index: dict | None = None,
-               amount_usd=None) -> float:
+               amount_usd=None, currency=None, tipo=None, product=None) -> float:
     """Benchmark de referencia para el gap de una quote.
 
     Cuando existe el índice condicionado, cada quote se valora contra el
@@ -66,7 +68,10 @@ def _bench_for(cu, lookup: dict, portfolio_median: float,
     """
     if benchmark_index and amount_usd is not None:
         from kyo.pricing.application.benchmark import benchmark_for
-        conditioned = benchmark_for(benchmark_index, canonical_cu(cu) or cu, amount_usd)
+        conditioned = benchmark_for(
+            benchmark_index, canonical_cu(cu) or cu, amount_usd,
+            currency=currency, tipo=tipo, product=product or "Spot",
+        )
         if conditioned is not None:
             return conditioned
 
@@ -106,13 +111,17 @@ def _prepare_rows(quotes, lookup, portfolio_median, benchmark_index=None):
             continue
         if not math.isfinite(spread):
             continue
-        bench = _bench_for(q.get("cu"), lookup, portfolio_median,
-                           benchmark_index, q.get("volumen_usd"))
+        bench = _bench_for(
+            q.get("cu"), lookup, portfolio_median, benchmark_index,
+            q.get("volumen_usd"), q.get("moneda"), q.get("tipo"), q.get("producto"),
+        )
         rows.append({
             "y": y, "cu": canonical_cu(q.get("cu")), "spread": spread,
             "gap": _gap(spread, bench),
             "volumen_usd": q.get("volumen_usd"), "producto": q.get("producto"),
-            "tipo": q.get("tipo"), "spread_competidor": q.get("spread_competidor"),
+            "tipo": q.get("tipo"),
+            "moneda": currency_code(q.get("moneda") or q.get("currency") or q.get("pair")),
+            "spread_competidor": q.get("spread_competidor"),
         })
     return rows
 
@@ -192,7 +201,7 @@ def _counts(rows) -> dict:
 
 
 _ML_NUM = ["gap", "log_volumen", "spread_competidor_gap"]
-_ML_CAT = ["producto", "tipo"]
+_ML_CAT = ["producto", "tipo", "moneda"]
 
 
 def _row_features(r, benchmark=None):
@@ -217,6 +226,7 @@ def _row_features(r, benchmark=None):
         "spread_competidor_gap": float((sc - (benchmark or 0.0)) if sc is not None else 0.0),
         "producto": str(r.get("producto") or r.get("product") or "N/A"),
         "tipo": str(r.get("tipo") or "N/A"),
+        "moneda": currency_code(r.get("moneda") or r.get("currency") or r.get("pair")),
     }
 
 
@@ -306,6 +316,7 @@ def acceptance_probabilities(cases, model_state: dict | None, *,
                 "spread_competidor": offer.get("spread_competidor"),
                 "producto": offer.get("producto") or offer.get("product"),
                 "tipo": offer.get("tipo"),
+                "moneda": offer.get("moneda") or offer.get("currency") or offer.get("pair"),
             }
             features.append(_row_features(raw, benchmark=benchmark))
         raw_probabilities = pipe.predict_proba(pd.DataFrame(features))
@@ -347,7 +358,8 @@ def _predict_ml(profile, offer, benchmark, state):
     row = {"gap": _gap(spread, benchmark), "volumen_usd": offer.get("volumen_usd") or offer.get("amount_usd"),
            "spread_competidor": offer.get("spread_competidor"),
            "producto": offer.get("producto") or offer.get("product"),
-           "tipo": offer.get("tipo")}
+           "tipo": offer.get("tipo"),
+           "moneda": offer.get("moneda") or offer.get("currency") or offer.get("pair")}
     X = pd.DataFrame([_row_features(row, benchmark=benchmark)])
     p = float(pipe.predict_proba(X)[0][1])
     return _clamp(p)

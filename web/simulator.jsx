@@ -159,14 +159,34 @@ function simShiftMonths(d, months) {
   return x;
 }
 
-function simLastQuotes(client, limit = 3) {
-  return [...((client && client.quotes) || [])]
+function simQuotePair(q) {
+  const raw = String((q && (q.pair || q.moneda)) || "").trim().toUpperCase();
+  if (raw.includes("/")) return raw;
+  const currency = String((q && q.currency) || raw || "USD").trim().toUpperCase();
+  return window.KYO.fx?.currency ? window.KYO.fx.currency(currency).pair : (currency === "USD" ? "USD/PEN" : currency);
+}
+
+function simQuotesForPair(client, pair) {
+  const normalized = String(pair || "").trim().toUpperCase();
+  return ((client && client.quotes) || []).filter(q => {
+    if (normalized && simQuotePair(q) !== normalized) return false;
+    if (normalized && normalized !== "USD/PEN") {
+      const product = String(q.product || q.producto || "Spot").trim().toLowerCase();
+      return product === "spot" || product === "trading" || product === "divisas";
+    }
+    return true;
+  });
+}
+
+function simLastQuotes(client, limit = 3, pair = null) {
+  return [...(pair ? simQuotesForPair(client, pair) : ((client && client.quotes) || []))]
     .sort((a, b) => simQuoteTime(b) - simQuoteTime(a))
     .slice(0, limit);
 }
 
-function simQuoteSpreadsInLastMonths(client, months = 3) {
-  const quotes = ((client && client.quotes) || []).filter(q => simQuoteSpread(q) != null && simQuoteTime(q) > 0);
+function simQuoteSpreadsInLastMonths(client, months = 3, pair = null) {
+  const source = pair ? simQuotesForPair(client, pair) : ((client && client.quotes) || []);
+  const quotes = source.filter(q => simQuoteSpread(q) != null && simQuoteTime(q) > 0);
   if (!quotes.length) return [];
   const anchor = Math.max(...quotes.map(simQuoteTime));
   const cutoff = simShiftMonths(new Date(anchor), -months).getTime();
@@ -216,16 +236,188 @@ function simIsLatestRequest(mounted, requestId, currentRequestId, signal) {
   return !!mounted && requestId === currentRequestId && !(signal && signal.aborted);
 }
 
-function simOfferSignature(client, product, tipo, spread, volumeUSD) {
-  if (!client) return "";
-  return [String(client.cu), product, tipo, Number(spread), Number(volumeUSD)].join("|");
+function simSpreadValue(values, mode) {
+  const clean = values.map(Number).filter(Number.isFinite);
+  if (!clean.length) return { bps: null, pen: null, usdPerMillion: null };
+  const value = mode === "min" ? Math.min(...clean) : mode === "max" ? Math.max(...clean) : clean.reduce((sum, item) => sum + item, 0) / clean.length;
+  return { bps: Math.round(value * 10) / 10, pen: null, usdPerMillion: Math.round(value * 100) };
 }
 
-function simObservedSpreadRange(client) {
+function simActivityForPair(client, pair) {
+  const base = (client && client.activity) || {};
+  const normalized = String(pair || "USD/PEN").toUpperCase();
+  const stored = base.spreadsByPair && base.spreadsByPair[normalized];
+  if (normalized === "USD/PEN" && !stored) return { ...base, selectedPair: normalized };
+  const emptySeries = rows => (rows || []).map(row => ({ ...row, active: false, ops: 0, volumeUsd: 0, volumeDiv: null, rofPen: 0, spreadAvgBps: null }));
+  const empty = {
+    monthly: emptySeries(base.monthly), annualMonthly: emptySeries(base.annualMonthly),
+    comparisonYears: base.comparisonYears || [], activeMonths12m: 0, operatedMonths: [],
+    totalOps: 0, firstOp: null, lastOp: null, monthsSinceLast: null, risk: false, riskReason: "",
+    volumeUsd: 0, volumeDiv: null, volumePen: null, volumeUsd3m: 0,
+    totalRofPen: 0, totalRofPen3m: 0, totalRevenue: 0, totalRevenue3m: 0,
+    compraOps: 0, ventaOps: 0,
+  };
+  if (stored) return { ...base, ...empty, ...stored, selectedPair: normalized };
+  const all = simQuotesForPair(client, normalized).map(simQuoteSpread).filter(v => v != null);
+  const recent = simQuoteSpreadsInLastMonths(client, 3, normalized);
+  return {
+    ...base, ...empty, selectedPair: normalized,
+    spreadMin: simSpreadValue(all, "min"), spreadAvg: simSpreadValue(all, "avg"), spreadMax: simSpreadValue(all, "max"),
+    spreadMin3m: simSpreadValue(recent, "min"), spreadAvg3m: simSpreadValue(recent, "avg"), spreadMax3m: simSpreadValue(recent, "max"),
+    operations: all.length, operations3m: recent.length,
+  };
+}
+
+function simQuoteVolumeUSD(q) {
+  const value = Number(q && (q.volumeUSD ?? q.volumenUSD ?? q.volumen_usd ?? q.amountUsd ?? q.amount_usd));
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function simNormalizeOperation(q) {
+  if (!q || typeof q !== "object") return q;
+  const volumeUSD = Number(q.volumeUSD ?? q.volumenUSD ?? q.volumen_usd ?? q.amountUsd ?? q.amount_usd);
+  const volumeDIV = Number(q.volumeDIV ?? q.volumenDIV ?? q.volumen_div);
+  return {
+    ...q,
+    volumeUSD: Number.isFinite(volumeUSD) && volumeUSD > 0 ? volumeUSD : null,
+    volumeDIV: Number.isFinite(volumeDIV) && volumeDIV > 0 ? volumeDIV : null,
+    product: q.product || q.producto || "Spot",
+    pair: q.pair || q.moneda || "USD/PEN",
+    rofPen: q.rofPen ?? q.rof_pen ?? q.rof,
+  };
+}
+
+function simQuoteRofPen(q) {
+  const rawSaved = q && (q.rofPen ?? q.rof_pen ?? q.rof);
+  const saved = Number(rawSaved);
+  if (rawSaved !== null && rawSaved !== undefined && rawSaved !== "" && Number.isFinite(saved)) return saved;
+  const volume = simQuoteVolumeUSD(q);
+  const spread = simQuoteSpread(q);
+  return volume != null && spread != null ? volume * spread / 10000 : null;
+}
+
+function simQuoteStatus(q) {
+  return window.KYO.quoteStatus ? window.KYO.quoteStatus(q) : (() => {
+    const explicit = String(q?.status || q?.estado || "").trim();
+    if (explicit) return explicit;
+    if (Object.prototype.hasOwnProperty.call(q || {}, "accepted") && typeof q.accepted === "boolean") return q.accepted ? "Aceptada" : "Rechazada";
+    return "Pendiente";
+  })();
+}
+
+function simAnnualComparisonRows(activity) {
+  const source = Array.isArray(activity && activity.annualMonthly) && activity.annualMonthly.length
+    ? activity.annualMonthly : (activity && activity.monthly) || [];
+  const sourceYears = source.map(row => Number(row.year || String(row.month || "").slice(0, 4))).filter(Number.isFinite);
+  const configured = Array.isArray(activity && activity.comparisonYears) ? activity.comparisonYears.map(Number).filter(Number.isFinite) : [];
+  const latest = configured.length ? Math.max(...configured) : sourceYears.length ? Math.max(...sourceYears) : new Date().getFullYear();
+  const years = [latest - 1, latest];
+  const byKey = {};
+  source.forEach(row => { if (row && row.month) byKey[String(row.month).slice(0, 7)] = row; });
+  return {
+    years,
+    rows: years.flatMap(year => Array.from({ length: 12 }, (_, index) => {
+      const month = index + 1;
+      const key = year + "-" + String(month).padStart(2, "0");
+      const row = byKey[key] || {};
+      return { ...row, month: key, year, monthNumber: month, volumeUsd: Number(row.volumeUsd || 0), rofPen: Number(row.rofPen || 0), spreadAvgBps: row.spreadAvgBps == null ? null : Number(row.spreadAvgBps) };
+    })),
+  };
+}
+
+function simCompactUsd(value) {
+  const number = Number(value || 0);
+  if (number >= 1000000) return "$" + (number / 1000000).toFixed(number >= 10000000 ? 0 : 1) + "M";
+  if (number >= 1000) return "$" + Math.round(number / 1000) + "K";
+  return "$" + Math.round(number);
+}
+
+function simCompactPen(value) {
+  const number = Number(value || 0);
+  if (number >= 1000000) return "S/ " + (number / 1000000).toFixed(number >= 10000000 ? 0 : 1) + "M";
+  if (number >= 1000) return "S/ " + Math.round(number / 1000) + "K";
+  return "S/ " + Math.round(number);
+}
+
+function SimYearLegend({ years }) {
+  return <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+    {years.map((year, index) => <span key={year} className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 9.5, color: "var(--muted)" }}>
+      <i style={{ width: 10, height: 8, borderRadius: 2, background: index ? "var(--green-700)" : "var(--blue)", border: `2px solid ${index ? "var(--green-700)" : "var(--blue)"}` }} />{year}
+    </span>)}
+  </div>;
+}
+
+function SimAnnualBarChart({ years, rowsFor, metric, title, subtitle, compact, exact, ariaLabel }) {
+  const labels = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  const width = 500, height = 150, left = 42, right = 8, top = 10, bottom = 25;
+  const plotW = width - left - right, plotH = height - top - bottom, step = plotW / 12;
+  const all = years.flatMap(year => rowsFor(year)).map(row => Number(row[metric] || 0));
+  const maxValue = Math.max(1, ...all);
+  return <div style={{ border: "1px solid var(--line)", borderRadius: 12, background: "var(--surface)", padding: "10px 10px 5px", minWidth: 0 }}>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+      <div><div className="eyebrow" style={{ fontSize: 9.5 }}>{title}</div><div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>{subtitle} · {years[0]} vs {years[1]}</div></div>
+      <SimYearLegend years={years} />
+    </div>
+    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} style={{ width: "100%", height: 152, marginTop: 2, overflow: "visible" }}>
+      {[0, .5, 1].map(level => { const y = top + plotH * (1 - level); return <g key={level}><line x1={left} x2={width - right} y1={y} y2={y} stroke="var(--line)" strokeWidth="1" /><text className="mono" x={left - 5} y={y + 3} textAnchor="end" fill="var(--muted)" fontSize="8.5">{compact(maxValue * level)}</text></g>; })}
+      {labels.map((label, monthIndex) => <text key={label} x={left + step * (monthIndex + .5)} y={height - 7} textAnchor="middle" fill="var(--muted)" fontSize="8.5">{label}</text>)}
+      {years.flatMap((year, yearIndex) => rowsFor(year).map((row, monthIndex) => {
+        if (!row.active) return null;
+        const value = Number(row[metric] || 0), barW = Math.min(11, step * .27), barHeight = (value / maxValue) * plotH;
+        const x = left + step * monthIndex + step / 2 + (yearIndex === 0 ? -barW - 1 : 1);
+        return <rect key={year + "-" + monthIndex} x={x} y={top + plotH - barHeight} width={barW} height={Math.max(value ? 1.5 : 0, barHeight)} rx="1.5" fill={yearIndex ? "var(--green-700)" : "var(--blue)"} stroke={yearIndex ? "var(--green-700)" : "var(--blue)"} strokeWidth="1"><title>{labels[monthIndex]} {year}: {exact(value)}</title></rect>;
+      }))}
+    </svg>
+  </div>;
+}
+
+function SimAnnualComparison({ activity }) {
+  const comparison = simAnnualComparisonRows(activity || {});
+  const years = comparison.years;
+  const labels = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  const rowsFor = year => comparison.rows.filter(row => row.year === year).sort((a, b) => a.monthNumber - b.monthNumber);
+  const width = 680, height = 150, left = 42, right = 10, top = 10, bottom = 25;
+  const plotW = width - left - right, plotH = height - top - bottom, step = plotW / 12;
+  const spreads = comparison.rows.map(row => row.spreadAvgBps).filter(value => Number.isFinite(value));
+  const spreadMin = spreads.length ? Math.min(...spreads) : 0;
+  const spreadMax = spreads.length ? Math.max(...spreads) : 1;
+  const spreadPadding = Math.max(1, (spreadMax - spreadMin) * .12);
+  const spreadLo = Math.max(0, spreadMin - spreadPadding), spreadHi = spreadMax + spreadPadding;
+  const spreadY = value => top + plotH - ((value - spreadLo) / Math.max(1, spreadHi - spreadLo)) * plotH;
+  return (
+    <section style={{ paddingTop: 12, borderTop: "1px solid var(--line)", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))", gap: 10 }} aria-label="Comparación anual de volumen, ROF y spread">
+      <SimAnnualBarChart years={years} rowsFor={rowsFor} metric="volumeUsd" title="Volumen mensual" subtitle="USD" compact={simCompactUsd} exact={value => "US$ " + Math.round(value).toLocaleString("es-PE")} ariaLabel={`Volumen mensual ${years[0]} versus ${years[1]}`} />
+      <SimAnnualBarChart years={years} rowsFor={rowsFor} metric="rofPen" title="ROF mensual" subtitle="PEN solarizado" compact={simCompactPen} exact={value => "S/ " + Math.round(value).toLocaleString("es-PE")} ariaLabel={`ROF mensual ${years[0]} versus ${years[1]}`} />
+      <div style={{ gridColumn: "1 / -1", border: "1px solid var(--line)", borderRadius: 12, background: "var(--surface)", padding: "10px 10px 5px", minWidth: 0 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}><div><div className="eyebrow" style={{ fontSize: 9.5 }}>Tendencia mensual de spread</div><div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 2 }}>Promedio económico · bps · {years[0]} vs {years[1]}</div></div><SimYearLegend years={years} /></div>
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Spread mensual ${years[0]} versus ${years[1]}`} style={{ width: "100%", height: 152, marginTop: 2, overflow: "visible" }}>
+          {[spreadLo, (spreadLo + spreadHi) / 2, spreadHi].map((value, index) => { const y = spreadY(value); return <g key={index}><line x1={left} x2={width - right} y1={y} y2={y} stroke="var(--line)" strokeWidth="1" /><text className="mono" x={left - 5} y={y + 3} textAnchor="end" fill="var(--muted)" fontSize="8.5">{value.toFixed(1)}</text></g>; })}
+          {labels.map((label, monthIndex) => <text key={label} x={left + step * (monthIndex + .5)} y={height - 7} textAnchor="middle" fill="var(--muted)" fontSize="8.5">{label}</text>)}
+          {years.map((year, yearIndex) => {
+            const points = rowsFor(year).map((row, monthIndex) => Number.isFinite(row.spreadAvgBps) ? { row, monthIndex } : null);
+            const segments = []; let segment = [];
+            points.forEach(point => { if (point) segment.push(point); else if (segment.length) { segments.push(segment); segment = []; } });
+            if (segment.length) segments.push(segment);
+            const color = yearIndex ? "var(--green-700)" : "var(--blue)";
+            return <g key={year}>{segments.map((items, segmentIndex) => <polyline key={segmentIndex} points={items.map(point => `${left + step * (point.monthIndex + .5)},${spreadY(point.row.spreadAvgBps)}`).join(" ")} fill="none" stroke={color} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />)}{points.filter(Boolean).map(point => <circle key={point.monthIndex} cx={left + step * (point.monthIndex + .5)} cy={spreadY(point.row.spreadAvgBps)} r="3" fill={color} stroke={color} strokeWidth="1.8"><title>{labels[point.monthIndex]} {year}: {point.row.spreadAvgBps.toFixed(2)} bps</title></circle>)}</g>;
+          })}
+        </svg>
+      </div>
+    </section>
+  );
+}
+
+function simOfferSignature(client, product, tipo, spread, volumeUSD, currency = "USD", deskRate = null, usdPen = null, volumeDIV = null, volumeBasis = "USD") {
+  if (!client) return "";
+  return [String(client.cu), product, tipo, Number(spread), Number(volumeUSD), currency,
+    Number(deskRate), Number(usdPen), Number(volumeDIV), volumeBasis].join("|");
+}
+
+function simObservedSpreadRange(client, pair = "USD/PEN") {
   if (!client) return { min: 1, max: 60, source: "fallback" };
-  const act = client.activity || {};
-  const observed = simQuoteSpreadsInLastMonths(client, 3);
-  if (!observed.length) simLastQuotes(client, 3).forEach(q => {
+  const act = simActivityForPair(client, pair);
+  const observed = simQuoteSpreadsInLastMonths(client, 3, pair);
+  if (!observed.length) simLastQuotes(client, 3, pair).forEach(q => {
     const s = simQuoteSpread(q);
     if (s != null) observed.push(s);
   });
@@ -248,7 +440,7 @@ function simObservedSpreadRange(client) {
     min = Math.max(1, min - 2);
     max = max + 2;
   }
-  return { min, max, source: simQuoteSpreadsInLastMonths(client, 3).length ? "3m" : "observado" };
+  return { min, max, source: simQuoteSpreadsInLastMonths(client, 3, pair).length ? "3m" : "observado" };
 }
 
 /* ---- Gradient spread slider with zone indicators (used by the profile dash) ---- */
@@ -369,7 +561,7 @@ function PrecisionSpreadInput({ value, onChange, min, max, client }) {
 const stepBtn = { width: 40, height: 48, borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 22, fontWeight: 700, color: "var(--ink-2)", flexShrink: 0 };
 
 /* ---- Interactive result range picker: Piso/Rec/Techo + live revenue ---- */
-function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt, client }) {
+function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, volumeDIV, volumeBasis, tipo, spot, fmt, client, currency = "USD", deskRate, usdPen }) {
   const piso = result.minimumChargeable ?? result.conservative;
   const rec = result.recommended;
   const techo = result.maximumChargeable ?? result.aggressive;
@@ -380,11 +572,16 @@ function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt
 
   const zone = getSpreadZone(spread, client);
   const fx = window.KYO.fx;
-  const tcOf = (v) => fx ? fx.impliedTc(v, tipo, spot) : null;
+  const isDivisa = currency !== "USD";
+  const quoteOf = (v) => isDivisa && fx ? fx.divisaQuote({
+    spreadBps: v, tipo, deskRate, usdPen, currency, volumeUSD, volumeDIV, volumeBasis,
+  }) : null;
+  const tcOf = (v) => isDivisa ? quoteOf(v)?.clientRate : (fx ? fx.impliedTc(v, tipo, spot) : null);
   const liveROF = spread > 0 && volumeUSD > 0 ? Math.round(spread * volumeUSD / 10000) : 0;
   const liveExp = spread > 0 && volumeUSD > 0 ? Math.round(result.probability * spread * volumeUSD / 10000) : 0;
   const ceilingProbability = result.maximumChargeableProbability ?? result.probability;
   const maxROF = Math.round(ceilingProbability * techo * volumeUSD / 10000);
+  const money = (value) => fmt.sol(value || 0);
 
   const handleBarClick = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -479,21 +676,21 @@ function LiveSpreadPicker({ spread, onSpread, result, volumeUSD, tipo, spot, fmt
 
       {/* == REVENUE LIVE == */}
       <div style={{ borderTop: "1px solid var(--line)", paddingTop: 16 }}>
-        <div className="eyebrow" style={{ fontSize: 10.5, marginBottom: 10 }}>Revenue estimado — actualiza al ajustar el spread</div>
+        <div className="eyebrow" style={{ fontSize: 10.5, marginBottom: 10 }}>ROF estimado en PEN — actualiza al ajustar el spread</div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 12 }}>
           <div style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
-            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>Revenue esperado</div>
-            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--ink)" }}>{fmt.usd(liveExp)}</div>
+            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>ROF esperado</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--ink)" }}>{money(liveExp)}</div>
             <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>prob × spread × vol</div>
           </div>
           <div style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
-            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>Revenue máximo</div>
-            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--muted)" }}>{fmt.usd(maxROF)}</div>
+            <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6 }}>ROF máximo</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "var(--muted)" }}>{money(maxROF)}</div>
             <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>{Math.round(ceilingProbability * 100)}% prob · {techo} bps</div>
           </div>
           <div style={{ padding: "14px 16px", borderRadius: 12, border: "1.5px solid " + zone.color, background: "color-mix(in srgb," + zone.color + " 8%, #fff)" }}>
             <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 6, color: zone.color }}>ROF seleccionado</div>
-            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: zone.color }}>{fmt.usd(liveROF)}</div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: zone.color }}>{money(liveROF)}</div>
             <div style={{ fontSize: 11, color: "var(--muted-2)", marginTop: 3 }}>al spread {spread} bps · {Math.round(result.probability * 100)}% prob</div>
           </div>
         </div>
@@ -593,16 +790,16 @@ function RangeBar({ markers, fmt, unit, gradient }) {
 /* ---- Revenue comparison ---- */
 function RevenueCompare({ result, fmt }) {
   const items = [
-    { label: "Revenue esperado", value: result.expRevenue, sub: "prob × spread × vol", col: "var(--ink)" },
-    { label: "Revenue máximo", value: result.maxRevenue, sub: "si acepta sin negociar", col: "var(--muted)" },
-    { label: "Revenue recomendado", value: result.recRevenue, sub: `al spread ${result.recommended} bps`, col: "var(--green-700)" },
+    { label: "ROF esperado", value: result.expRevenue, sub: "prob × spread × vol", col: "var(--ink)" },
+    { label: "ROF máximo", value: result.maxRevenue, sub: "si acepta sin negociar", col: "var(--muted)" },
+    { label: "ROF recomendado", value: result.recRevenue, sub: `al spread ${result.recommended} bps`, col: "var(--green-700)" },
   ];
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
       {items.map((it, i) => (
         <div key={i} style={{ padding: "14px 16px", borderRadius: 12, background: "var(--surface-2)", border: "1px solid var(--line)" }}>
           <div className="eyebrow" style={{ fontSize: 10, marginBottom: 6 }}>{it.label}</div>
-          <div className="mono" style={{ fontSize: 19, fontWeight: 700, color: it.col, letterSpacing: "-0.02em" }}>{fmt.usd(it.value)}</div>
+          <div className="mono" style={{ fontSize: 19, fontWeight: 700, color: it.col, letterSpacing: "-0.02em" }}>{fmt.sol(it.value)}</div>
           <div style={{ fontSize: 11.5, color: "var(--muted-2)", marginTop: 3 }}>{it.sub}</div>
         </div>
       ))}
@@ -633,12 +830,22 @@ function SimulatorFeedback({ client, simParams, result, onSaved }) {
     setSaving(true);
     setError("");
     try {
+      const savedSpread = spreadReal === "" ? null : parseFloat(spreadReal);
       const payload = fx.completeQuote({
         cu: client.cu, cliente: client.name,
-        producto: simParams.product, moneda: client.pair || "USD/PEN", tipo: simParams.tipo,
+        producto: simParams.product, moneda: simParams.pair || client.pair || "USD/PEN", tipo: simParams.tipo,
         volumen_usd: Number(simParams.volumeUSD) || null,
-        spread: spreadReal === "" ? null : parseFloat(spreadReal),
+        volumen_div: Number(simParams.volumeDIV) || null,
+        spread: savedSpread,
+        spread_source: savedSpread,
         tc: tcReal === "" ? null : parseFloat(tcReal),
+        tc_tr: Number(simParams.deskRate) || null,
+        usd_pen_reference: Number(simParams.usdPenReference) || null,
+        rof_pen: Number(simParams.volumeUSD) > 0 && Number.isFinite(savedSpread)
+          ? Number(simParams.volumeUSD) * savedSpread / 10000 : null,
+        quote_convention: simParams.quoteConvention || null,
+        volume_basis: simParams.volumeBasis || "USD",
+        quality_flags: result.insufficientData ? "insufficient_data" : null,
         estado,
         trader: simParams.trader || (client.stats && client.stats.mainTrader) || "Mesa FX",
         canal: "Mesa de dinero",
@@ -651,6 +858,8 @@ function SimulatorFeedback({ client, simParams, result, onSaved }) {
           simSpread: simParams.spread, recommended: result.recommended,
           conservative: result.conservative, aggressive: result.aggressive,
           probability: result.probability, decision: result.decision, confidence: result.confidence,
+          currency: simParams.currency, pair: simParams.pair,
+          pricingSource: result.pricingSource, dataSufficiency: result.dataSufficiency,
         }),
       });
       const d = await fetch("/api/quotes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(r => r.json());
@@ -810,6 +1019,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const [tipo, setTipo] = useStateSim(["Compra", "Venta"].includes(viewParams.tipo) ? viewParams.tipo : "Compra");
   const [spread, setSpread] = useStateSim(() => Number(viewParams.spread) > 0 ? Number(viewParams.spread) : 12);
   const [volumeUSD, setVolumeUSD] = useStateSim(() => Number(viewParams.volume) >= 0 && viewParams.volume !== undefined ? Number(viewParams.volume) : 2000000);
+  const [currency, setCurrency] = useStateSim(() => fx.currency(viewParams.currency || "USD").currency);
+  const [volumeDIV, setVolumeDIV] = useStateSim(() => Number(viewParams.volumeDIV) > 0 ? Number(viewParams.volumeDIV) : 0);
+  const [volumeBasis, setVolumeBasis] = useStateSim(() => viewParams.volumeBasis === "DIV" ? "DIV" : "USD");
+  const [deskRateManual, setDeskRateManual] = useStateSim("");
+  const [deskRateMarket, setDeskRateMarket] = useStateSim(null);
+  const [usdPenReference, setUsdPenReference] = useStateSim(null);
+  const [usdPenManual, setUsdPenManual] = useStateSim("");
+  const [fxMarketState, setFxMarketState] = useStateSim({ loading: false, error: null, deskSource: null, penSource: null, stale: false });
   const [tcManual, setTcManual] = useStateSim("");
   const [result, setResult] = useStateSim(null);
   const [quoteReady, setQuoteReady] = useStateSim(false);
@@ -817,6 +1034,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   const [animating, setAnimating] = useStateSim(false);
   const [simError, setSimError] = useStateSim(null);
   const [quotesTick, setQuotesTick] = useStateSim(0);
+  const [pairOperations, setPairOperations] = useStateSim(null);
   const simControllerRef = useRefSim(null);
   const simRequestIdRef = useRefSim(0);
   const simMountedRef = useRefSim(true);
@@ -827,18 +1045,36 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
   const client = useMemoSim(() => clients.find(c => c.cu === cu), [cu, clients.length]);
   const spotUsed = tcManual && Number(tcManual) > 0 ? Number(tcManual) : null;
+  const isDivisa = product === "Spot" && currency !== "USD";
+  const currencyMeta = fx.currency(currency);
+  const selectedPair = isDivisa ? currencyMeta.pair : "USD/PEN";
+  const deskRateUsed = Number(deskRateManual) > 0 ? Number(deskRateManual) : Number(deskRateMarket) || null;
+  const usdPenUsed = Number(usdPenManual) > 0 ? Number(usdPenManual) : Number(usdPenReference) || null;
+  const liveFxQuote = isDivisa ? fx.divisaQuote({
+    spreadBps: spread, tipo, deskRate: deskRateUsed, usdPen: usdPenUsed,
+    currency, volumeUSD, volumeDIV, volumeBasis,
+  }) : null;
+  const effectiveVolumeUSD = isDivisa && liveFxQuote ? liveFxQuote.volumeUSD : volumeUSD;
+  const effectiveVolumeDIV = isDivisa && liveFxQuote ? liveFxQuote.volumeDIV : volumeDIV;
 
   const routeSimulator = changes => {
-    invalidateSimulation();
-    navigate("simulator", { cu, product, tipo, spread, volume: volumeUSD, ...changes });
+    const main = document.getElementById("kyo-main");
+    const scrollTop = main?.scrollTop;
+    const preserveResult = !!lastQuotedSignatureRef.current && !!result;
+    invalidateSimulation({ preserveResult });
+    navigate("simulator", { cu, product, tipo, spread, volume: effectiveVolumeUSD,
+      currency, volumeDIV: effectiveVolumeDIV, volumeBasis, ...changes }, { replace: true });
+    if (main && Number.isFinite(scrollTop)) {
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => { main.scrollTop = scrollTop; }));
+    }
   };
 
-  const invalidateSimulation = () => {
+  const invalidateSimulation = ({ preserveResult = false } = {}) => {
     simRequestIdRef.current += 1;
     simControllerRef.current?.abort();
     simControllerRef.current = null;
     setAnimating(false);
-    setResult(null);
+    if (!preserveResult) setResult(null);
     setSimError(null);
   };
 
@@ -854,6 +1090,11 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     setTipo(defaults.tipo);
     setSpread(defaults.spread);
     setVolumeUSD(defaults.volumeUSD);
+    setCurrency("USD");
+    setVolumeDIV(0);
+    setVolumeBasis("USD");
+    setDeskRateManual("");
+    setUsdPenManual("");
     // Navegación directa: routeSimulator incluye deliberadamente la oferta
     // actual, que aquí pertenece al cliente anterior.
     navigate("simulator", selected ? {
@@ -862,6 +1103,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
       tipo: defaults.tipo,
       spread: defaults.spread,
       volume: defaults.volumeUSD,
+      currency: "USD",
     } : {});
   };
 
@@ -872,12 +1114,14 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   }, []);
 
   useEffectSim(() => {
-    invalidateSimulation();
     const nextCu = viewParams.cu || "";
-    if (String(nextCu) !== routedCuRef.current) {
+    const clientChanged = String(nextCu) !== routedCuRef.current;
+    invalidateSimulation({ preserveResult: !clientChanged && !!lastQuotedSignatureRef.current });
+    if (clientChanged) {
       routedCuRef.current = String(nextCu);
       lastQuotedSignatureRef.current = "";
       setQuoteReady(false);
+      setUsdPenManual("");
     }
     setCu(nextCu);
     if (PRODUCTS.includes(viewParams.product)) setProduct(viewParams.product);
@@ -888,12 +1132,62 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     else if (!nextCu) setSpread(12);
     if (viewParams.volume !== undefined && Number(viewParams.volume) >= 0) setVolumeUSD(Number(viewParams.volume));
     else setVolumeUSD(2000000);
-    setResult(null);
-  }, [viewParams.cu, viewParams.product, viewParams.tipo, viewParams.spread, viewParams.volume]);
+    setCurrency(fx.currency(viewParams.currency || "USD").currency);
+    if (Number(viewParams.volumeDIV) > 0) setVolumeDIV(Number(viewParams.volumeDIV));
+    else if (!nextCu) setVolumeDIV(0);
+    setVolumeBasis(viewParams.volumeBasis === "DIV" ? "DIV" : "USD");
+  }, [viewParams.cu, viewParams.product, viewParams.tipo, viewParams.spread, viewParams.volume, viewParams.currency, viewParams.volumeDIV, viewParams.volumeBasis]);
+
+  useEffectSim(() => {
+    if (!isDivisa) {
+      setFxMarketState({ loading: false, error: null, deskSource: null, penSource: null, stale: false });
+      return undefined;
+    }
+    let active = true;
+    const controller = new AbortController();
+    setFxMarketState(state => ({ ...state, loading: true, error: null }));
+    Promise.all([
+      fetch("/api/market/spot?pair=" + encodeURIComponent(currencyMeta.pair), { signal: controller.signal }).then(async response => {
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || !body.rate) throw new Error(body.detail || `Sin referencia ${currencyMeta.pair}`);
+        return body;
+      }),
+      fetch("/api/market/spot?pair=USD%2FPEN", { signal: controller.signal }).then(async response => {
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || !body.rate) throw new Error(body.detail || "Sin referencia USD/PEN");
+        return body;
+      }),
+    ]).then(([desk, pen]) => {
+      if (!active) return;
+      setDeskRateMarket(Number(desk.rate));
+      setUsdPenReference(Number(pen.rate));
+      setFxMarketState({ loading: false, error: null, deskSource: desk.source, penSource: pen.source, stale: !!desk.stale || !!pen.stale });
+    }).catch(error => {
+      if (!active || error.name === "AbortError") return;
+      setDeskRateMarket(null);
+      setUsdPenReference(null);
+      setFxMarketState({ loading: false, error: error.message || "No hay referencias de mercado.", deskSource: null, penSource: null, stale: false });
+    });
+    return () => { active = false; controller.abort(); };
+  }, [isDivisa, currency]);
+
+  useEffectSim(() => {
+    if (!client) { setPairOperations(null); return undefined; }
+    let active = true;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ cu: String(client.cu), moneda: selectedPair, limit: "200" });
+    if (selectedPair !== "USD/PEN") { params.set("all_channels", "true"); params.set("canal", "OA"); }
+    setPairOperations(null);
+    fetch("/api/operations?" + params.toString(), { signal: controller.signal })
+      .then(response => response.ok ? response.json() : Promise.reject())
+      .then(data => { if (active) setPairOperations(Array.isArray(data.operations) ? data.operations.map(simNormalizeOperation) : []); })
+      .catch(() => { if (active) setPairOperations([]); });
+    return () => { active = false; controller.abort(); };
+  }, [client?.cu, selectedPair]);
 
   const spreadRange = useMemoSim(() => {
-    return simObservedSpreadRange(client);
-  }, [client]);
+    return simObservedSpreadRange(client, isDivisa ? currencyMeta.pair : "USD/PEN");
+  }, [client, isDivisa, currencyMeta.pair, quotesTick]);
 
   useEffectSim(() => {
     if (client) {
@@ -949,7 +1243,12 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
   const runSim = useCbSim(async () => {
     if (!client) return;
-    const offerSignature = simOfferSignature(client, product, tipo, spread, volumeUSD);
+    if (isDivisa && !liveFxQuote) {
+      setSimError(fxMarketState.error || "Completa las referencias de mercado antes de cotizar.");
+      return;
+    }
+    const offerSignature = simOfferSignature(client, product, tipo, spread, effectiveVolumeUSD,
+      currency, deskRateUsed, usdPenUsed, effectiveVolumeDIV, volumeBasis);
     simControllerRef.current?.abort();
     const controller = new AbortController();
     simControllerRef.current = controller;
@@ -958,14 +1257,23 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     setSimError(null);
     try {
       let r;
-      if (window.KYO.dataStore.mode === "uploaded") {
+      if (window.KYO.dataStore.mode === "uploaded" || isDivisa) {
         const resp = await fetch("/api/pricing/simulate", {
           method: "POST", headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify({ cu: client.cu, spread, volumeUSD, product, pair: client.pair, tipo, channel: "Mesa de dinero", trader: client.stats.mainTrader, tenor: "Spot", bankProfile: window.KYO.user?.team || window.KYO.user?.desk || "" }),
+          body: JSON.stringify({
+            cu: client.cu, proposedSpread: spread, spread, volumeUSD: effectiveVolumeUSD,
+            volumeDIV: effectiveVolumeDIV, volumeBasis, product,
+            currency: isDivisa ? currency : "USD", pair: isDivisa ? currencyMeta.pair : "USD/PEN",
+            quoteConvention: isDivisa ? currencyMeta.quoteConvention : "pen_per_usd",
+            deskRate: isDivisa ? deskRateUsed : undefined,
+            usdPenReference: isDivisa ? usdPenUsed : undefined,
+            tipo, channel: "Mesa de dinero", trader: client.stats.mainTrader,
+            tenor: "Spot", bankProfile: window.KYO.user?.team || window.KYO.user?.desk || "",
+          }),
         });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || !data.ok) throw new Error(data.error || "No se pudo cotizar con el modelo Python.");
+        if (!resp.ok || !data.ok) throw new Error(data.detail || data.error || "No se pudo cotizar con el modelo Python.");
         r = {
           ...data.result,
           benchmark_source: data.benchmark_source,
@@ -995,6 +1303,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     } catch (err) {
       if (simIsLatestRequest(simMountedRef.current, requestId, simRequestIdRef.current, controller.signal) && err.name !== "AbortError") {
         setQuoteReady(false);
+        setResult(null);
         setSimError(err.message || "Error al cotizar.");
       }
     } finally {
@@ -1003,23 +1312,24 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
         setAnimating(false);
       }
     }
-  }, [client, spread, volumeUSD, product, tipo]);
+  }, [client, spread, effectiveVolumeUSD, effectiveVolumeDIV, volumeBasis, product, tipo, currency, deskRateUsed, usdPenUsed, isDivisa, fxMarketState.error]);
 
   // El primer cálculo de cada cliente es deliberado. Después, cualquier cambio
   // de producto, dirección, ticket o spread vuelve a ejecutar el mismo motor;
   // los tags Piso/Recomendado/Techo usan esta ruta y quedan sincronizados.
   useEffectSim(() => {
     if (!client || !quoteReady || animating) return undefined;
-    const signature = simOfferSignature(client, product, tipo, spread, volumeUSD);
+    const signature = simOfferSignature(client, product, tipo, spread, effectiveVolumeUSD,
+      currency, deskRateUsed, usdPenUsed, effectiveVolumeDIV, volumeBasis);
     if (!signature || signature === lastQuotedSignatureRef.current) return undefined;
     const timer = setTimeout(() => runSim(), 0);
     return () => clearTimeout(timer);
-  }, [quoteReady, client?.cu, spread, volumeUSD, product, tipo, animating]);
+  }, [quoteReady, client?.cu, spread, effectiveVolumeUSD, effectiveVolumeDIV, volumeBasis, product, tipo, currency, deskRateUsed, usdPenUsed, animating]);
 
-  const act = client?.activity;
+  const act = client ? simActivityForPair(client, selectedPair) : null;
   const tcOf = (bps) => fx.impliedTc(bps, tipo, spotUsed);
   // ROF (revenue on face): spread_bps × volume / 10_000
-  const rof = volumeUSD > 0 && spread > 0 ? Math.round((spread * volumeUSD) / 10000) : 0;
+  const rof = effectiveVolumeUSD > 0 && spread > 0 ? Math.round((spread * effectiveVolumeUSD) / 10000) : 0;
 
   const exportCurrentPricing = useCbSim(async () => {
     if (!client || !result || !window.KYO.exportPricing) return;
@@ -1030,18 +1340,23 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
       await window.KYO.exportPricing({
         client,
         params: {
-          product, tipo, pair: client.pair, volumeUSD, spread,
-          spot: effectiveSpot,
-          impliedTc: fx.impliedTc(spread, tipo, spotUsed),
+          product, tipo, currency: isDivisa ? currency : "USD",
+          pair: isDivisa ? currencyMeta.pair : "USD/PEN",
+          quoteConvention: isDivisa ? currencyMeta.quoteConvention : "pen_per_usd",
+          volumeUSD: effectiveVolumeUSD, volumeDIV: effectiveVolumeDIV, volumeBasis, spread,
+          spot: isDivisa ? deskRateUsed : effectiveSpot,
+          deskRate: isDivisa ? deskRateUsed : null,
+          usdPenReference: isDivisa ? usdPenUsed : null,
+          impliedTc: isDivisa ? liveFxQuote?.clientRate : fx.impliedTc(spread, tipo, spotUsed),
           channel: "Mesa de dinero",
           tenor: product === "Spot" ? "Spot" : product,
-          rof,
+          rof, rofPen: isDivisa ? rof : null,
         },
         result,
         rangeTcs: {
-          conservative: fx.impliedTc(result.conservative, tipo, spotUsed),
-          recommended: fx.impliedTc(result.recommended, tipo, spotUsed),
-          aggressive: fx.impliedTc(result.aggressive, tipo, spotUsed),
+          conservative: isDivisa ? result.scenarioRates?.minimumChargeable?.clientRate : fx.impliedTc(result.conservative, tipo, spotUsed),
+          recommended: isDivisa ? result.scenarioRates?.recommended?.clientRate : fx.impliedTc(result.recommended, tipo, spotUsed),
+          aggressive: isDivisa ? result.scenarioRates?.maximumChargeable?.clientRate : fx.impliedTc(result.aggressive, tipo, spotUsed),
         },
         market: window.KYO.market || {},
         lastQuotes: simLastQuotes(client, 10),
@@ -1052,7 +1367,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
     } finally {
       setExporting(false);
     }
-  }, [client, result, product, tipo, volumeUSD, spread, spotUsed, rof]);
+  }, [client, result, product, tipo, effectiveVolumeUSD, effectiveVolumeDIV, volumeBasis, spread, spotUsed, rof, currency, deskRateUsed, usdPenUsed, isDivisa]);
 
   return (
     <div className="fade-up" style={{ maxWidth: 1180, margin: "0 auto" }}>
@@ -1076,7 +1391,12 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
             </SimField>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <SimField label="Producto"><SimSelect value={product} onChange={value => routeSimulator({ product: value })} options={PRODUCTS} /></SimField>
+              <SimField label="Producto"><SimSelect value={product} onChange={value => {
+                if (value !== "Spot") {
+                  setCurrency("USD"); setDeskRateManual("");
+                  routeSimulator({ product: value, currency: "USD", volumeBasis: "USD" });
+                } else routeSimulator({ product: value });
+              }} options={PRODUCTS} /></SimField>
               <SimField label="Tipo"><SimSelect value={tipo} onChange={value => {
                 routeSimulator({ tipo: value });
                 // Cambiar la dirección actualiza el volumen al ticket típico de
@@ -1088,30 +1408,62 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
               }} options={["Compra", "Venta"]} /></SimField>
             </div>
 
+            {product === "Spot" && (
+              <SimField label="Moneda / par" hint={isDivisa ? `Convención de mercado · ${currencyMeta.pair}` : "Cotización local USD/PEN"}>
+                <SimSelect value={currency} onChange={value => {
+                  setCurrency(value); setDeskRateManual(""); setVolumeBasis("USD");
+                  routeSimulator({ currency: value, volumeBasis: "USD", volumeDIV: 0 });
+                }} options={fx.currencies.map(item => ({ value: item.currency, label: item.label }))} />
+              </SimField>
+            )}
+
             {/* TC: arriba del volumen para línea visual lógica. Una vez el trader
                 escribe su propio TC, todo el Cotizador (implícitos, rangos, TC
                 cotizado real) pasa a usar ESE valor — Kambista deja de ser la
                 referencia y el hint lo deja explícito para que no parezca que
                 se sigue usando el precio de Kambista. */}
-            <SimField label="Tipo de cambio (TC)" hint={spotUsed ? "Usando tu TC manual · borra el campo para volver a Kambista" : "Ref. Kambista · edita si está desactualizado"}>
-              <input type="number" step="0.0001" value={tcManual} onChange={e => setTcManual(e.target.value)}
-                placeholder={"Spot: " + fmt.tc(window.KYO.liveSpot || window.KYO.market.spot)}
-                className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
-            </SimField>
+            {isDivisa ? (
+              <>
+                <SimField label={`TC base mesa (${currencyMeta.pair} TR)`} hint={deskRateManual ? "Usando TC TR manual" : fxMarketState.loading ? "Consultando mercado…" : fxMarketState.error || `${fxMarketState.deskSource || "Referencia real"}${fxMarketState.stale ? " · caché" : ""} · editable`}>
+                  <input type="number" step="0.0001" value={deskRateManual} onChange={e => setDeskRateManual(e.target.value)}
+                    placeholder={deskRateMarket ? Number(deskRateMarket).toFixed(4) : "Sin referencia"}
+                    className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (deskRateManual ? "var(--blue)" : fxMarketState.error ? "var(--reject)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: deskRateManual ? "var(--blue)" : "var(--ink)", outline: "none" }} />
+                </SimField>
+                <SimField label="Referencia USD/PEN (opcional)" hint={usdPenManual ? "Usando referencia USD/PEN manual" : fxMarketState.loading ? "Consultando Kambista…" : `${fxMarketState.penSource || "Kambista"}${fxMarketState.stale ? " · caché" : ""} · editable`}>
+                  <input type="number" step="0.0001" value={usdPenManual} onChange={e => setUsdPenManual(e.target.value)}
+                    placeholder={usdPenReference ? Number(usdPenReference).toFixed(4) : "Vacío: usar Kambista"} className="mono"
+                    style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (usdPenManual ? "var(--blue)" : !usdPenUsed && fxMarketState.error ? "var(--reject)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: usdPenManual ? "var(--blue)" : "var(--ink)", outline: "none" }} />
+                </SimField>
+              </>
+            ) : (
+              <SimField label="Tipo de cambio (TC)" hint={spotUsed ? "Usando tu TC manual · borra el campo para volver a Kambista" : "Ref. Kambista · edita si está desactualizado"}>
+                <input type="number" step="0.0001" value={tcManual} onChange={e => setTcManual(e.target.value)}
+                  placeholder={"Spot: " + fmt.tc(window.KYO.liveSpot || window.KYO.market.spot)}
+                  className="mono" style={{ width: "100%", height: 42, padding: "0 14px", borderRadius: 11, border: "1px solid " + (spotUsed ? "var(--blue)" : "var(--line)"), background: "var(--surface)", fontSize: 15, fontWeight: 700, color: spotUsed ? "var(--blue)" : "var(--ink)", outline: "none" }} />
+              </SimField>
+            )}
 
             {/* Volumen: número libre + ROF en tiempo real. Arranca en el ticket
                 más probable del cliente para la dirección elegida. */}
             <SimField label="Volumen USD" hint={client && ticketHint ? `Ticket típico ${tipo}: ${fmt.usd(ticketHint.value)} · según ${ticketHint.basis}` : undefined}>
               <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
-                <input type="number" min={0} step={100000} value={volumeUSD}
-                  onChange={e => { volumeEditedRef.current = true; routeSimulator({ volume: Math.max(0, Number(e.target.value) || 0) }); }}
+                <input type="number" min={0} step={100000} value={isDivisa ? effectiveVolumeUSD : volumeUSD}
+                  onChange={e => { volumeEditedRef.current = true; setVolumeBasis("USD"); setVolumeUSD(Math.max(0, Number(e.target.value) || 0)); }}
                   className="mono" style={{ flex: 1, height: 48, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 15, fontWeight: 700, color: "var(--ink)", outline: "none" }} />
                 <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-end", padding: "6px 14px", borderRadius: 11, border: "1.5px solid var(--green-soft)", background: "var(--green-tint)", minWidth: 88 }}>
-                  <span className="eyebrow" style={{ fontSize: 8.5, color: "var(--green-700)", letterSpacing: 0.5 }}>ROF estimado</span>
-                  <span className="mono" style={{ fontSize: 15, fontWeight: 900, color: "var(--green-700)", marginTop: 1 }}>{rof > 0 ? fmt.usd(rof) : "—"}</span>
+                  <span className="eyebrow" style={{ fontSize: 8.5, color: "var(--green-700)", letterSpacing: 0.5 }}>ROF estimado PEN</span>
+                  <span className="mono" style={{ fontSize: 15, fontWeight: 900, color: "var(--green-700)", marginTop: 1 }}>{rof > 0 ? fmt.sol(rof) : "—"}</span>
                 </div>
               </div>
             </SimField>
+
+            {isDivisa && (
+              <SimField label={`Volumen ${currency}`} hint={`Enlazado al TC cliente · nominal preservado: ${volumeBasis}`}>
+                <input type="number" min={0} step={1} value={effectiveVolumeDIV || ""}
+                  onChange={e => { setVolumeBasis("DIV"); setVolumeDIV(Math.max(0, Number(e.target.value) || 0)); }}
+                  className="mono" style={{ width: "100%", height: 44, padding: "0 14px", borderRadius: 11, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 15, fontWeight: 700, color: "var(--ink)", outline: "none" }} />
+              </SimField>
+            )}
 
             {/* Spread propuesto: stepper entero sin coma */}
             <SimField label="Spread propuesto" hint={client ? `Rango observado ${spreadRange.min}–${spreadRange.max} bps · ${spreadRange.source === "3m" ? "últimos 3 meses" : "histórico/reciente"}` : "Selecciona un cliente"}>
@@ -1125,27 +1477,25 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
 
             {/* TC implícito: debajo del spread, no dentro del box */}
             {spotUsed || window.KYO.fx ? (() => {
-              const itc = window.KYO.fx ? window.KYO.fx.impliedTc(spread, tipo, spotUsed) : null;
+              const itc = isDivisa ? liveFxQuote?.clientRate : (window.KYO.fx ? window.KYO.fx.impliedTc(spread, tipo, spotUsed) : null);
               return itc ? (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: -8 }}>
                   <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 600 }}>TC implícito</span>
                   <span className="mono" style={{ fontSize: 13.5, fontWeight: 800, color: "var(--blue)", background: "var(--blue-soft)", padding: "3px 10px", borderRadius: 8 }}>
-                    {window.KYO.fmt.tc(itc)}
+                    {Number(itc).toFixed(isDivisa && ["JPY", "CLP", "COP"].includes(currency) ? 4 : 4)}
                   </span>
                 </div>
               ) : null;
             })() : null}
 
-            {!quoteReady && (
-              <button onClick={() => runSim()} disabled={!client || animating} style={{
-                width: "100%", height: 48, borderRadius: 12, fontSize: 15, fontWeight: 700, color: "#fff",
-                background: client ? "var(--green)" : "var(--muted-2)", boxShadow: client ? "0 4px 14px rgba(5,190,80,.28)" : "none",
-                display: "flex", alignItems: "center", justifyContent: "center", gap: 10, opacity: animating ? 0.7 : 1,
-              }}>
-                {animating ? <span className="spin"><Icon name="refresh" size={18} /></span> : <Icon name="gauge" size={18} strokeWidth={2.2} />}
-                {animating ? "Cotizando…" : "Cotizar cliente"}
-              </button>
-            )}
+            <button onClick={() => runSim()} disabled={!client || animating || (isDivisa && !liveFxQuote)} style={{
+              width: "100%", height: 48, borderRadius: 12, fontSize: 15, fontWeight: 700, color: "#fff",
+              background: client && (!isDivisa || liveFxQuote) ? "var(--green)" : "var(--muted-2)", boxShadow: client && (!isDivisa || liveFxQuote) ? "0 4px 14px rgba(5,190,80,.28)" : "none",
+              display: "flex", alignItems: "center", justifyContent: "center", gap: 10, opacity: animating ? 0.7 : 1,
+            }}>
+              {animating ? <span className="spin"><Icon name="refresh" size={18} /></span> : <Icon name="gauge" size={18} strokeWidth={2.2} />}
+              {animating ? "Cotizando…" : isDivisa && !liveFxQuote && fxMarketState.loading ? "Cargando mercado…" : "Cotizar cliente"}
+            </button>
           </div>
         </div>
 
@@ -1160,7 +1510,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                     <div style={{ fontSize: 15.5, fontWeight: 800 }}>{client.name}</div>
                     <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)" }}>{client.cu}{client.ejecutivo ? " · " + client.ejecutivo : ""} · {client.sector || "Cliente"}</div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                      {act?.totalRevenue > 0 && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--green-soft)", color: "var(--green-700)", fontWeight: 700 }}>ROF Total: {fmt.usd(act.totalRevenue)}</span>}
+                      {(act?.totalRofPen ?? act?.totalRevenue) > 0 && <span className="pill" style={{ fontSize: 10.5, padding: "2px 8px", background: "var(--green-soft)", color: "var(--green-700)", fontWeight: 700 }}>ROF Total: {fmt.sol(act.totalRofPen ?? act.totalRevenue)}</span>}
                       {client.phone
                         ? <a href={"tel:" + String(client.phone).replace(/[^\d+]/g, "")} title="Llamar al cliente" className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 800, color: "var(--green-700)", background: "var(--green-soft)", padding: "2px 8px", borderRadius: 999 }}>
                             <Icon name="phone" size={11} strokeWidth={2.2} />{client.phone}
@@ -1181,10 +1531,10 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                     <div><div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 3 }}>Última op.</div><div className="mono" style={{ fontSize: 18, fontWeight: 800 }}>{act.monthsSinceLast != null ? (act.monthsSinceLast <= 1 ? "Este mes" : act.monthsSinceLast + " m.") : "—"}</div></div>
                   </div>
                 )}
-                {/* Spread histórico: 3 tarjetas histórico + 3 tarjetas 3 meses */}
+                {/* Spread histórico específico al par seleccionado. */}
                 {act && act.spreadAvg?.bps != null && (
                   <div style={{ paddingBottom: 14, marginBottom: 14, borderBottom: "1px solid var(--line)" }}>
-                    <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8 }}>Spread histórico</div>
+                    <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8 }}>Spread histórico · {selectedPair}</div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
                       {[
                         { label: "Mín cobrado", val: act.spreadMin?.bps, color: "var(--accept)" },
@@ -1199,7 +1549,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                     </div>
                     {act.spreadAvg3m?.bps != null && (
                       <>
-                        <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, color: "var(--blue)" }}>Últimos 3 meses</div>
+                        <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, color: "var(--blue)" }}>Últimos 3 meses · {selectedPair}</div>
                         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
                           {[
                             { label: "Mín cobrado", val: act.spreadMin3m?.bps, color: "var(--accept)" },
@@ -1216,37 +1566,44 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                     )}
                   </div>
                 )}
-                {act && (
-                  <div><ActivityHeatmap activity={act} size={12} /></div>
-                )}
-                {/* Últimas 3 cotizaciones del cliente */}
+                {act && <SimAnnualComparison activity={act} />}
+                {/* Últimas cotizaciones del par seleccionado */}
                 {(() => {
-                  const lastQuotes = simLastQuotes(client, 3);
-                  if (!lastQuotes.length) return null;
-                  const Q_STATUS_COLORS = { "Aceptada": "var(--accept)", "Rechazada": "var(--reject)", "Pendiente": "var(--muted)" };
+                  const historyClient = pairOperations && pairOperations.length ? { ...client, quotes: pairOperations } : client;
+                  const lastQuotes = simLastQuotes(historyClient, 5, selectedPair);
+                  const Q_STATUS_COLORS = { "Aceptada": "var(--accept)", "Rechazada": "var(--reject)", "Negociada": "var(--negotiate)", "Pendiente": "var(--muted)" };
                   return (
                     <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
                       <div className="eyebrow" style={{ fontSize: 9.5, marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
-                        <Icon name="clock" size={11} style={{ color: "var(--muted)" }} />Últimas cotizaciones
+                        <Icon name="clock" size={11} style={{ color: "var(--muted)" }} />Últimas cotizaciones · {selectedPair}
                       </div>
+                      {!lastQuotes.length ? <div style={{ padding: "14px 12px", border: "1px dashed var(--line)", borderRadius: 10, color: "var(--muted)", fontSize: 11.5 }}>Este cliente aún no tiene cotizaciones de {selectedPair}.</div> :
                       <div style={{ overflow: "hidden", border: "1px solid var(--line)", borderRadius: 10 }}>
-                        <div style={{ display: "grid", gridTemplateColumns: "68px 1fr 52px 68px 24px", gap: 7, padding: "8px 9px", background: "var(--surface-2)", borderBottom: "1px solid var(--line)" }}>
-                          {["Fecha", "Producto", "Spread", "Estado", ""].map((h, i) => <span key={h || "action"} className="eyebrow" style={{ fontSize: 9.3, textAlign: i === 2 ? "right" : "left" }}>{h}</span>)}
+                        <div style={{ display: "grid", gridTemplateColumns: "68px minmax(78px,1fr) 60px 94px 70px 50px 68px 24px", gap: 6, padding: "8px 9px", background: "var(--surface-2)", borderBottom: "1px solid var(--line)" }}>
+                          {["Fecha", "Producto", "Moneda", "Volumen operado", "ROF PEN", "Spread", "Estado", ""].map((h, i) => <span key={h || "action"} className="eyebrow" style={{ fontSize: 8.7, textAlign: [3, 4, 5].includes(i) ? "right" : "left" }}>{h}</span>)}
                         </div>
                         {lastQuotes.map((q, i) => {
-                          const status = q.status || (q.accepted ? "Aceptada" : "Rechazada");
+                          const status = simQuoteStatus(q);
                           const col = Q_STATUS_COLORS[status] || "var(--muted)";
                           const s = simQuoteSpread(q);
+                          const quotePair = simQuotePair(q);
+                          const volumeUsd = simQuoteVolumeUSD(q);
+                          const volumeDiv = Number(q.volumeDIV ?? q.volumenDIV ?? q.volumen_div);
+                          const quoteCurrency = String(q.currency || (quotePair === "USD/PEN" ? "USD" : currency)).toUpperCase();
+                          const quoteRof = simQuoteRofPen(q);
                           return (
-                            <div key={q.id || i} style={{ display: "grid", gridTemplateColumns: "68px 1fr 52px 68px 24px", gap: 7, alignItems: "center", padding: "8px 9px", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                            <div key={q.id || i} style={{ display: "grid", gridTemplateColumns: "68px minmax(78px,1fr) 60px 94px 70px 50px 68px 24px", gap: 6, alignItems: "center", padding: "8px 9px", borderBottom: i < lastQuotes.length - 1 ? "1px solid var(--line-2)" : "none" }}>
                               <span className="mono" style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.date(q.fecha || q.date)}</span>
-                              <span style={{ fontSize: 11.5, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.product || "Spot"}{q.tipo ? " · " + q.tipo : ""}</span>
+                              <span style={{ fontSize: 11.5, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{q.product || q.producto || "Spot"}{q.tipo ? " · " + q.tipo : ""}</span>
+                              <span className="mono" title={quotePair} style={{ fontSize: 10.5, fontWeight: 800 }}>{quoteCurrency}</span>
+                              <span className="mono" style={{ fontSize: 9.8, textAlign: "right", lineHeight: 1.25 }}>{quotePair !== "USD/PEN" && Number.isFinite(volumeDiv) && volumeDiv > 0 ? <>{volumeDiv.toLocaleString("es-PE", { notation: "compact", maximumFractionDigits: 1 })} {quoteCurrency}<br /><small style={{ color: "var(--blue)", fontWeight: 750 }}>{volumeUsd != null ? fmt.usd(volumeUsd) + " USD" : "—"}</small></> : (volumeUsd != null ? fmt.usd(volumeUsd) + " USD" : "—")}</span>
+                              <span className="mono" style={{ fontSize: 10.2, fontWeight: 800, color: "var(--green-700)", textAlign: "right" }}>{quoteRof != null ? fmt.sol(quoteRof) : "—"}</span>
                               <span className="mono" style={{ fontSize: 11.5, fontWeight: 900, textAlign: "right" }}>{s != null ? s.toFixed(1) : "—"}</span>
                               <span className="pill" style={{ fontSize: 10, padding: "2px 7px", fontWeight: 800, background: "color-mix(in srgb," + col + " 12%, #fff)", color: col, justifySelf: "start" }}>{status}</span>
                               <button type="button" title="Agendar seguimiento de esta cotización" onClick={() => navigate("agenda", {
                                 action: "create", source: "cotizacion-guardada", cu: String(client.cu),
-                                product: q.product || "Spot", direction: q.tipo || tipo,
-                                currency: q.pair || client.pair || "USD/PEN",
+                                product: q.product || q.producto || "Spot", direction: q.tipo || tipo,
+                                currency: q.pair || q.moneda || client.pair || "USD/PEN",
                                 volumeUSD: q.volumeUSD || q.amountUsd || volumeUSD,
                                 spread: s,
                               })} style={{ width: 24, height: 24, borderRadius: 7, display: "grid", placeItems: "center", color: "var(--blue)", background: "var(--blue-tint)" }}>
@@ -1255,7 +1612,7 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                             </div>
                           );
                         })}
-                      </div>
+                      </div>}
                     </div>
                   );
                 })()}
@@ -1291,14 +1648,15 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                       {result.acceptance_source && (
                         <div className="mono" style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
                         {(() => {
-                          const bs = { cliente_ajustado: "cliente (por ticket)", cliente_pool: "cliente (elasticidad típica)", cliente_mediana: "cliente (mediana)", cartera: "cartera", fallback_default: "genérico" };
+                          const bs = { cliente_ajustado: "cliente (por ticket)", cliente_pool: "cliente (elasticidad típica)", moneda_flujo: "moneda + flujo", cartera_divisas: "cartera de divisas", cliente_mediana: "cliente (mediana)", cartera: "cartera", fallback_default: "genérico" };
                           const as = { ml: "datos (ML)", heuristica_calibrada: "datos (calibrada)", heuristica_base: "reglas" };
                           const dp = result.client_data_points || {};
-                          const pocos = (dp.transactions || 0) < 5 || result.benchmark_source === "cartera" || result.benchmark_source === "fallback_default";
+                          const pocos = result.insufficientData || (dp.transactions || 0) < 5 || result.benchmark_source === "cartera" || result.benchmark_source === "fallback_default";
                           return (
                             <>
                               Benchmark: {bs[result.benchmark_source] || result.benchmark_source} · Aceptación: {as[result.acceptance_source] || result.acceptance_source}
-                              {pocos && <span style={{ color: "var(--gold-600)" }}> · ⚠ poca data del cliente</span>}
+                              {pocos && <span style={{ color: "var(--gold-600)" }}> · ⚠ Datos insuficientes · fallback activo</span>}
+                              {isDivisa && <span> · {result.validOperations || 0} ops válidas · confianza {result.dataConfidence || "baja"}</span>}
                             </>
                           );
                         })()}
@@ -1309,8 +1667,8 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                   <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
                     <button type="button" onClick={() => navigate("agenda", {
                       action: "create", source: "cotizador", cu: String(client.cu),
-                      product, direction: tipo, currency: client.pair || "USD/PEN",
-                      volumeUSD, spread,
+                      product, direction: tipo, currency: isDivisa ? currencyMeta.pair : "USD/PEN",
+                      volumeUSD: effectiveVolumeUSD, spread,
                     })} style={{ height: 38, padding: "0 13px", borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, color: "var(--blue)", background: "var(--blue-tint)", border: "1px solid var(--blue-soft)", fontSize: 12.5, fontWeight: 800 }}>
                       <Icon name="calendar" size={15} strokeWidth={2.2} />Agendar seguimiento
                     </button>
@@ -1322,13 +1680,16 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                 </div>
 
                 {/* Insights de volatilidad quant (pronóstico GARCH/EWMA del backend) */}
-                <VolInsightsPanel vol={result.vol} fmt={fmt} />
+                {!isDivisa && <VolInsightsPanel vol={result.vol} fmt={fmt} />}
 
                 {/* Oportunidad comercial visible dentro del resultado, no en
                     los parámetros de entrada del Cotizador. */}
                 <ForwardRecommendationCard
                   recommendation={result.productRecommendation}
-                  onSelect={() => routeSimulator({ product: "Forward" })}
+                  onSelect={() => {
+                    setCurrency("USD"); setDeskRateManual("");
+                    routeSimulator({ product: "Forward", currency: "USD", volumeBasis: "USD" });
+                  }}
                 />
 
                 <div style={{ borderTop: "1px solid var(--line)", paddingTop: 18, marginTop: 8 }}>
@@ -1336,11 +1697,16 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
                     spread={spread}
                     onSpread={value => routeSimulator({ spread: value })}
                     result={result}
-                    volumeUSD={volumeUSD}
+                    volumeUSD={effectiveVolumeUSD}
+                    volumeDIV={effectiveVolumeDIV}
+                    volumeBasis={volumeBasis}
                     tipo={tipo}
                     spot={spotUsed}
                     fmt={fmt}
                     client={client}
+                    currency={isDivisa ? currency : "USD"}
+                    deskRate={deskRateUsed}
+                    usdPen={usdPenUsed}
                   />
                 </div>
 
@@ -1358,7 +1724,17 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
               <SimulatorFeedback
                 key={"fb-" + client.cu + "-" + spread + "-" + (result.probability || 0)}
                 client={client}
-                simParams={{ spread, volumeUSD, product, tipo, trader: client.stats.mainTrader, tc: spotUsed }}
+                simParams={{
+                  spread, volumeUSD: effectiveVolumeUSD, volumeDIV: effectiveVolumeDIV,
+                  volumeBasis, product, tipo, trader: client.stats.mainTrader,
+                  tc: isDivisa ? liveFxQuote?.clientRate : spotUsed,
+                  currency: isDivisa ? currency : "USD",
+                  pair: isDivisa ? currencyMeta.pair : "USD/PEN",
+                  quoteConvention: isDivisa ? currencyMeta.quoteConvention : "pen_per_usd",
+                  deskRate: isDivisa ? deskRateUsed : null,
+                  usdPenReference: isDivisa ? usdPenUsed : null,
+                  rofPen: isDivisa ? rof : null,
+                }}
                 result={result}
                 onSaved={() => setQuotesTick(t => t + 1)}
               />
@@ -1370,4 +1746,4 @@ function SimulatorView({ navigate, initialCU, viewParams = {} }) {
   );
 }
 
-Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, TrendChip, ForwardRecommendationCard, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo, simClientSelectionDefaults, simIsLatestRequest, simOfferSignature });
+Object.assign(window, { SimulatorView, SimulatorFeedback, SpreadSlider, getSpreadZone, RangeBar, CotizadorNotes, VolInsightsPanel, TrendChip, ForwardRecommendationCard, SimAnnualComparison, simObservedSpreadRange, simLastQuotes, simQuoteSpread, simTypicalTicket, simDominantTipo, simClientSelectionDefaults, simIsLatestRequest, simOfferSignature });

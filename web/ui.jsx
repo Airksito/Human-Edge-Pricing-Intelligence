@@ -289,10 +289,14 @@ function CurveChart({ points, markers = [], height = 170, color = "var(--blue)",
 
 /* ---------------- Quote strip (historic accepted/rejected by spread) ---------------- */
 function QuoteStripChart({ quotes, median, threshold, height = 120 }) {
-  const rows = (quotes || []).map(q => ({
-    spread: Number(q.spreadQuoted ?? q.spread),
-    accepted: q.accepted === true || /acept/i.test(String(q.status || q.estado || "")),
-  })).filter(r => Number.isFinite(r.spread));
+  const rows = (quotes || []).map(q => {
+    const status = window.KYO.quoteStatus ? window.KYO.quoteStatus(q) : String(q.status || q.estado || "Pendiente");
+    return {
+      spread: Number(q.spreadQuoted ?? q.spread),
+      accepted: status === "Aceptada",
+      observedOutcome: status === "Aceptada" || status === "Rechazada",
+    };
+  }).filter(r => Number.isFinite(r.spread) && r.observedOutcome);
   if (!rows.length) {
     return <div style={{ padding: 18, fontSize: 12.5, color: "var(--muted)", textAlign: "center" }}>Sin cotizaciones históricas.</div>;
   }

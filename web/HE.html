@@ -17,7 +17,7 @@
 
   <!-- Data + engine (plain JS, no JSX) -->
   <script src="market-data.js"></script>
-  <script src="data.js?v=20260812-pricing-sync"></script>
+  <script src="data.js?v=20260813-quote-status-v3"></script>
 
   <!-- React (vendored locally — fully self-contained, no external CDN) -->
   <script src="vendor/react.development.js"></script>
@@ -28,26 +28,26 @@
   <script type="text/babel" src="tweaks-panel.jsx"></script>
 
   <!-- Shared UI primitives -->
-  <script type="text/babel" src="ui.jsx"></script>
+  <script type="text/babel" src="ui.jsx?v=20260813-quote-status-v3"></script>
 
   <!-- Shell (sidebar, topbar, ticker) -->
-  <script type="text/babel" src="shell.jsx"></script>
+  <script type="text/babel" src="shell.jsx?v=20260813-columns"></script>
 
   <!-- Market panel -->
   <script type="text/babel" src="market.jsx"></script>
 
   <!-- Views -->
-  <script type="text/babel" src="client.jsx?v=20260812-pricing-sync"></script>
-  <script type="text/babel" src="calendar.jsx?v=20260812-pricing-sync"></script>
-  <script type="text/babel" src="agenda.jsx?v=20260812-pricing-sync"></script>
-  <script type="text/babel" src="home.jsx"></script>
-  <script type="text/babel" src="simulator.jsx?v=20260812-pricing-sync"></script>
-  <script type="text/babel" src="account.jsx?v=20260812-forward-opportunity"></script>
-  <script type="text/babel" src="datasources.jsx?v=20260710-banca-negocio"></script>
-  <script type="text/babel" src="reports.jsx"></script>
+  <script type="text/babel" src="client.jsx?v=20260813-operation-volume-v5"></script>
+  <script type="text/babel" src="calendar.jsx?v=20260813-default-columns-v4"></script>
+  <script type="text/babel" src="agenda.jsx?v=20260813-agenda-direction-v2"></script>
+  <script type="text/babel" src="home.jsx?v=20260813-rof-pen"></script>
+  <script type="text/babel" src="simulator.jsx?v=20260813-operation-volume-v5"></script>
+  <script type="text/babel" src="account.jsx?v=20260813-rof-pen"></script>
+  <script type="text/babel" src="datasources.jsx?v=20260813-channel-selector"></script>
+  <script type="text/babel" src="reports.jsx?v=20260813-all-channels-targets"></script>
   <script type="text/babel" src="settings.jsx"></script>
-  <script type="text/babel" src="quotes.jsx"></script>
-  <script type="text/babel" src="operations.jsx"></script>
+  <script type="text/babel" src="quotes.jsx?v=20260813-columns-fx"></script>
+  <script type="text/babel" src="operations.jsx?v=20260813-rof-pen"></script>
 
   <!-- App root -->
   <script type="text/babel">
@@ -93,7 +93,7 @@
         window.KYO.uploadProcessing = true;
         setForm(prev => ({
           ...prev,
-          team: loadedData && loadedData.schema === "banca_negocio_real_estate" ? "Real Estate" : prev.team,
+          team: loadedData && loadedData.schema === "banca_negocio_real_estate" ? "Banca Inmobiliaria" : prev.team,
           portfolioName: "__all__",
           hierarchyFilters: {},
         }));
@@ -134,7 +134,7 @@
         };
       });
       const realEstateDetailReady = activeSchema === "banca_negocio_real_estate";
-      const canSave = form.name.trim().length >= 2 && !!form.portfolioName && (form.team !== "Real Estate" || realEstateDetailReady);
+      const canSave = form.name.trim().length >= 2 && !!form.portfolioName && (form.team !== "Banca Inmobiliaria" || realEstateDetailReady);
       const inputStyle = { height: 42, padding: "0 13px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 14, fontFamily: "var(--font)", outline: "none" };
       const labelStyle = { fontSize: 12, fontWeight: 700, color: "var(--ink-2)" };
 
@@ -174,7 +174,7 @@
           setLoadedData({ filename: data.filename || file.name, latestDate: data.meta && data.meta.latest_date, rows: data.meta && data.meta.clean_rows, schema: resolvedSchema });
           setForm(prev => ({
             ...prev,
-            team: resolvedSchema === "banca_negocio_real_estate" ? "Real Estate" : prev.team,
+            team: resolvedSchema === "banca_negocio_real_estate" ? "Banca Inmobiliaria" : prev.team,
             portfolioName: "__all__",
             hierarchyFilters: {},
           }));
@@ -253,7 +253,7 @@
                     <option value="banca_corpo">Banca Corpo</option>
                     <option value="banca_institucional">Banca Institucional</option>
                     <option value="banca_negocio">Banca Negocio</option>
-                    <option value="banca_negocio_real_estate">Real Estate</option>
+                    <option value="banca_negocio_real_estate">Banca Inmobiliaria</option>
                     <option value="empresa_corporativa">Empresa / Corporativa (genérico)</option>
                   </select>
                   <div style={{ fontSize: 11.5, color: "var(--muted)" }}>Solo se procesan operaciones con Canal = MD.</div>
@@ -320,7 +320,7 @@
                   <option value="Banca Corporativa">Banca Corpo</option>
                   <option>Banca Institucional</option>
                   <option>Banca Negocio</option>
-                  <option>Real Estate</option>
+                  <option>Banca Inmobiliaria</option>
                 </select>
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -330,12 +330,12 @@
                   <option>Analista</option>
                 </select>
               </div>
-              {form.team === "Real Estate" && (
+              {form.team === "Banca Inmobiliaria" && (
                 <div style={{ gridColumn: "1 / -1", padding: 14, borderRadius: 12, border: `1px solid ${realEstateDetailReady ? "var(--green-soft)" : "var(--gold-200, #ead38a)"}`, background: realEstateDetailReady ? "var(--green-tint)" : "var(--gold-soft)" }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                     <div>
                       <div style={{ fontSize: 13, fontWeight: 800, color: realEstateDetailReady ? "var(--green-700)" : "var(--gold-600)" }}>
-                        {realEstateDetailReady ? "Detalle Real Estate cargado" : "Detalle Real Estate requerido"}
+                        {realEstateDetailReady ? "Detalle de Banca Inmobiliaria cargado" : "Detalle de Banca Inmobiliaria requerido"}
                       </div>
                       <div style={{ marginTop: 3, fontSize: 11.8, color: "var(--muted)", lineHeight: 1.45 }}>
                         {realEstateDetailReady
@@ -348,7 +348,7 @@
                     </button>
                     <input ref={realEstateFileInputRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={e => { const file = e.target.files[0]; if (file) handleExcelUpload(file, "banca_negocio_real_estate"); e.target.value = ""; }} />
                   </div>
-                  {form.team === "Real Estate" && uploadError && <div style={{ marginTop: 8, fontSize: 11.8, color: "var(--reject)", fontWeight: 650 }}>{uploadError}</div>}
+                  {form.team === "Banca Inmobiliaria" && uploadError && <div style={{ marginTop: 8, fontSize: 11.8, color: "var(--reject)", fontWeight: 650 }}>{uploadError}</div>}
                 </div>
               )}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, gridColumn: "1 / -1" }}>
@@ -492,6 +492,10 @@
         if (["Compra", "Venta"].includes(input.tipo)) params.tipo = input.tipo;
         const volume = Number(input.volume);
         if (Number.isFinite(volume) && volume >= 0 && input.volume !== undefined) params.volume = String(volume);
+        if (input.currency) params.currency = input.currency;
+        const volumeDIV = Number(input.volumeDIV);
+        if (Number.isFinite(volumeDIV) && volumeDIV >= 0 && input.volumeDIV !== undefined) params.volumeDIV = String(volumeDIV);
+        if (["USD", "DIV"].includes(input.volumeBasis)) params.volumeBasis = input.volumeBasis;
         return { view, params };
       }
       return { view, params: {} };

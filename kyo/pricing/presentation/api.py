@@ -18,6 +18,7 @@ from kyo.pricing.application.evaluation import (
     compact_result,
     evaluate_pricing_items,
 )
+from kyo.shared.domain.fx import currency_code, finite_positive, is_divisa, market_pair
 router = APIRouter()
 
 
@@ -115,9 +116,55 @@ def _client_for(cu: str) -> dict:
     return {}
 
 
+def _resolve_fx_market(data: dict) -> dict:
+    """Completa referencias reales para Spot divisas; nunca inventa una tasa."""
+    product = data.get("product") or data.get("producto") or "Spot"
+    currency = currency_code(data.get("currency") or data.get("pair") or data.get("moneda"))
+    if not is_divisa(currency, product):
+        return data
+    resolved = dict(data)
+    desk_rate = finite_positive(resolved.get("deskRate") or resolved.get("div_usd_tr"))
+    usd_pen = finite_positive(
+        resolved.get("usdPenReference") or resolved.get("usd_pen_reference")
+    )
+    try:
+        from kyo.market.infrastructure.data_provider import get_spot_quote
+        if not desk_rate:
+            quote = get_spot_quote(market_pair(currency))
+            desk_rate = finite_positive(quote.get("rate"))
+            resolved["deskRateSource"] = quote.get("source")
+        else:
+            resolved["deskRateSource"] = "manual"
+        # El valor manual es opcional. Si queda vacío, se usa la misma cascada
+        # real del Spot USD/PEN (Kambista, contingencia y último dato válido).
+        if usd_pen:
+            resolved["usdPenSource"] = "manual"
+            resolved["usdPenStale"] = False
+        else:
+            pen_quote = get_spot_quote("USD/PEN")
+            usd_pen = finite_positive(pen_quote.get("rate"))
+            resolved["usdPenSource"] = pen_quote.get("source")
+            resolved["usdPenStale"] = bool(pen_quote.get("stale"))
+    except Exception:
+        pass
+    if not desk_rate or not usd_pen:
+        raise HTTPException(
+            422,
+            "No hay una referencia real disponible para DIV/USDTR o USD/PEN. "
+            "Ingresa el TC base de mesa o reintenta cuando vuelva la fuente de mercado.",
+        )
+    resolved.update({
+        "currency": currency,
+        "pair": market_pair(currency),
+        "deskRate": desk_rate,
+        "usdPenReference": usd_pen,
+    })
+    return resolved
+
+
 @router.post("/api/pricing/simulate")
 async def simulate(request: Request):
-    data = await request.json()
+    data = _resolve_fx_market(await request.json())
     vol, premium = _vol_snapshot()
     context = build_pricing_context(
         profiles=app_state.profiles,
@@ -130,7 +177,11 @@ async def simulate(request: Request):
         benchmark_index=app_state.benchmark_index,
     )
     evaluation = evaluate_pricing_items([data], context)[0]
-    trend = client_trend(app_state.benchmark_index, evaluation.get("cu"))
+    trend = client_trend(
+        app_state.benchmark_index, evaluation.get("cu"),
+        currency=data.get("currency"), tipo=data.get("tipo"),
+        product=data.get("product") or data.get("producto") or "Spot",
+    )
     product_recommendation = forward_opportunity(
         data.get("bankProfile"), trend,
         data.get("product") or data.get("producto"),
@@ -183,14 +234,15 @@ async def simulate_batch(request: Request):
         market_context=_market_context(data, vol),
         benchmark_index=app_state.benchmark_index,
     )
-    evaluations = await run_in_threadpool(evaluate_pricing_items, items, context)
+    resolved_items = [_resolve_fx_market(item) for item in items]
+    evaluations = await run_in_threadpool(evaluate_pricing_items, resolved_items, context)
     results = [compact_result(item) for item in evaluations]
     return JSONResponse(_sanitize({"ok": True, "results": results}))
 
 
 @router.post("/api/pricing/curve")
 async def curve(request: Request):
-    data = await request.json()
+    data = _resolve_fx_market(await request.json())
     vol, premium = _vol_snapshot()
     context = build_pricing_context(
         profiles=app_state.profiles,
@@ -216,6 +268,7 @@ async def curve(request: Request):
         "ok": True,
         "curve": curve_points,
         "scenarios": scenarios,
+        "result": compact_result(evaluation),
         "benchmark": evaluation.get("benchmark"),
         "pricingMode": (evaluation.get("result") or {}).get("pricingMode"),
         "vol": vol,

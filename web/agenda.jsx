@@ -21,6 +21,14 @@ const AGENDA_TYPES = [
 ];
 
 const AGENDA_CHANNELS = ["Llamada", "Correo", "Teams", "WhatsApp", "Presencial"];
+const AGENDA_RECURRENCES = [
+  { id: "none", label: "No se repite" },
+  { id: "daily", label: "Cada día" },
+  { id: "weekly", label: "Cada semana" },
+  { id: "monthly", label: "Cada mes" },
+  { id: "yearly", label: "Cada año" },
+];
+const AGENDA_WEEKDAYS = ["L", "M", "Mi", "J", "V", "S", "D"];
 
 function agendaLimaToday() {
   try {
@@ -107,6 +115,14 @@ function agendaText(value, fallback = "Sin datos") {
   return value == null || String(value).trim() === "" ? fallback : String(value);
 }
 
+function agendaDirection(value, fallback = "Compra") {
+  const normalized = String(value == null ? "" : value).trim().toLocaleLowerCase("es-PE").replace(/[\s_\-/]+/g, " ");
+  const compact = normalized.replace(/\s/g, "");
+  if (["v", "venta", "sell", "sale"].includes(compact) || normalized.startsWith("venta ")) return "Venta";
+  if (["c", "compra", "buy", "purchase"].includes(compact) || normalized.startsWith("compra ")) return "Compra";
+  return fallback === "Venta" ? "Venta" : "Compra";
+}
+
 /* tel: solo admite dígitos y un "+" inicial; los separadores del número guardado
    (espacios, guiones, paréntesis) rompen el enlace en Windows/Teams. */
 function agendaTelHref(value) {
@@ -160,8 +176,45 @@ function agendaClients() {
   return Array.isArray(clients) ? clients : [];
 }
 
+function agendaCuKey(value) {
+  const text = String(value == null ? "" : value).trim();
+  const digits = text.replace(/\D/g, "");
+  return digits ? digits.replace(/^0+(?=\d)/, "") : text.toLowerCase();
+}
+
 function agendaFindClient(cu) {
-  return agendaClients().find(client => String(client.cu || "") === String(cu || "")) || null;
+  const key = agendaCuKey(cu);
+  return agendaClients().find(client => agendaCuKey(client.cu) === key) || null;
+}
+
+function agendaClientDefaults(client, requestedDirection) {
+  if (!client) return { product: "Spot", direction: agendaDirection(requestedDirection), currency: "USD/PEN", volumeUSD: null, proposedSpread: null, operationProbability: null };
+  const quotes = [...(client.quotes || [])].sort((a, b) => String(b.fecha || b.date || "").localeCompare(String(a.fecha || a.date || "")));
+  const latest = quotes[0] || {};
+  const direction = agendaDirection(requestedDirection || latest.tipo);
+  const ticket = window.KYO && typeof window.KYO.typicalTicket === "function" ? window.KYO.typicalTicket(client, direction) : null;
+  return {
+    product: client.stats && client.stats.mainProduct || latest.product || client.product || "Spot",
+    direction,
+    currency: latest.pair || client.pair || client.main_moneda || client.stats && client.stats.mainPair || "USD/PEN",
+    volumeUSD: agendaFirstFinite(ticket && ticket.value, client.stats && client.stats.avgTicketUSD),
+    proposedSpread: agendaFirstFinite(client.stats && client.stats.medianAccepted, client.activity && client.activity.spreadAvg3m && client.activity.spreadAvg3m.bps, client.activity && client.activity.spreadAvg && client.activity.spreadAvg.bps),
+    operationProbability: agendaFirstFinite(client.operationProbability, client.probability),
+  };
+}
+
+function agendaRecurrenceLabel(item) {
+  const recurrence = item && item.recurrence;
+  if (!recurrence || !recurrence.frequency) return "";
+  const labels = { daily: "Diario", weekly: "Semanal", monthly: "Mensual", yearly: "Anual" };
+  const every = Number(recurrence.interval || 1);
+  const base = labels[recurrence.frequency] || "Recurrente";
+  return every > 1 ? base + " · cada " + every : base;
+}
+
+function agendaPricingHasValues(value) {
+  return ["conservative", "recommended", "aggressive", "minimumChargeable", "maximumChargeable"]
+    .some(key => agendaResult(value, key) != null);
 }
 
 function agendaResult(value, key) {
@@ -176,7 +229,7 @@ function agendaOfferSignature(offer) {
   return JSON.stringify({
     cu: String(offer && offer.cu || ""),
     product: String(offer && offer.product || ""),
-    direction: String(offer && offer.direction || "Compra"),
+    direction: agendaDirection(offer && offer.direction),
     volumeUSD: agendaFinite(offer && offer.volumeUSD),
     proposedSpread: agendaFinite(offer && offer.proposedSpread),
   });
@@ -460,6 +513,38 @@ function AgendaModal({ title, children, onClose, wide = false }) {
   );
 }
 
+function AgendaDeleteDialog({ item, owner, onClose, onDeleted }) {
+  const recurring = !!(item && item.recurrence && item.seriesId);
+  const [scope, setScope] = useStateAgenda("occurrence");
+  const [busy, setBusy] = useStateAgenda(false);
+  const [error, setError] = useStateAgenda("");
+  const remove = async event => {
+    event.preventDefault();
+    const helper = window.KYO && window.KYO.cancelAgendaItem;
+    if (!item || item.isDemo || typeof helper !== "function") {
+      setError(item && item.isDemo ? "El compromiso demo es solo visual." : "La eliminación de compromisos aún no está disponible.");
+      return;
+    }
+    setBusy(true); setError("");
+    try {
+      await helper(item.id, { ownerId: owner.id, scope: recurring ? scope : "occurrence" });
+      await onDeleted(recurring ? scope : "occurrence");
+    } catch (reason) { setError(reason && reason.message || "No se pudo eliminar el compromiso."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <AgendaModal title="Eliminar compromiso" onClose={busy ? () => {} : onClose}>
+      <form className="agenda-modal-body agenda-form agenda-delete-dialog" onSubmit={remove}>
+        <div className="agenda-delete-summary"><span><Icon name="trash" size={19} /></span><div><strong>{agendaText(item && item.title, "Compromiso")}</strong><small>{agendaText(item && item.clientName, "Cliente sin nombre")} · {agendaDateLabel(item && item.dueDate)}</small></div></div>
+        <p>Se quitará de la agenda activa y quedará conservado como cancelado para mantener la trazabilidad.</p>
+        {recurring && <fieldset className="agenda-scope-picker"><legend>¿Qué deseas eliminar?</legend><label className={scope === "occurrence" ? "active" : ""}><input type="radio" name="delete-scope" value="occurrence" checked={scope === "occurrence"} onChange={() => setScope("occurrence")} /><span><strong>Solo esta ocurrencia</strong><small>Las demás fechas de la repetición se mantienen.</small></span></label><label className={scope === "series" ? "active" : ""}><input type="radio" name="delete-scope" value="series" checked={scope === "series"} onChange={() => setScope("series")} /><span><strong>Toda la serie</strong><small>Se cancelan todas las ocurrencias pendientes.</small></span></label></fieldset>}
+        {error && <div className="agenda-error">{error}</div>}
+        <div className="agenda-modal-actions"><button type="button" onClick={onClose} disabled={busy}>Conservar</button><button type="submit" className="agenda-danger-btn" disabled={busy}><Icon name="trash" size={15} />{busy ? "Eliminando…" : scope === "series" && recurring ? "Eliminar serie" : "Eliminar compromiso"}</button></div>
+      </form>
+    </AgendaModal>
+  );
+}
+
 function AgendaContactManager({ contacts, cu, owner, onClose, onChanged }) {
   const [form, setForm] = useStateAgenda({ scope: cu ? "client" : "bank", name: "", role: "", email: "", phone: "", team: "" });
   const [busy, setBusy] = useStateAgenda(false);
@@ -542,6 +627,9 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
   const clients = agendaClients();
   const defaultCu = (item && item.cu) || viewParams.cu || "";
   const defaultClient = agendaFindClient(defaultCu);
+  const clientDefaults = agendaClientDefaults(defaultClient, (item && item.direction) || viewParams.direction);
+  const defaultWeekday = (new Date(((item && item.dueDate) || viewParams.date || agendaLimaToday()) + "T12:00:00").getDay() + 6) % 7;
+  const recurrence = item && item.recurrence || {};
   const [form, setForm] = useStateAgenda({
     cu: defaultCu,
     clientName: (item && item.clientName) || (defaultClient && defaultClient.name) || "",
@@ -550,18 +638,24 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
     dueDate: (item && item.dueDate) || viewParams.date || agendaLimaToday(),
     dueTime: (item && item.dueTime) || "",
     channel: (item && item.channel) || "Llamada",
-    product: (item && item.product) || viewParams.product || "Spot",
-    direction: (item && item.direction) || viewParams.direction || "Compra",
-    currency: (item && item.currency) || viewParams.currency || "USD/PEN",
-    volumeUSD: (item && item.volumeUSD) || viewParams.volumeUSD || "",
-    proposedSpread: (item && item.proposedSpread) || viewParams.spread || "",
-    operationProbability: agendaFirstFinite(item && item.operationProbability, viewParams.operationProbability),
+    product: (item && item.product) || viewParams.product || clientDefaults.product,
+    direction: agendaDirection((item && item.direction) || viewParams.direction || clientDefaults.direction),
+    currency: (item && item.currency) || viewParams.currency || clientDefaults.currency,
+    volumeUSD: (item && item.volumeUSD) || viewParams.volumeUSD || clientDefaults.volumeUSD || "",
+    proposedSpread: (item && item.proposedSpread) || viewParams.spread || clientDefaults.proposedSpread || "",
+    operationProbability: agendaFirstFinite(item && item.operationProbability, viewParams.operationProbability, clientDefaults.operationProbability),
     source: (item && item.source) || viewParams.source || "agenda",
     notes: (item && item.notes) || "",
     participantIds: (item && Array.isArray(item.participants) ? item.participants.map(participant => participant.contactId ? "contact:" + String(participant.contactId) : "snapshot:" + String(participant.id)) : []),
+    recurrenceFrequency: recurrence.frequency || "none",
+    recurrenceInterval: recurrence.interval || 1,
+    recurrenceWeekdays: Array.isArray(recurrence.weekdays) && recurrence.weekdays.length ? recurrence.weekdays : [defaultWeekday],
+    recurrenceEnd: recurrence.end || "never",
+    recurrenceUntil: recurrence.until || "",
   });
   const [busy, setBusy] = useStateAgenda(false);
   const [error, setError] = useStateAgenda("");
+  const [editScope, setEditScope] = useStateAgenda("occurrence");
   const [livePricing, setLivePricing] = useStateAgenda(pricing || null);
   const [pricingBusy, setPricingBusy] = useStateAgenda(false);
   const initialPricingSignatureRef = useRefAgenda(agendaOfferSignature({ cu: defaultCu, product: (item && item.product) || viewParams.product || "Spot", direction: (item && item.direction) || viewParams.direction || "Compra", volumeUSD: (item && item.volumeUSD) || viewParams.volumeUSD || "", proposedSpread: (item && item.proposedSpread) || viewParams.spread || "" }));
@@ -572,6 +666,20 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
     ...availableContacts.map(contact => ({ ...contact, optionKey: "contact:" + String(contact.id), snapshotOnly: false })),
     ...unresolvedParticipants.map(participant => ({ ...participant, optionKey: "snapshot:" + String(participant.id), snapshotOnly: true })),
   ];
+
+  useEffectAgenda(() => {
+    if (!form.cu || !form.dueDate || !window.KYO || typeof window.KYO.loadClientCalendar !== "function") return () => {};
+    let cancelled = false;
+    window.KYO.loadClientCalendar(String(form.cu), "month", form.dueDate)
+      .then(data => {
+        if (cancelled || !data || !data.days) return;
+        const rows = data.days[form.dueDate] || [];
+        const row = rows.find(value => agendaCuKey(value.cu) === agendaCuKey(form.cu)) || rows[0];
+        const probability = row && agendaFirstFinite(row.operationProbability, row.probability, row.prob_ensemble, row.probEnsemble);
+        if (probability != null) setForm(previous => ({ ...previous, operationProbability: probability }));
+      }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [form.cu, form.dueDate]);
 
   useEffectAgenda(() => {
     const currentSignature = agendaOfferSignature(form);
@@ -629,7 +737,7 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
       contactState: "required",
       channel: form.channel || null,
       product: form.product || null,
-      direction: form.direction || null,
+      direction: agendaDirection(form.direction),
       currency: form.currency || null,
       volumeUSD: agendaFinite(form.volumeUSD),
       notes: form.notes || null,
@@ -645,6 +753,14 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
         recommendedSpread: agendaResult(normalizedPricing, "recommended"),
         source: form.source || "agenda",
       },
+      recurrence: !item && form.recurrenceFrequency !== "none" ? {
+        frequency: form.recurrenceFrequency,
+        interval: Number(form.recurrenceInterval || 1),
+        weekdays: form.recurrenceFrequency === "weekly" ? form.recurrenceWeekdays : [],
+        end: form.recurrenceEnd,
+        until: form.recurrenceEnd === "date" ? form.recurrenceUntil : null,
+      } : undefined,
+      scope: item && item.recurrence ? editScope : undefined,
     };
     try {
       const response = item && !item.isDemo ? await update(item.id, payload) : await create(payload);
@@ -656,15 +772,24 @@ function AgendaComposer({ item, viewParams, contacts, owner, pricing, onClose, o
   };
 
   return (
-    <AgendaModal title={item && !item.isDemo ? "Reprogramar compromiso" : "Agendar compromiso"} onClose={onClose} wide>
+    <AgendaModal title={item && !item.isDemo ? "Editar compromiso" : "Agendar compromiso"} onClose={onClose} wide>
       <form className="agenda-modal-body agenda-form" onSubmit={event => submit(event, false)}>
         <div className="agenda-form-row">
-          <label>Cliente<select required value={form.cu} onChange={event => { const cu = event.target.value; const client = agendaFindClient(cu); setForm({ ...form, cu, clientName: client && client.name || "", participantIds: [] }); if (onClientChange) onClientChange(cu); }}><option value="">Selecciona un cliente</option>{clients.map(client => <option key={client.cu} value={client.cu}>{client.name} · {client.cu}</option>)}</select></label>
+          <label>Cliente<select required value={form.cu} onChange={event => { const cu = event.target.value; const client = agendaFindClient(cu); const defaults = agendaClientDefaults(client); setForm({ ...form, cu, clientName: client && client.name || "", participantIds: [], product: defaults.product, direction: defaults.direction, currency: defaults.currency, volumeUSD: defaults.volumeUSD || "", proposedSpread: defaults.proposedSpread || "", operationProbability: defaults.operationProbability }); if (onClientChange) onClientChange(cu); }}><option value="">Selecciona un cliente</option>{clients.map(client => <option key={client.cu} value={client.cu}>{client.name} · {client.cu}</option>)}</select></label>
           <label>Tipo<select value={form.type} onChange={event => setForm({ ...form, type: event.target.value })}>{AGENDA_TYPES.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>
         </div>
         <label>Título<input value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} placeholder="Contactar cliente" /></label>
         <div className="agenda-form-row triple"><label>Fecha<input type="date" required value={form.dueDate} onChange={event => setForm({ ...form, dueDate: event.target.value })} /></label><label>Hora opcional<input type="time" value={form.dueTime} onChange={event => setForm({ ...form, dueTime: event.target.value })} /><small>Sin hora = todo el día</small></label><label>Canal<select value={form.channel} onChange={event => setForm({ ...form, channel: event.target.value })}>{AGENDA_CHANNELS.map(value => <option key={value}>{value}</option>)}</select></label></div>
-        <div className="agenda-form-row triple"><label>Producto<input value={form.product} onChange={event => setForm({ ...form, product: event.target.value })} /></label><label>Compra / Venta<select value={form.direction} onChange={event => setForm({ ...form, direction: event.target.value })}><option>Compra</option><option>Venta</option></select></label><label>Moneda<input value={form.currency} onChange={event => setForm({ ...form, currency: event.target.value })} /></label></div>
+        {!item ? <section className="agenda-recurrence-editor">
+          <div className="agenda-form-row triple">
+            <label>Repetición<select value={form.recurrenceFrequency} onChange={event => setForm({ ...form, recurrenceFrequency: event.target.value })}>{AGENDA_RECURRENCES.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select></label>
+            {form.recurrenceFrequency !== "none" && <label>Intervalo<input type="number" min="1" max="365" value={form.recurrenceInterval} onChange={event => setForm({ ...form, recurrenceInterval: event.target.value })} /><small>1 = cada periodo</small></label>}
+            {form.recurrenceFrequency !== "none" && <label>Finaliza<select value={form.recurrenceEnd} onChange={event => setForm({ ...form, recurrenceEnd: event.target.value })}><option value="never">Sin fecha límite</option><option value="date">En una fecha</option></select></label>}
+          </div>
+          {form.recurrenceFrequency === "weekly" && <div className="agenda-weekdays"><span>Días específicos</span>{AGENDA_WEEKDAYS.map((label, day) => <label key={label + day}><input type="checkbox" checked={form.recurrenceWeekdays.includes(day)} onChange={event => setForm({ ...form, recurrenceWeekdays: event.target.checked ? [...new Set([...form.recurrenceWeekdays, day])].sort() : form.recurrenceWeekdays.filter(value => value !== day) })} /><b>{label}</b></label>)}</div>}
+          {form.recurrenceFrequency !== "none" && form.recurrenceEnd === "date" && <label>Fecha límite<input type="date" min={form.dueDate} required value={form.recurrenceUntil} onChange={event => setForm({ ...form, recurrenceUntil: event.target.value })} /></label>}
+        </section> : item.recurrence && <fieldset className="agenda-scope-picker agenda-edit-scope"><legend>Aplicar los cambios a</legend><label className={editScope === "occurrence" ? "active" : ""}><input type="radio" name="edit-scope" value="occurrence" checked={editScope === "occurrence"} onChange={() => setEditScope("occurrence")} /><span><strong>Solo esta ocurrencia</strong><small>Las demás fechas conservan sus datos actuales.</small></span></label><label className={editScope === "series" ? "active" : ""}><input type="radio" name="edit-scope" value="series" checked={editScope === "series"} onChange={() => setEditScope("series")} /><span><strong>Toda la serie</strong><small>Actualiza las ocurrencias pendientes; si cambias la fecha, desplaza la serie manteniendo su cadencia.</small></span></label></fieldset>}
+        <div className="agenda-form-row triple"><label>Producto<input value={form.product} onChange={event => setForm({ ...form, product: event.target.value })} /></label><label>Compra / Venta<select value={agendaDirection(form.direction)} onChange={event => setForm({ ...form, direction: agendaDirection(event.target.value) })}><option value="Compra">Compra</option><option value="Venta">Venta</option></select></label><label>Moneda<input value={form.currency} onChange={event => setForm({ ...form, currency: event.target.value })} /></label></div>
         <div className="agenda-form-row"><label>Volumen USD<input type="number" min="0" value={form.volumeUSD} onChange={event => setForm({ ...form, volumeUSD: event.target.value })} placeholder="Opcional" /></label><label>Spread propuesto (bps)<input type="number" min="0" step="0.1" value={form.proposedSpread} onChange={event => setForm({ ...form, proposedSpread: event.target.value })} placeholder="Opcional" /></label></div>
         <div className="agenda-pricing-preview"><Icon name={pricingBusy ? "refresh" : "sliders"} className={pricingBusy ? "spin" : ""} size={15} /><span>{pricingBusy ? "Consultando el Cotizador…" : livePricing ? "Cotizador P / R / T: " + ["conservative", "recommended", "aggressive"].map(key => agendaBpsEntero(agendaResult(livePricing, key))).join(" / ") : "Completa cliente, producto, volumen y spread para guardar el resultado exacto del Cotizador."}</span></div>
         <label>Notas<textarea rows="3" value={form.notes} onChange={event => setForm({ ...form, notes: event.target.value })} placeholder="Contexto del compromiso" /></label>
@@ -734,7 +859,7 @@ function AgendaClientPhone({ cu, client }) {
   );
 }
 
-function AgendaDetail({ item, pricing, pricingLoading, contacts, owner, navigate, onProfile, onInteraction, onReschedule, onManageContacts, onExport, exporting }) {
+function AgendaDetail({ item, pricing, pricingLoading, contacts, owner, navigate, onProfile, onInteraction, onEdit, onDelete, onManageContacts, onExport, onStopRecurrence, exporting }) {
   const client = agendaFindClient(item && item.cu);
   const interactions = item && Array.isArray(item.interactions) ? item.interactions : [];
   const allContacts = contacts.length ? contacts : item && Array.isArray(item.contacts) ? item.contacts : [];
@@ -750,7 +875,7 @@ function AgendaDetail({ item, pricing, pricingLoading, contacts, owner, navigate
         {item.cu && <button className="agenda-secondary-btn" type="button" onClick={onProfile}><Icon name="users" size={16} />Resumen del cliente</button>}
       </header>
       <section className="agenda-next">
-        <div><strong>Próximo compromiso</strong><AgendaTag status={item.tag || item.status} demo={item.isDemo}>{agendaText(item.tag, "Contactar")}</AgendaTag></div>
+        <div className="agenda-next-heading"><div><strong>Próximo compromiso</strong><AgendaTag status={item.tag || item.status} demo={item.isDemo}>{agendaText(item.tag, "Contactar")}</AgendaTag>{item.recurrence && <span className="agenda-recurrence-tag"><Icon name="refresh" size={12} />{agendaRecurrenceLabel(item)}</span>}</div><div className="agenda-next-actions"><button type="button" onClick={onEdit}><Icon name="edit" size={14} />Editar</button><button type="button" className="danger" onClick={onDelete}><Icon name="trash" size={14} />Eliminar</button></div></div>
         <p><Icon name="calendar" size={17} /><span>{item.allDay || !item.dueTime ? "Todo el día" : item.dueTime}<small>{agendaDateLabel(item.dueDate)}</small></span></p>
       </section>
       {reactivation && <div className="agenda-reactivation-note"><span><Icon name="alert" size={17} /></span><div><strong>Pricing de reactivación</strong><small>{agendaText(reactivationReason, "El cliente rompió su patrón de operación; el cotizador puede acercarse al mínimo histórico para recuperar conversión.")}</small></div></div>}
@@ -761,8 +886,8 @@ function AgendaDetail({ item, pricing, pricingLoading, contacts, owner, navigate
       </div>
       <div className="agenda-detail-actions">
         <button className="agenda-primary" type="button" onClick={onInteraction}><Icon name="history" size={16} />Registrar contacto</button>
-        <button type="button" onClick={onReschedule}><Icon name="calendar" size={16} />Reprogramar</button>
         <button type="button" onClick={() => navigate("simulator", { cu: item.cu || "", product: item.product || "", tipo: item.direction || "", volume: item.volumeUSD || "", spread: item.proposedSpread || "" })}><Icon name="sliders" size={16} />Abrir Cotizador</button>
+        {item.recurrence && <button type="button" className="agenda-stop-recurrence" onClick={onStopRecurrence}><Icon name="x" size={16} />Detener repetición</button>}
         <button type="button" onClick={onExport} disabled={exporting}><Icon name="download" size={16} />{exporting ? "Preparando…" : "Abrir en Outlook/Teams"}</button>
       </div>
     </article>
@@ -781,12 +906,14 @@ function AgendaView({ navigate, viewParams = {} }) {
   const [loading, setLoading] = useStateAgenda(true);
   const [detailLoading, setDetailLoading] = useStateAgenda(false);
   const [pricingLoading, setPricingLoading] = useStateAgenda(false);
+  const [calendarProbability, setCalendarProbability] = useStateAgenda(null);
   const [error, setError] = useStateAgenda("");
   const [success, setSuccess] = useStateAgenda("");
   const [search, setSearch] = useStateAgenda("");
   const [showCompleted, setShowCompleted] = useStateAgenda(false);
   const [composerOpen, setComposerOpen] = useStateAgenda(viewParams.action === "create");
   const [composerItem, setComposerItem] = useStateAgenda(null);
+  const [deleteItem, setDeleteItem] = useStateAgenda(null);
   const [interactionOpen, setInteractionOpen] = useStateAgenda(false);
   const [contactManagerOpen, setContactManagerOpen] = useStateAgenda(false);
   const [contactManagerCu, setContactManagerCu] = useStateAgenda(viewParams.cu || "");
@@ -886,18 +1013,36 @@ function AgendaView({ navigate, viewParams = {} }) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const current = detail;
     const existing = current && (current.pricingSnapshot || current.pricing);
-    if (existing) { setPricing(existing); setPricingLoading(false); return () => { cancelled = true; controller && controller.abort(); }; }
+    if (existing && agendaPricingHasValues(existing)) { setPricing(existing); setPricingLoading(false); return () => { cancelled = true; controller && controller.abort(); }; }
     const helper = window.KYO && window.KYO.simulatePricingBatch;
-    const volume = current && agendaFirstFinite(current.volumeUSD, current.expectedVolumeUSD);
-    const spread = current && agendaFirstFinite(current.proposedSpread, current.spread);
-    if (!current || !current.cu || !current.product || volume == null || spread == null || typeof helper !== "function") { setPricing(null); setPricingLoading(false); return () => {}; }
+    const client = current && agendaFindClient(current.cu);
+    const defaults = agendaClientDefaults(client, current && current.direction);
+    const volume = current && agendaFirstFinite(current.volumeUSD, current.expectedVolumeUSD, defaults.volumeUSD);
+    const spread = current && agendaFirstFinite(current.proposedSpread, current.spread, defaults.proposedSpread);
+    const product = current && (current.product || defaults.product);
+    if (!current || !current.cu || !product || volume == null || spread == null || typeof helper !== "function") { setPricing(null); setPricingLoading(false); return () => {}; }
     setPricingLoading(true); setPricing(null);
-    helper([{ id: "agenda-" + current.id, cu: String(current.cu), proposedSpread: spread, volumeUSD: volume, product: current.product, tipo: current.direction || "Compra" }], controller ? { signal: controller.signal } : {})
+    helper([{ id: "agenda-" + current.id, cu: String(current.cu), proposedSpread: spread, volumeUSD: volume, product, tipo: current.direction || defaults.direction || "Compra" }], controller ? { signal: controller.signal } : {})
       .then(results => { if (!cancelled) setPricing(Array.isArray(results) ? results[0] || null : null); })
       .catch(reason => { if (!cancelled && (!reason || reason.name !== "AbortError")) setPricing(null); })
       .finally(() => { if (!cancelled) setPricingLoading(false); });
     return () => { cancelled = true; controller && controller.abort(); };
   }, [detail && detail.id, detail && detail.updatedAt]);
+
+  useEffectAgenda(() => {
+    const current = detail;
+    setCalendarProbability(null);
+    if (!current || !current.cu || !current.dueDate || !window.KYO || typeof window.KYO.loadClientCalendar !== "function") return () => {};
+    let cancelled = false;
+    window.KYO.loadClientCalendar(String(current.cu), "month", current.dueDate)
+      .then(data => {
+        if (cancelled || !data || !data.days) return;
+        const rows = data.days[current.dueDate] || [];
+        const row = rows.find(value => agendaCuKey(value.cu) === agendaCuKey(current.cu)) || rows[0];
+        if (row) setCalendarProbability(agendaFirstFinite(row.operationProbability, row.probability, row.prob_ensemble, row.probEnsemble));
+      }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [detail && detail.id, detail && detail.dueDate]);
 
   const selectItem = item => {
     setActiveId(String(item.id));
@@ -927,6 +1072,19 @@ function AgendaView({ navigate, viewParams = {} }) {
     finally { setExporting(false); }
   };
 
+  const stopCurrentRecurrence = async () => {
+    if (!detail || !detail.recurrence) return;
+    if (typeof window.confirm === "function" && !window.confirm("¿Detener esta repetición? La ocurrencia actual se conserva y las futuras se cancelan.")) return;
+    const helper = window.KYO && window.KYO.stopAgendaRecurrence;
+    if (typeof helper !== "function") { setError("No se pudo detener la repetición."); return; }
+    setError("");
+    try {
+      await helper(detail.id, { ownerId: owner.id });
+      setSuccess("Repetición detenida; se conservó la ocurrencia actual.");
+      await loadList(detail.id);
+    } catch (reason) { setError(reason && reason.message || "No se pudo detener la repetición."); }
+  };
+
   const composerSaved = async (saved, exportAfter) => {
     setComposerOpen(false);
     setComposerItem(null);
@@ -939,11 +1097,29 @@ function AgendaView({ navigate, viewParams = {} }) {
     }
   };
 
+  const itemDeleted = async scope => {
+    const deletedId = deleteItem && deleteItem.id;
+    setDeleteItem(null);
+    setSuccess(scope === "series" ? "Serie eliminada de la agenda activa." : "Compromiso eliminado de la agenda activa.");
+    if (String(activeId) === String(deletedId)) setActiveId("");
+    await loadList();
+  };
+
   const manageChanged = async () => {
     await loadContacts(contactManagerCu || detail && detail.cu || viewParams.cu || "");
   };
 
   const upcomingCount = counts && agendaFinite(counts.upcoming);
+  const detailDefaults = detail ? agendaClientDefaults(agendaFindClient(detail.cu), detail.direction) : {};
+  const displayDetail = detail ? {
+    ...detail,
+    product: detail.product || detailDefaults.product,
+    direction: detail.direction || detailDefaults.direction,
+    currency: detail.currency || detailDefaults.currency,
+    volumeUSD: agendaFirstFinite(detail.volumeUSD, detail.expectedVolumeUSD, detailDefaults.volumeUSD),
+    proposedSpread: agendaFirstFinite(detail.proposedSpread, detail.spread, detailDefaults.proposedSpread),
+    operationProbability: agendaFirstFinite(detail.operationProbability, calendarProbability, detailDefaults.operationProbability),
+  } : null;
   return (
     <div className="agenda-page">
       <style>{AGENDA_CSS}</style>
@@ -954,18 +1130,20 @@ function AgendaView({ navigate, viewParams = {} }) {
       {(error || success) && <div className={error ? "agenda-toast error" : "agenda-toast success"} role="status"><span>{error || success}</span><button type="button" onClick={() => { setError(""); setSuccess(""); }}><Icon name="x" size={14} /></button></div>}
       <div className="agenda-workspace">
         <AgendaListPanel items={items} activeId={activeId} onSelect={selectItem} search={search} onSearch={setSearch} showCompleted={showCompleted} onToggleCompleted={() => setShowCompleted(value => !value)} loading={loading} />
-        {detailLoading ? <div className="agenda-detail-state"><Icon name="refresh" className="spin" />Cargando compromiso…</div> : detail ? (
+        {detailLoading ? <div className="agenda-detail-state"><Icon name="refresh" className="spin" />Cargando compromiso…</div> : displayDetail ? (
           <AgendaDetail
-            item={detail} pricing={pricing} pricingLoading={pricingLoading} contacts={contacts} owner={owner} navigate={navigate}
+            item={displayDetail} pricing={pricing} pricingLoading={pricingLoading} contacts={contacts} owner={owner} navigate={navigate}
             onProfile={() => navigate("clients", { cu: detail.cu })}
             onInteraction={() => setInteractionOpen(true)}
-            onReschedule={() => { setComposerItem(detail); setComposerOpen(true); }}
+            onEdit={() => { setComposerItem(detail); setComposerOpen(true); }}
+            onDelete={() => setDeleteItem(detail)}
             onManageContacts={() => { setContactManagerCu(detail.cu || ""); setContactManagerOpen(true); }}
-            onExport={exportCurrent} exporting={exporting}
+            onExport={exportCurrent} onStopRecurrence={stopCurrentRecurrence} exporting={exporting}
           />
         ) : <div className="agenda-detail-state"><div className="agenda-empty-icon"><Icon name="calendar" size={24} /></div><h2>Selecciona un compromiso</h2><p>El detalle reúne agenda, perfil del cliente, Cotizador e historial de contactos.</p><button className="agenda-primary" type="button" onClick={() => { setComposerItem(null); setComposerOpen(true); }}><Icon name="plus" size={15} />Agendar compromiso</button></div>}
       </div>
       {composerOpen && <AgendaComposer item={composerItem} viewParams={viewParams} contacts={contacts} owner={owner} pricing={composerItem ? pricing : null} onClose={() => { setComposerOpen(false); setComposerItem(null); }} onSaved={composerSaved} onManageContacts={cu => { setContactManagerCu(cu || ""); setContactManagerOpen(true); }} onClientChange={loadContacts} />}
+      {deleteItem && <AgendaDeleteDialog item={deleteItem} owner={owner} onClose={() => setDeleteItem(null)} onDeleted={itemDeleted} />}
       {interactionOpen && detail && <AgendaInteractionComposer item={detail} contacts={contacts} owner={owner} onClose={() => setInteractionOpen(false)} onSaved={async () => { setInteractionOpen(false); setSuccess("Contacto registrado."); await refreshDetail(); }} />}
       {contactManagerOpen && <AgendaContactManager contacts={contacts} cu={contactManagerCu} owner={owner} onClose={() => setContactManagerOpen(false)} onChanged={manageChanged} />}
     </div>
@@ -985,16 +1163,23 @@ const AGENDA_CSS = `
 .agenda-queue-group{border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:12px}.agenda-group-title{font-size:13px;font-weight:850;color:var(--ink-2);display:flex;align-items:center;gap:7px;padding:0 0 8px}.agenda-group-title span{font-size:10px;min-width:20px;height:20px;padding:0 6px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;background:var(--surface-3);color:var(--muted)}
 .agenda-queue-row{position:relative;width:100%;min-height:62px;display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:8px;align-items:center;text-align:left;padding:8px;border-radius:8px;color:var(--ink);transition:background .12s}.agenda-queue-row:hover{background:var(--surface-2)}.agenda-queue-row.active{background:var(--green-tint)}.agenda-queue-row.active:before{content:"";position:absolute;left:-10px;top:7px;bottom:7px;width:3px;border-radius:4px;background:var(--green-700)}.agenda-row-time{font-family:var(--mono);font-size:10.5px;color:var(--green-700);line-height:1.2}.agenda-group-overdue .agenda-row-time{color:var(--reject)}.agenda-row-copy{min-width:0;display:flex;flex-direction:column;gap:4px}.agenda-row-copy strong{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agenda-row-copy small{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agenda-tag{display:inline-flex;align-items:center;padding:5px 7px;border-radius:5px;font-size:9.5px;font-weight:800;white-space:nowrap;line-height:1.1}.agenda-completed-link{margin:8px auto;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:10.5px}.agenda-list-state{min-height:180px;color:var(--muted);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:9px;text-align:center;font-size:12px}
 .agenda-detail{padding:20px;gap:14px;min-width:0;display:flex;flex-direction:column;overflow:auto;background:var(--bg)}.agenda-client-header{display:grid;grid-template-columns:minmax(0,1fr) 190px auto;align-items:center;gap:18px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-1)}.agenda-client-heading{display:flex;align-items:center;gap:14px;min-width:0}.agenda-client-icon{width:48px;height:48px;border-radius:var(--r-md);background:var(--green-tint);border:1px solid var(--green-soft);display:flex;align-items:center;justify-content:center;color:var(--green-700);flex-shrink:0}.agenda-client-heading h2{font-size:20px;letter-spacing:-.025em;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agenda-client-heading p{font-size:11.5px;color:var(--muted);margin:6px 0 0}.agenda-client-phone{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:6px}.agenda-client-phone a{display:inline-flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;font-weight:800;color:var(--green-700);background:var(--green-soft);padding:4px 9px;border-radius:var(--r-pill)}.agenda-client-phone button{height:28px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2);display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:800;color:var(--ink-2)}.agenda-client-phone button.agenda-primary{border-color:var(--green-700);background:var(--green-700);color:#fff}.agenda-client-phone button:disabled{opacity:.7;cursor:default}.agenda-client-phone input{height:28px;width:170px;padding:0 9px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);font-family:var(--mono);font-size:11px}.agenda-client-phone small{font-size:10px}.agenda-owner{border-left:1px solid var(--line);padding-left:18px;display:flex;flex-direction:column;gap:7px}.agenda-owner span{font-size:10.5px;color:var(--muted)}.agenda-owner strong{font-size:11.5px;display:flex;align-items:center;gap:7px}.agenda-secondary-btn{height:36px;border:1px solid var(--line);border-radius:var(--r-sm);padding:0 13px;display:flex;align-items:center;gap:7px;font-size:11px;font-weight:800;background:var(--surface-2);box-shadow:var(--sh-1)}
-.agenda-next{padding:17px 20px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-1)}.agenda-next>div{display:flex;align-items:center;gap:10px;font-size:12.5px}.agenda-next p{display:flex;align-items:flex-start;gap:9px;margin:15px 0 0;color:var(--ink-2)}.agenda-next p>svg{color:var(--green-700)}.agenda-next p span{font-size:12px;display:flex;flex-direction:column;gap:4px}.agenda-next p small{font-size:11.5px;color:var(--muted)}
+.agenda-next{padding:17px 20px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-1)}.agenda-next>div{display:flex;align-items:center;gap:10px;font-size:12.5px;flex-wrap:wrap}.agenda-next p{display:flex;align-items:flex-start;gap:9px;margin:15px 0 0;color:var(--ink-2)}.agenda-next p>svg{color:var(--green-700)}.agenda-next p span{font-size:12px;display:flex;flex-direction:column;gap:4px}.agenda-next p small{font-size:11.5px;color:var(--muted)}.agenda-recurrence-tag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;background:var(--blue-tint);color:var(--blue);font-size:9.5px;font-weight:850}
 .agenda-reactivation-note{display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border:1px solid color-mix(in srgb,var(--gold-600) 22%,var(--line));border-radius:var(--r-md);background:var(--gold-soft);color:var(--ink-2);box-shadow:var(--sh-1)}.agenda-reactivation-note>span{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex-shrink:0;background:#fff;color:var(--gold-600)}.agenda-reactivation-note>div{display:flex;flex-direction:column;gap:3px}.agenda-reactivation-note strong{font-size:11.5px;color:var(--ink)}.agenda-reactivation-note small{font-size:10.5px;line-height:1.45;color:var(--muted)}
 .agenda-stats{display:grid;grid-template-columns:repeat(6,minmax(115px,1fr));gap:10px;overflow:auto}.agenda-stats>div{position:relative;min-height:104px;padding:15px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);box-shadow:var(--sh-1);display:flex;flex-direction:column;justify-content:center;gap:7px;overflow:hidden}.agenda-stats>div:before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--blue)}.agenda-stats>div:nth-child(1):before,.agenda-stats>div:nth-child(4):before,.agenda-stats>div:nth-child(6):before{background:var(--green)}.agenda-stats>div:nth-child(3):before{background:var(--gold)}.agenda-stats small{font-size:9.5px;font-weight:750;color:var(--muted);white-space:nowrap}.agenda-stats strong{font-family:var(--mono);font-size:16px;letter-spacing:-.02em;white-space:nowrap}.agenda-stats span{font-size:9.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agenda-stat-pricing strong{font-size:12px}.agenda-stat-pricing strong b{font-weight:800}.agenda-stat-pricing strong em{font-style:normal;color:var(--muted-2)}.agenda-stat-reactivation{background:linear-gradient(145deg,var(--surface),var(--green-tint))!important;border-color:var(--green-soft)!important}.agenda-positive{color:var(--green-700)}.agenda-alert{color:var(--reject)}.agenda-pricing-loading{height:104px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);box-shadow:var(--sh-1);color:var(--muted);font-size:12px;display:flex;align-items:center;justify-content:center;gap:8px}
 
 .agenda-history-layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;min-height:250px}.agenda-history{padding:17px 18px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-1)}.agenda-section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:11px}.agenda-section-heading strong{font-size:12px}.agenda-section-heading button{font-size:10.5px;font-weight:750;color:var(--blue);padding:4px 7px;border-radius:6px}.agenda-section-heading button:hover{background:var(--blue-tint)}.agenda-timeline{display:flex;flex-direction:column}.agenda-timeline-row{position:relative;display:grid;grid-template-columns:30px 128px 94px 100px minmax(120px,1fr);align-items:center;gap:8px;min-height:43px;font-size:10px;color:var(--muted)}.agenda-timeline-row:before{content:"";position:absolute;left:14px;top:0;bottom:0;width:1px;background:var(--line);z-index:0}.agenda-timeline-icon{width:29px;height:29px;border-radius:999px;display:flex;align-items:center;justify-content:center;z-index:1}.agenda-timeline-date{font-size:10px;color:var(--ink-2)}.agenda-timeline-person{color:var(--ink-2)}.agenda-timeline-notes{line-height:1.35}.agenda-contact-stack{display:flex;flex-direction:column;gap:12px}.agenda-contacts-card{border:1px solid var(--line);border-radius:var(--r-lg);padding:15px;background:var(--surface);box-shadow:var(--sh-1)}.agenda-contact{display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--r-sm);padding:9px 10px;margin-top:7px}.agenda-contact>div:first-child{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}.agenda-contact strong{font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agenda-contact span{font-size:9.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agenda-contact-phone{font-family:var(--mono)}.agenda-contact-actions{display:flex;align-items:center;gap:4px}.agenda-contact-actions a{width:28px;height:28px;color:var(--green-700);display:flex;align-items:center;justify-content:center;border-radius:var(--r-sm);background:var(--green-tint)}.agenda-contact-actions a:hover{background:var(--green-soft)}.agenda-empty-inline{font-size:11px;color:var(--muted);padding:16px 4px;line-height:1.45}
-.agenda-detail-actions{position:sticky;bottom:0;margin-top:auto;padding:12px;border:1px solid var(--line);border-radius:var(--r-md) var(--r-md) 0 0;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(10px);box-shadow:0 -6px 22px rgba(14,23,38,.05);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.agenda-detail-actions button{min-height:40px;border:1px solid var(--green-soft);border-radius:var(--r-sm);color:var(--green-700);font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--green-tint);transition:transform .12s,box-shadow .12s,background .12s}.agenda-detail-actions button:hover{background:var(--green-soft);box-shadow:var(--sh-1);transform:translateY(-1px)}.agenda-detail-actions button:disabled{opacity:.6}.agenda-detail-state{min-height:500px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;color:var(--muted);padding:30px;background:var(--bg)}.agenda-detail-state h2{font-size:18px;color:var(--ink);margin:4px 0 0}.agenda-detail-state p{font-size:12px;max-width:380px;line-height:1.5}.agenda-detail-state .agenda-primary{padding:10px 14px;border-radius:var(--r-sm)}.agenda-empty-icon{width:48px;height:48px;border-radius:var(--r-md);background:var(--green-soft);color:var(--green-700);display:flex;align-items:center;justify-content:center}
+.agenda-detail-actions{position:sticky;bottom:0;margin-top:auto;padding:12px;border:1px solid var(--line);border-radius:var(--r-md) var(--r-md) 0 0;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(10px);box-shadow:0 -6px 22px rgba(14,23,38,.05);display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}.agenda-detail-actions button{min-height:40px;border:1px solid var(--green-soft);border-radius:var(--r-sm);color:var(--green-700);font-size:11.5px;font-weight:800;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--green-tint);transition:transform .12s,box-shadow .12s,background .12s}.agenda-detail-actions button:hover{background:var(--green-soft);box-shadow:var(--sh-1);transform:translateY(-1px)}.agenda-detail-actions button:disabled{opacity:.6}.agenda-detail-actions .agenda-stop-recurrence{color:var(--reject);border-color:color-mix(in srgb,var(--reject) 25%,var(--line));background:var(--reject-soft)}.agenda-detail-state{min-height:500px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;color:var(--muted);padding:30px;background:var(--bg)}.agenda-detail-state h2{font-size:18px;color:var(--ink);margin:4px 0 0}.agenda-detail-state p{font-size:12px;max-width:380px;line-height:1.5}.agenda-detail-state .agenda-primary{padding:10px 14px;border-radius:var(--r-sm)}.agenda-empty-icon{width:48px;height:48px;border-radius:var(--r-md);background:var(--green-soft);color:var(--green-700);display:flex;align-items:center;justify-content:center}
 .agenda-modal-backdrop{position:fixed;inset:0;background:rgba(14,23,38,.38);z-index:500;display:flex;align-items:center;justify-content:center;padding:24px}.agenda-modal{width:min(520px,100%);max-height:calc(100vh - 48px);background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh-pop);display:flex;flex-direction:column;overflow:hidden}.agenda-modal.wide{width:min(820px,100%)}.agenda-modal>header{padding:18px 20px;border-bottom:1px solid var(--line);display:flex;align-items:flex-start;justify-content:space-between;gap:20px}.agenda-modal>header h2{font-size:18px;margin:4px 0 0}.agenda-modal>header>button{width:34px;height:34px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--surface-2)}.agenda-modal-body{padding:18px 20px;overflow:auto}.agenda-form{display:flex;flex-direction:column;gap:13px}.agenda-form-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.agenda-form-row.triple{grid-template-columns:repeat(3,minmax(0,1fr))}.agenda-form label,.agenda-contact-form label{font-size:11px;font-weight:800;color:var(--ink-2);display:flex;flex-direction:column;gap:6px}.agenda-form input,.agenda-form select,.agenda-form textarea,.agenda-contact-form input,.agenda-contact-form select{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font-size:12px;padding:9px 10px;outline:0}.agenda-form textarea{resize:vertical}.agenda-form label small{font-size:9.5px;color:var(--muted);font-weight:500}.agenda-modal-actions{display:flex;justify-content:flex-end;align-items:center;gap:9px;padding-top:4px}.agenda-modal-actions button{height:38px;padding:0 14px;border:1px solid var(--line);border-radius:8px;font-size:11.5px;font-weight:800}.agenda-error{border:1px solid color-mix(in srgb,var(--reject) 25%,var(--line));border-radius:7px;background:var(--reject-soft);color:var(--reject);padding:9px 10px;font-size:11px}.agenda-helper{font-size:10.5px;color:var(--muted);margin:9px 0;line-height:1.45}.agenda-pricing-preview,.agenda-ics-note{padding:10px 11px;border-radius:8px;background:var(--blue-tint);color:var(--blue-700);font-size:10.5px;display:flex;align-items:flex-start;gap:8px;line-height:1.45}.agenda-pricing-preview{background:var(--surface-2);color:var(--ink-2);border:1px solid var(--line)}.agenda-participants-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.agenda-participants-heading>div{display:flex;flex-direction:column;gap:3px}.agenda-participants-heading strong{font-size:11px}.agenda-participants-heading small{font-size:9.5px;color:var(--muted)}.agenda-participants-heading button{font-size:10.5px;color:var(--blue);display:flex;align-items:center;gap:5px}.agenda-participant-picker{border:1px solid var(--line);border-radius:8px;max-height:145px;overflow:auto;padding:4px}.agenda-participant-picker>label{padding:7px 8px;display:flex;align-items:center;flex-direction:row;gap:9px;border-radius:6px}.agenda-participant-picker>label:hover{background:var(--surface-2)}.agenda-participant-picker input{width:auto}.agenda-participant-picker span{display:flex;flex-direction:column;gap:2px}.agenda-participant-picker strong{font-size:10.5px}.agenda-participant-picker small{font-size:9px;color:var(--muted)}
+.agenda-recurrence-editor{padding:12px;border:1px solid var(--blue-soft);border-radius:10px;background:var(--blue-tint);display:flex;flex-direction:column;gap:10px}.agenda-weekdays{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.agenda-weekdays>span{margin-right:5px;font-size:10.5px;font-weight:800;color:var(--ink-2)}.agenda-weekdays label{display:block}.agenda-weekdays input{position:absolute;opacity:0;pointer-events:none}.agenda-weekdays b{width:30px;height:30px;border:1px solid var(--line);border-radius:999px;background:var(--surface);display:grid;place-items:center;font-size:10px;cursor:pointer}.agenda-weekdays input:checked+b{border-color:var(--blue);background:var(--blue);color:#fff}
 .agenda-contact-form{display:grid;grid-template-columns:130px repeat(4,minmax(0,1fr)) auto;gap:9px;align-items:end}.agenda-contact-form .agenda-primary{height:34px;border-radius:7px;padding:0 11px;font-size:10.5px;white-space:nowrap}.agenda-managed-list{display:flex;flex-direction:column;gap:7px;margin-top:14px}.agenda-managed-list>div{display:flex;align-items:center;gap:12px;padding:9px 10px;background:var(--surface-2);border-radius:7px}.agenda-managed-list span{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.agenda-managed-list strong{font-size:11px}.agenda-managed-list small{font-size:9.5px;color:var(--muted)}.agenda-managed-list button{width:30px;height:30px;color:var(--reject);display:flex;align-items:center;justify-content:center}
+.agenda-detail-actions .agenda-delete{color:var(--reject);border-color:color-mix(in srgb,var(--reject) 25%,var(--line));background:var(--reject-soft)}.agenda-detail-actions .agenda-delete:hover,.agenda-detail-actions .agenda-stop-recurrence:hover{background:color-mix(in srgb,var(--reject-soft) 70%,var(--reject))}.agenda-modal-actions button{display:inline-flex;align-items:center;justify-content:center;gap:7px}.agenda-modal-actions .agenda-danger-btn{color:#fff;background:var(--reject);border-color:var(--reject)}
+.agenda-next .agenda-next-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.agenda-next-heading>div:first-child{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.agenda-next-actions{display:flex;align-items:center;gap:7px;margin-left:auto}.agenda-next-actions button{height:32px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--ink-2);display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:800}.agenda-next-actions button:hover{border-color:var(--blue-soft);background:var(--blue-tint);color:var(--blue)}.agenda-next-actions button.danger{color:var(--reject);border-color:color-mix(in srgb,var(--reject) 22%,var(--line));background:var(--reject-soft)}
+.agenda-delete-dialog>p{font-size:11.5px;line-height:1.5;color:var(--muted);margin:0}.agenda-delete-summary{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid color-mix(in srgb,var(--reject) 22%,var(--line));border-radius:10px;background:var(--reject-soft)}.agenda-delete-summary>span{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex-shrink:0;background:var(--surface);color:var(--reject)}.agenda-delete-summary>div{display:flex;flex-direction:column;gap:4px;min-width:0}.agenda-delete-summary strong{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.agenda-delete-summary small{font-size:10.5px;color:var(--muted)}
+.agenda-scope-picker{border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.agenda-scope-picker legend{grid-column:1/-1;font-size:10.5px;font-weight:850;color:var(--ink-2);margin-bottom:2px}.agenda-scope-picker>label{position:relative;display:flex;flex-direction:row;align-items:flex-start;gap:9px;padding:11px;border:1px solid var(--line);border-radius:9px;background:var(--surface);cursor:pointer}.agenda-scope-picker>label.active{border-color:var(--blue);background:var(--blue-tint)}.agenda-scope-picker input{width:auto;margin:2px 0 0}.agenda-scope-picker span{display:flex;flex-direction:column;gap:4px}.agenda-scope-picker strong{font-size:10.5px}.agenda-scope-picker small{font-size:9.5px;line-height:1.35;color:var(--muted);font-weight:500}.agenda-edit-scope{padding:12px;border:1px solid var(--blue-soft);border-radius:10px;background:var(--blue-tint)}
 @media(max-width:1180px){.agenda-workspace{grid-template-columns:280px minmax(0,1fr)}.agenda-client-header{grid-template-columns:minmax(0,1fr) auto}.agenda-owner{display:none}.agenda-stats{grid-template-columns:repeat(3,minmax(150px,1fr))}.agenda-stats>div:nth-child(3){border-right:0}.agenda-stats>div:nth-child(-n+3){border-bottom:1px solid var(--line)}.agenda-history-layout{grid-template-columns:1fr}.agenda-contact-stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.agenda-timeline-row{grid-template-columns:30px 120px 94px 90px minmax(100px,1fr)}.agenda-contact-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:820px){.agenda-page-header{align-items:flex-start;padding:16px}.agenda-page-header-actions{align-items:flex-end;flex-direction:column}.agenda-owner-chip{display:none}.agenda-workspace{display:block}.agenda-list-panel{border-right:0;border-bottom:1px solid var(--line);max-height:360px}.agenda-detail{overflow:visible;padding:14px}.agenda-client-header{grid-template-columns:1fr}.agenda-secondary-btn{justify-self:start}.agenda-stats{grid-template-columns:repeat(2,minmax(145px,1fr))}.agenda-stats>div{border-bottom:1px solid var(--line)}.agenda-stats>div:nth-child(2n){border-right:0}.agenda-history-layout{grid-template-columns:1fr}.agenda-contact-stack{grid-template-columns:1fr}.agenda-timeline-row{grid-template-columns:30px 1fr auto}.agenda-timeline-person,.agenda-timeline-notes{grid-column:2/-1;padding-bottom:8px}.agenda-detail-actions{grid-template-columns:repeat(2,minmax(0,1fr))}.agenda-modal-backdrop{padding:10px}.agenda-form-row,.agenda-form-row.triple{grid-template-columns:1fr}.agenda-contact-form{grid-template-columns:1fr}.agenda-modal-actions{align-items:stretch;flex-direction:column-reverse}.agenda-modal-actions button{width:100%}}
+@media(max-width:820px){.agenda-scope-picker{grid-template-columns:1fr}}
+@media(max-width:620px){.agenda-next .agenda-next-heading{align-items:flex-start;flex-direction:column}.agenda-next-actions{margin-left:0;width:100%}.agenda-next-actions button{flex:1;justify-content:center}}
 @media(max-width:500px){.agenda-title-row h1{font-size:21px}.agenda-page-header .agenda-primary{padding:0 10px}.agenda-page-header .agenda-primary svg{display:none}.agenda-stats{grid-template-columns:1fr}.agenda-stats>div{border-right:0}.agenda-contact-stack{display:flex}.agenda-detail-actions{grid-template-columns:1fr}.agenda-queue-row{grid-template-columns:46px minmax(0,1fr)}.agenda-queue-row .agenda-tag{grid-column:2;justify-self:start}.agenda-timeline-row{grid-template-columns:30px 1fr}.agenda-timeline-row .agenda-tag{grid-column:2;justify-self:start}}
 `;
 
@@ -1003,6 +1188,7 @@ Object.assign(window, {
   AgendaListPanel,
   AgendaDetail,
   AgendaComposer,
+  AgendaDeleteDialog,
   AgendaInteractionComposer,
   AgendaContactManager,
   AgendaStatStrip,

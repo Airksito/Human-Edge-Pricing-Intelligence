@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from calendar_processing import process_calendar_file
+from calendar_processing import EXPORT_COLUMNS, process_calendar_file
 from consolidation import consolidate_operation_files, inspect_operation_file
 
 
@@ -49,6 +49,7 @@ async def inspect_file(
     file: UploadFile = File(...),
     schema_hint: str = Form("auto", alias="schema"),
     portfolio: str = Form(""),
+    purpose: str = Form("consolidate"),
 ):
     try:
         content = await file.read()
@@ -58,6 +59,7 @@ async def inspect_file(
             file.filename or "archivo",
             schema_hint,
             portfolio,
+            purpose in {"calendar", "consolidate"},
         )
         return {
             "ok": True,
@@ -74,19 +76,35 @@ async def consolidate(
     files: list[UploadFile] = File(...),
     portfolios: str = Form(...),
     schemas: str = Form(...),
+    channel_filters: str | None = Form(None),
     blank_client_names: bool = Form(False),
 ):
     try:
         portfolio_values = json.loads(portfolios)
         schema_values = json.loads(schemas)
+        channel_values = (
+            json.loads(channel_filters) if channel_filters else [None] * len(files)
+        )
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="La configuración enviada no es válida.") from exc
-    if len(files) != len(portfolio_values) or len(files) != len(schema_values):
-        raise HTTPException(status_code=400, detail="Cada archivo necesita cartera y formato.")
+    if (
+        len(files) != len(portfolio_values)
+        or len(files) != len(schema_values)
+        or len(files) != len(channel_values)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Cada archivo necesita cartera, formato y selección de canal.",
+        )
 
     sources = []
-    for upload, portfolio, schema in zip(files, portfolio_values, schema_values):
-        sources.append((await upload.read(), upload.filename or "archivo", portfolio, schema))
+    for upload, portfolio, schema, channel_filter in zip(
+        files, portfolio_values, schema_values, channel_values
+    ):
+        sources.append((
+            await upload.read(), upload.filename or "archivo", portfolio,
+            schema, channel_filter,
+        ))
     try:
         result = await run_in_threadpool(
             consolidate_operation_files,
@@ -119,18 +137,27 @@ async def create_consolidation_job(
     files: list[UploadFile] = File(...),
     portfolios: str = Form(...),
     schemas: str = Form(...),
+    channel_filters: str | None = Form(None),
     blank_client_names: bool = Form(False),
 ):
     try:
         portfolio_values = json.loads(portfolios)
         schema_values = json.loads(schemas)
+        channel_values = (
+            json.loads(channel_filters) if channel_filters else [None] * len(files)
+        )
     except json.JSONDecodeError as exc:
         raise HTTPException(
             status_code=400, detail="La configuración enviada no es válida."
         ) from exc
-    if len(files) != len(portfolio_values) or len(files) != len(schema_values):
+    if (
+        len(files) != len(portfolio_values)
+        or len(files) != len(schema_values)
+        or len(files) != len(channel_values)
+    ):
         raise HTTPException(
-            status_code=400, detail="Cada archivo necesita cartera y formato."
+            status_code=400,
+            detail="Cada archivo necesita cartera, formato y selección de canal.",
         )
     sources = [
         (
@@ -138,9 +165,10 @@ async def create_consolidation_job(
             upload.filename or "archivo",
             portfolio,
             schema,
+            channel_filter,
         )
-        for upload, portfolio, schema in zip(
-            files, portfolio_values, schema_values
+        for upload, portfolio, schema, channel_filter in zip(
+            files, portfolio_values, schema_values, channel_values
         )
     ]
     job_id = uuid4().hex
@@ -269,10 +297,17 @@ def _run_consolidation_job(
             job["updatedAt"] = time.time()
             job["body"] = result.workbook
             job["headers"] = headers
-            for item in job["files"]:
+            for index, item in enumerate(job["files"]):
                 item["status"] = "completed"
                 item["phase"] = "Completado"
                 item["percent"] = 100
+                if index < len(result.file_summaries):
+                    summary = result.file_summaries[index]
+                    item["sourceRows"] = int(summary.get("filas_origen", 0))
+                    item["retainedRows"] = int(
+                        summary.get("filas_consolidadas", summary.get("filas_validas", 0))
+                    )
+                    item["detectedSchema"] = summary.get("formato_detectado", "")
     except Exception as exc:
         with CONSOLIDATION_JOB_LOCK:
             job = CONSOLIDATION_JOBS.get(job_id)
@@ -313,6 +348,7 @@ def _prune_consolidation_jobs() -> None:
 async def process_calendar(
     files: list[UploadFile] = File(...),
     schemas: str = Form(...),
+    channel_filters: str | None = Form(None),
     start: str | None = Form(None),
     end: str | None = Form(None),
     months: int = Form(2),
@@ -321,16 +357,19 @@ async def process_calendar(
 ):
     try:
         schema_values = json.loads(schemas)
+        channel_values = (
+            json.loads(channel_filters) if channel_filters else [None] * len(files)
+        )
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=400, detail="La configuración enviada no es válida.") from exc
-    if len(files) != len(schema_values):
-        raise HTTPException(status_code=400, detail="Cada archivo necesita un formato.")
+    if len(files) != len(schema_values) or len(files) != len(channel_values):
+        raise HTTPException(status_code=400, detail="Cada archivo necesita formato y selección de canal.")
     if len(files) > 30:
         raise HTTPException(status_code=400, detail="Puedes procesar hasta 30 detalles por descarga.")
 
     sources = [
-        (await upload.read(), upload.filename or "archivo", schema)
-        for upload, schema in zip(files, schema_values)
+        (await upload.read(), upload.filename or "archivo", schema, channel_filter)
+        for upload, schema, channel_filter in zip(files, schema_values, channel_values)
     ]
     results = []
     try:
@@ -338,12 +377,13 @@ async def process_calendar(
             results.append(
                 await run_in_threadpool(
                     process_calendar_file,
-                    source,
+                    source[:3],
                     start=start,
                     end=end,
                     months=months,
                     recent_months=recent_months,
                     blank_client_names=blank_client_names,
+                    channel_filter=source[3],
                 )
             )
     except ValueError as exc:
@@ -366,6 +406,7 @@ async def process_calendar(
 async def create_calendar_job(
     files: list[UploadFile] = File(...),
     schemas: str = Form(...),
+    channel_filters: str | None = Form(None),
     start: str | None = Form(None),
     end: str | None = Form(None),
     months: int = Form(2),
@@ -374,15 +415,18 @@ async def create_calendar_job(
 ):
     try:
         schema_values = json.loads(schemas)
+        channel_values = (
+            json.loads(channel_filters) if channel_filters else [None] * len(files)
+        )
     except json.JSONDecodeError as exc:
         raise HTTPException(
             status_code=400,
             detail="La configuración enviada no es válida.",
         ) from exc
-    if len(files) != len(schema_values):
+    if len(files) != len(schema_values) or len(files) != len(channel_values):
         raise HTTPException(
             status_code=400,
-            detail="Cada archivo necesita un formato.",
+            detail="Cada archivo necesita formato y selección de canal.",
         )
     if len(files) > 30:
         raise HTTPException(
@@ -391,8 +435,8 @@ async def create_calendar_job(
         )
 
     sources = [
-        (await upload.read(), upload.filename or "archivo", schema)
-        for upload, schema in zip(files, schema_values)
+        (await upload.read(), upload.filename or "archivo", schema, channel_filter)
+        for upload, schema, channel_filter in zip(files, schema_values, channel_values)
     ]
     filenames = [source[1] for source in sources]
     job_id = uuid4().hex
@@ -486,7 +530,7 @@ def download_calendar_job(job_id: str):
 
 def _run_calendar_job(
     job_id: str,
-    sources: list[tuple[bytes, str, str]],
+    sources: list[tuple[bytes, str, str, object]],
     filenames: list[str],
     *,
     start: str | None,
@@ -517,15 +561,23 @@ def _run_calendar_job(
                     active["updatedAt"] = time.time()
 
             result = process_calendar_file(
-                source,
+                source[:3],
                 start=start,
                 end=end,
                 months=months,
                 recent_months=recent_months,
                 blank_client_names=blank_client_names,
+                channel_filter=source[3],
                 progress=report,
             )
             results.append(result)
+            with CALENDAR_JOB_LOCK:
+                active = CALENDAR_JOBS.get(job_id)
+                if active is not None:
+                    file_state = active["files"][index]
+                    file_state["sourceRows"] = int(result.source_rows)
+                    file_state["retainedRows"] = int(result.operation_rows)
+                    file_state["rows"] = int(result.rows)
 
         filename, body, media_type, headers = (
             _package_calendar_results(filenames, results)
@@ -639,7 +691,7 @@ def _package_calendar_results(
         "X-Calendar-End": (
             next(iter(ends)) if len(ends) == 1 else "multiple"
         ),
-        "X-Calendar-Columns": "27",
+        "X-Calendar-Columns": str(len(EXPORT_COLUMNS)),
     }
     return filename, body, media_type, headers
 

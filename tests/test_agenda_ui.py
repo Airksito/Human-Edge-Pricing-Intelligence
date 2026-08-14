@@ -44,13 +44,23 @@ class AgendaStaticContractTest(unittest.TestCase):
         self.assertIn("spread histórico y spread recomendado", AGENDA)
         self.assertIn("Sin datos", AGENDA)
 
+    def test_direction_is_canonical_before_render_and_save(self):
+        self.assertIn("function agendaDirection", AGENDA)
+        self.assertIn("direction: agendaDirection(form.direction)", AGENDA)
+        self.assertIn('value={agendaDirection(form.direction)}', AGENDA)
+        self.assertIn('<option value="Compra">Compra</option>', AGENDA)
+        self.assertIn('<option value="Venta">Venta</option>', AGENDA)
+
     def test_required_workflows_and_outcomes_are_present(self):
         for text in (
             "Vencidos",
             "Hoy",
             "Próximos",
             "Registrar contacto",
-            "Reprogramar",
+            "Editar compromiso",
+            "Eliminar compromiso",
+            "Solo esta ocurrencia",
+            "Toda la serie",
             "Abrir Cotizador",
             "Guardar y abrir Outlook/Teams",
             "Agregar número",

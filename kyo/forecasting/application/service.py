@@ -39,6 +39,7 @@ FEATURES = [
     "cadence_due", "dom_rate", "wom_dow_rate",
 ]
 FEATURE_SCHEMA = tuple(FEATURES)
+CACHE_SCHEMA_VERSION = 2  # v2 incorpora canal dominante en cada fila proyectada
 
 MIN_ROWS = 120          # minimum training rows for a real model
 NEG_RATIO = 2           # negatives sampled per positive
@@ -386,6 +387,22 @@ def _direction_and_product(g: pd.DataFrame) -> tuple[str, str, float]:
     return direction, product, amount
 
 
+def _dominant_channel(g: pd.DataFrame) -> str:
+    """Canal más frecuente; un empate se resuelve por la operación más reciente."""
+    if "canal" not in g.columns:
+        return ""
+    values = g["canal"].astype("string").str.strip()
+    usable = values[values.notna() & values.ne("")]
+    if usable.empty:
+        return ""
+    counts = usable.value_counts()
+    candidates = set(counts[counts == counts.max()].index.astype(str))
+    for value in reversed(usable.astype(str).tolist()):
+        if value in candidates:
+            return value
+    return str(usable.iloc[-1])
+
+
 def _shift_months(d: date, months: int) -> date:
     """Desplaza una fecha `months` meses (negativo = atrás), clamp de día válido."""
     total = d.year * 12 + (d.month - 1) + months
@@ -481,6 +498,7 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
         "modelInfo": (model_state or {}).get("message") or "Modo heurístico (historial corto).",
         "trainedAt": (model_state or {}).get("trainedAt"),
         "featureSchema": list(FEATURE_SCHEMA),
+        "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
         "clients": clients,
     }
 
@@ -518,7 +536,7 @@ def predict_featured_calendar(
     days_out: dict[str, list] = {d.isoformat(): [] for d in bdays}
 
     feats_rows: list[list[float]] = []
-    meta_rows: list[tuple] = []  # (cu, day_iso, direction, product, amount)
+    meta_rows: list[tuple] = []  # (cu, day_iso, direction, product, amount, canal)
     cu_insight: dict[str, dict] = {}  # insight as-of today, reused for every day
 
     for cu, g in _client_frames(clean).items():
@@ -535,6 +553,7 @@ def predict_featured_calendar(
         dow_rates = np.array([(dows == k).mean() for k in range(7)])
         avg_volume = float(g["volumen_usd"].dropna().mean() or 0.0)
         direction, product, amount = _direction_and_product(g)
+        channel = _dominant_channel(g)
         amount = round(amount, 0)
         cu_insight[cu] = build_insight(_features_asof(past_today, today, dow_rates, avg_volume), dow_rates, today)
         for d in bdays:
@@ -547,7 +566,7 @@ def predict_featured_calendar(
             if not feats:
                 continue
             feats_rows.append([feats[f] for f in FEATURES])
-            meta_rows.append((cu, d.isoformat(), direction, product, amount))
+            meta_rows.append((cu, d.isoformat(), direction, product, amount, channel))
 
     if feats_rows:
         X = np.array(feats_rows, dtype=float)
@@ -557,7 +576,7 @@ def predict_featured_calendar(
             probs = 0.5 * p_lr + 0.5 * p_gb
         else:
             probs = np.array([_heuristic_prob(dict(zip(FEATURES, row))) for row in feats_rows])
-        for i, (cu, diso, direction, product, amount) in enumerate(meta_rows):
+        for i, (cu, diso, direction, product, amount, channel) in enumerate(meta_rows):
             p = float(probs[i])
             if p >= threshold:
                 ins = cu_insight.get(cu) or {}
@@ -567,6 +586,7 @@ def predict_featured_calendar(
                     "direction": direction,
                     "product": product,
                     "amountUsd": amount,
+                    "canal": channel,
                     "insight": ins.get("insight"),
                     "signal": ins.get("signal"),
                     "dowDominant": ins.get("dowDominant"),
@@ -584,6 +604,7 @@ def predict_featured_calendar(
         "end": bdays[-1].isoformat() if bdays else end.isoformat(),
         "threshold": threshold,
         "featureSchema": list(FEATURE_SCHEMA),
+        "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
         "days": days_out,
     }
 
@@ -624,6 +645,7 @@ def predict_featured_calendar_detailed(
         dow_rates = np.array([(dows == k).mean() for k in range(7)])
         avg_volume = float(g["volumen_usd"].dropna().mean() or 0.0)
         direction, product, amount = _direction_and_product(g)
+        channel = _dominant_channel(g)
         name = ""
         if "nombre_cliente" in g:
             names = g["nombre_cliente"].dropna().astype(str)
@@ -643,6 +665,7 @@ def predict_featured_calendar_detailed(
                 "dia_semana": WEEKDAY_NAMES[day.weekday()].capitalize(),
                 "cu": cu,
                 "nombre_cliente": name,
+                "canal": channel,
                 "operacion_real": int(day in day_set),
                 "direccion_esperada": direction,
                 "producto_esperado": product,
@@ -652,7 +675,7 @@ def predict_featured_calendar_detailed(
             rows.append(row)
 
     columns = [
-        "fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real",
+        "fecha", "dia_semana", "cu", "nombre_cliente", "canal", "operacion_real",
         "direccion_esperada", "producto_esperado", "monto_estimado_usd",
         *FEATURES, "prob_logreg", "prob_gradient_boosting", "prob_ensemble",
         "modelo_usado",
@@ -765,7 +788,11 @@ def load_cached_featured(today: date | None = None) -> dict | None:
     try:
         with open(CACHE_PATH, encoding="utf-8") as fh:
             raw = json.load(fh)
-        if raw.get("date") == today.isoformat() and tuple(raw.get("featureSchema") or ()) == FEATURE_SCHEMA:
+        if (
+            raw.get("date") == today.isoformat()
+            and tuple(raw.get("featureSchema") or ()) == FEATURE_SCHEMA
+            and raw.get("cacheSchemaVersion") == CACHE_SCHEMA_VERSION
+        ):
             return raw
     except Exception:
         pass
@@ -775,7 +802,11 @@ def load_cached_featured(today: date | None = None) -> dict | None:
 def save_cached_featured(payload: dict) -> None:
     try:
         os.makedirs(MODEL_DIR, exist_ok=True)
-        payload = {**payload, "featureSchema": list(FEATURE_SCHEMA)}
+        payload = {
+            **payload,
+            "featureSchema": list(FEATURE_SCHEMA),
+            "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
+        }
         with open(CACHE_PATH, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False)
     except Exception as exc:

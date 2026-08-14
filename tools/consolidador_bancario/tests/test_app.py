@@ -32,7 +32,7 @@ class AppIntegrationTests(unittest.TestCase):
             data={"schema": "auto"},
         )
         self.assertEqual(inspected.status_code, 200)
-        self.assertEqual(inspected.json()["validRows"], 3)
+        self.assertEqual(inspected.json()["validRows"], 4)
 
         response = self.client.post(
             "/api/consolidate",
@@ -51,6 +51,23 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(response.headers["x-duplicates"], "0")
         workbook = pd.ExcelFile(BytesIO(response.content))
         self.assertEqual(workbook.sheet_names, ["Consolidado", "Resumen"])
+
+    def test_consolidate_respects_exact_channel_filter(self):
+        empresa = (ROOT / "samples" / "Detalle_Empresa.csv").read_bytes()
+        response = self.client.post(
+            "/api/consolidate",
+            files={"files": ("Detalle_Empresa.csv", empresa, "text/csv")},
+            data={
+                "portfolios": '["empresa"]',
+                "schemas": '["auto"]',
+                "channel_filters": '[{"canal":["Web"]}]',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        exported = pd.read_excel(BytesIO(response.content), sheet_name="Consolidado")
+        self.assertEqual(1, len(exported))
+        self.assertEqual("0000000999", str(exported.loc[0, "cu"]).zfill(10))
+        self.assertEqual("Canal electrónico", exported.loc[0, "canal"])
 
     def test_calendar_exports_one_independent_file_per_detail(self):
         empresa = (ROOT / "samples" / "Detalle_Empresa.csv").read_bytes()
@@ -72,7 +89,7 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/zip")
         self.assertEqual(response.headers["x-files"], "2")
-        self.assertEqual(response.headers["x-calendar-columns"], "27")
+        self.assertEqual(response.headers["x-calendar-columns"], "28")
 
         with ZipFile(BytesIO(response.content)) as archive:
             names = archive.namelist()
@@ -146,6 +163,7 @@ class AppIntegrationTests(unittest.TestCase):
             files={"files": ("Detalle_Empresa.csv", empresa, "text/csv")},
             data={
                 "schemas": '["auto"]',
+                "channel_filters": '[{"canal":["MD","Mesa de Dinero"]}]',
                 "start": "2026-07-06",
                 "end": "2026-07-08",
                 "months": "2",
@@ -177,6 +195,14 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(exported.columns.tolist(), list(EXPORT_COLUMNS))
         self.assertGreater(len(exported), 0)
         self.assertTrue(exported["nombre_cliente"].isna().all())
+        self.assertTrue(exported["canal"].notna().all())
+
+    def test_frontend_sends_filters_in_both_processing_modes(self):
+        script = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertEqual(
+            2,
+            script.count('form.append("channel_filters", JSON.stringify(state.files.map(entry => entry.channelFilter || {})))'),
+        )
 
 
 if __name__ == "__main__":

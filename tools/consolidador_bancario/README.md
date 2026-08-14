@@ -6,7 +6,7 @@ separados:
 - **Consolidar operaciones**: carga un detalle por banca y un VPC mensual
   separado, homologa los formatos y genera el consolidado por cliente.
 - **Calendario para HE**: tiene su propia zona de arrastre y procesa cada detalle
-  de forma independiente con las mismas 27 columnas del export Calendario de HE.
+  de forma independiente con las mismas 28 columnas del export Calendario de HE.
   Un detalle genera un `.xlsx`; varios detalles generan un `.zip` con un Excel
   distinto por cada archivo de origen.
 

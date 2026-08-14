@@ -11,6 +11,7 @@ from kyo.operations.domain import catalog
 from kyo.operations.domain.models import CleanResult
 from kyo.pricing.domain.service import calculate_acceptance_probability
 from kyo.clients.domain.activity import build_client_activity
+from kyo.shared.domain.fx import currency_options
 
 
 HIERARCHY_FIELDS = (
@@ -26,6 +27,7 @@ def build(
     tx_features: pd.DataFrame,
     profiles: pd.DataFrame,
     model_results: dict,
+    history_df: pd.DataFrame | None = None,
 ) -> dict:
     tx_groups = {str(cu): g for cu, g in tx_features.groupby("cu", sort=False)}
     empty_tx  = tx_features.iloc[0:0]
@@ -36,7 +38,14 @@ def build(
     ]
 
     portfolio_map, carteras = _portfolio_maps(clean.df)
-    activity = build_client_activity(clean.df)
+    # Pricing/perfiles conservan el universo comercial seleccionado; el
+    # historial visible del cliente usa el detalle completo para no ocultar
+    # divisas ejecutadas por OA, canales electrónicos u otras vías.
+    history_source = history_df if history_df is not None else clean.df
+    activity = build_client_activity(history_source)
+    inmobiliaria_schema = str(
+        (clean.meta or {}).get("effective_schema") or ""
+    ) == "banca_negocio_real_estate"
 
     for c in clients:
         pm = portfolio_map.get(c["cu"]) or {}
@@ -44,13 +53,23 @@ def build(
         for field in HIERARCHY_FIELDS[1:]:
             c[field] = pm.get(field) or (c.get(field) if field == "trader" else "") or ""
         c["activity"]  = activity.get(c["cu"])
-        # Real Estate: "0" en Grupo Económico es el placeholder de "sin grupo
+        # Banca Inmobiliaria: "0" en Grupo Económico es el placeholder de "sin grupo
         # asignado" del Excel de origen, no un grupo real. Mostrarlo tal cual deja
         # indistinguibles a varios clientes distintos; se cae al nombre legal.
         ge = c["grupo_economico"].strip()
-        c["grupoEconomicoDisplay"] = c["cliente_legal"] if ge in ("", "0") else c["grupo_economico"]
+        c["grupoEconomicoDisplay"] = c["cliente_legal"] if ge.lower() in ("", "0", "0.0", "nan", "none", "null") else c["grupo_economico"]
+        if inmobiliaria_schema and str(c.get("name") or "").strip().lower() in (
+            "", "0", "0.0", "nan", "none", "null"
+        ):
+            c["name"] = c["cliente_legal"] or "Cliente / Proyecto sin nombre"
 
-    all_quotes = _build_all_quotes(tx_features, {c["cu"]: c["name"] for c in clients})
+    name_by_cu = {c["cu"]: c["name"] for c in clients}
+    history_for_clients = history_source
+    if "cu" in history_source.columns:
+        history_for_clients = history_source[
+            history_source["cu"].astype(str).isin(name_by_cu)
+        ]
+    all_quotes = _build_all_quotes(history_for_clients, name_by_cu)
 
     df = clean.df
     products = [p for p in catalog.PRODUCT_CATALOG if p in set(df["producto"].dropna().astype(str))] if "producto" in df else catalog.PRODUCT_CATALOG
@@ -72,6 +91,11 @@ def build(
         "traders": traders,
         "carteras": carteras,
         "tipo": tipo,
+        "currencies": [
+            {"currency": "USD", "pair": "USD/PEN", "quoteConvention": "pen_per_usd",
+             "decimals": 4, "label": "Dólar estadounidense"},
+            *currency_options(),
+        ],
         "meta": clean.meta,
         "model": {
             "trained":     bool(model_results.get("trained")),
@@ -137,24 +161,32 @@ def _mode_map(df, key, val) -> dict:
 # ------------------------------------------------------------------
 
 def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: int = 60) -> list:
-    df = tx_features
-    if df is None or "cu" not in df.columns or len(df) == 0:
+    if tx_features is None or "cu" not in tx_features.columns or len(tx_features) == 0:
         return []
-    # Foco USD/PEN spot: el libro de cotizaciones refleja operaciones USD/PEN con
-    # spread real (col J). Las divisas (EUR/PEN) son otra gestión y se excluyen aquí;
-    # se descarta cualquier fila sin spread ("elimina spot que no refleje spread").
-    if "moneda" in df.columns:
-        df = df[df["moneda"].astype(str) == "USD/PEN"]
-    if "spread" in df.columns:
-        sp = pd.to_numeric(df["spread"], errors="coerce")
-        df = df[sp.notna() & (sp != 0)]
-    if len(df) == 0:
-        return []
+    df = tx_features.copy()
+    # Este feed también alimenta "últimas operaciones". Una operación con
+    # spread inválido no puede entrenar pricing, pero sí debe seguir visible en
+    # el historial del cliente; antes se eliminaba silenciosamente aquí.
+    df["_payload_row_id"] = np.arange(len(df))
+    df["_payload_pair"] = (
+        df["moneda"].fillna("USD/PEN").astype(str).str.strip().str.upper()
+        if "moneda" in df.columns else "USD/PEN"
+    )
     if "fecha_laboral" in df.columns:
         df = df.sort_values("fecha_laboral", ascending=False, na_position="last")
-    # per_client alto: muestra el historial completo de la gran mayoría de clientes
-    # (mediana ~21 ops) acotando solo a los hiperactivos para no inflar el payload.
-    df = df.groupby("cu", sort=False).head(per_client).reset_index(drop=True)
+    # El corte global por CU hacía desaparecer divisas menos frecuentes cuando
+    # un cliente tenía más de 60 operaciones recientes en USD/PEN. Conservamos
+    # ese corte y añadimos una cobertura mínima por cada par operado.
+    recent = df.groupby("cu", sort=False).head(per_client)
+    per_pair = max(5, min(12, per_client // 5 if per_client else 5))
+    pair_coverage = df.groupby(["cu", "_payload_pair"], sort=False, dropna=False).head(per_pair)
+    df = (
+        pd.concat([recent, pair_coverage], ignore_index=False)
+        .drop_duplicates("_payload_row_id", keep="first")
+    )
+    if "fecha_laboral" in df.columns:
+        df = df.sort_values("fecha_laboral", ascending=False, na_position="last")
+    df = df.reset_index(drop=True)
     n = len(df)
     if n == 0:
         return []
@@ -188,6 +220,14 @@ def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: i
     ticket = _str("ticket", "")
     prod, pair, tipo = _str("producto","Spot"), _str("moneda","USD/PEN"), _str("tipo_ope","Compra")
     vol, spread      = _num("volumen_usd"), _num("spread", 1)
+    vol_div          = _num("volumen_div")
+    rof_pen          = _num("rof", 2)
+    spread_source    = _num("spread_source", 2)
+    currency         = _str("currency_code", "USD")
+    convention       = _str("quote_convention", "pen_per_usd")
+    desk_rate        = _num("desk_rate_display", 6)
+    client_rate      = _num("client_rate_display", 6)
+    quality_flags    = _str("fx_quality_flags", "")
     canal            = _str("canal","Mesa de dinero")
     # Trader = "Trader Cartera Actual" (col T → cartera), no la constante "Mesa FX".
     cartera = _str("cartera", "")
@@ -200,14 +240,20 @@ def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: i
     for i in range(n):
         t = ticket[i]
         trader_i = cartera[i] or ejec[i] or "Mesa FX"
-        tc_i = tc_tr[i] if tc_tr[i] else tc_mkt[i]
+        tc_i = client_rate[i] if currency[i] != "USD" else (tc_tr[i] if tc_tr[i] else tc_mkt[i])
         out.append({
             "id": t if t and t not in _BAD else f"Q{90000+i}",
             "date": date_disp[i], "fecha": fecha_iso[i], "product": prod[i], "pair": pair[i], "tipo": tipo[i],
             "volumeUSD": vol[i], "spreadQuoted": spread[i], "tc": tc_i, "accepted": True,
+            "volumeDIV": vol_div[i], "rofPen": rof_pen[i],
+            "spreadSource": spread_source[i], "spreadEconomic": spread[i],
+            "currency": currency[i], "quoteConvention": convention[i],
+            "deskRate": desk_rate[i], "clientRate": client_rate[i],
+            "qualityFlags": quality_flags[i],
             "counteroffer": False, "counterSpread": None, "finalSpread": spread[i],
             "trader": trader_i, "channel": canal[i], "volatility": "Estable", "reason": None,
-            "cu": cu[i], "clientName": name_by_cu.get(cu[i], cu[i]), "status": "Aceptada",
+            "cu": cu[i], "clientName": name_by_cu.get(cu[i], cu[i]),
+            "recordType": "operation", "status": "Aceptada",
         })
     return out
 
@@ -221,7 +267,7 @@ def _profile_to_client(row, g: pd.DataFrame) -> dict:
     spot_g = g
     if "producto" in g.columns:
         prod = g["producto"].astype(str).str.strip().str.lower()
-        spot_g = g[prod.isin(("spot", "trading"))]
+        spot_g = g[prod.isin(("spot", "trading", "divisas"))]
     spread = spot_g["spread"].dropna() if "spread" in spot_g.columns else pd.Series([], dtype=float)
     median = float((spread.median() if len(spread) else row.get("median_spread")) or 12.0)
     avg_s  = float((spread.mean() if len(spread) else row.get("avg_spread")) or median)

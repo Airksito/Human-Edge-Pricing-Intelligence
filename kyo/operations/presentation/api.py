@@ -64,6 +64,7 @@ async def consolidate_operations(
     files: list[UploadFile] = File(...),
     portfolio_types: list[str] = Form(...),
     schemas: list[str] = Form(...),
+    channels: list[str] | None = Form(None),
     activate: bool = Form(False),
 ):
     """Normaliza varios detalles y devuelve un solo Excel consolidado."""
@@ -117,7 +118,7 @@ async def consolidate_operations(
         )
 
         result = await run_in_threadpool(
-            consolidate_operation_files, sources
+            consolidate_operation_files, sources, channels
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -134,7 +135,7 @@ async def consolidate_operations(
             raise HTTPException(409, "Ya existe una carga en proceso.")
         try:
             await run_in_threadpool(
-                run_upload, result.workbook, filename, "auto"
+                run_upload, result.workbook, filename, "auto", channels
             )
             meta = (app_state.payload or {}).get("meta") or {}
             with connection_scope() as conn:
@@ -404,6 +405,8 @@ async def get_operations(
     limit: int = 200,
     cu: str = "",
     producto: str = "",
+    moneda: str = "",
+    canal: str = "",
     trader: str = "",
     cartera: str = "",
     level2: str = "",
@@ -415,10 +418,11 @@ async def get_operations(
     grupo_economico: str = "",
     cliente_legal: str = "",
     search: str = "",
+    all_channels: bool = False,
 ):
     if not app_state.is_ready:
         raise HTTPException(400, "No data loaded")
-    df = app_state.clean
+    df = app_state.report_clean if all_channels and app_state.report_clean is not None else app_state.clean
     if df is None:
         raise HTTPException(400, "No data loaded")
 
@@ -429,6 +433,13 @@ async def get_operations(
         df = df[df["cu"].astype(str) == cu]
     if producto and "producto" in df.columns:
         df = df[df["producto"].astype(str) == producto]
+    if moneda and "moneda" in df.columns:
+        normalized_pair = moneda.strip().upper()
+        df = df[df["moneda"].astype(str).str.strip().str.upper() == normalized_pair]
+    if canal and "canal" in df.columns:
+        from kyo.shared.domain.channel import channel_key
+        normalized_channel = channel_key(canal)
+        df = df[df["canal"].apply(channel_key) == normalized_channel]
     hierarchy_filters = {
         "trader": trader,
         "cartera": cartera,
@@ -446,7 +457,16 @@ async def get_operations(
             df = df[df[column].astype(str) == value]
     if search:
         s_low = search.lower()
-        search_cols = [c for c in ("nombre_cliente", "cu", "ticket", "producto") if c in df.columns]
+        meta = (app_state.payload or {}).get("meta") or {}
+        schema_values = {
+            str(meta.get(key) or "").strip().lower()
+            for key in ("effective_schema", "detected_schema", "requested_schema")
+        }
+        real_estate_schema = "banca_negocio_real_estate" in schema_values
+        searchable = ["nombre_cliente", "cu", "ticket", "producto"]
+        if real_estate_schema:
+            searchable.extend(["grupo_economico", "cliente_legal"])
+        search_cols = [column for column in searchable if column in df.columns]
         if search_cols:
             mask = df[search_cols[0]].astype(str).str.lower().str.contains(s_low, na=False, regex=False)
             for col in search_cols[1:]:
@@ -463,7 +483,7 @@ async def get_operations(
     spread_df = df
     if "producto" in spread_df.columns:
         prod = spread_df["producto"].astype(str).str.strip().str.lower()
-        spread_df = spread_df[prod.isin(("spot", "trading"))]
+        spread_df = spread_df[prod.isin(("spot", "trading", "divisas"))]
     spread_vals = pd.to_numeric(spread_df["spread"], errors="coerce").dropna() if "spread" in spread_df.columns else pd.Series([], dtype=float)
     spread_avg = round(float(spread_vals.mean()), 1) if len(spread_vals) else 0.0
     clientes_unicos = int(df["cu"].nunique()) if "cu" in df.columns else 0
@@ -555,7 +575,7 @@ def _upload_history_message(meta: dict) -> str:
     schema = str(meta.get("effective_schema") or meta.get("detected_schema") or "auto")
     schema_label = {
         "banca_negocio": "Banca Negocio",
-        "banca_negocio_real_estate": "Real Estate",
+        "banca_negocio_real_estate": "Banca Inmobiliaria",
         "banca_empresa": "Banca Empresa",
         "banca_corpo": "Banca Corpo",
         "banca_institucional": "Banca Institucional",
@@ -633,7 +653,13 @@ def _ops_from_df(df) -> list:
     moneda_list  = _s("moneda", "USD/PEN")
     tipo_list    = _s("tipo_ope", "")
     vol_list     = _f("volumen_usd")
+    vol_div_list = _f("volumen_div")
     spread_list  = _f("spread")
+    spread_source_list = _f("spread_source")
+    spread_economic_list = _f("spread_bps_economic")
+    currency_list = _s("currency_code", "USD")
+    convention_list = _s("quote_convention", "pen_per_usd")
+    quality_list = _s("fx_quality_flags", "")
     # Trader es canónico; los respaldos solo cubren archivos históricos.
     trader_list  = _s_first(["trader", "cartera", "ejecutivo"], "")
     canal_list   = _s("canal", "")
@@ -647,6 +673,8 @@ def _ops_from_df(df) -> list:
         return pd.to_numeric(df[col], errors="coerce").fillna(0.0).round(4).tolist()
     tc_tr        = _f4("usd_pen_tr") if "usd_pen_tr" in df.columns else [0.0] * n
     tc_mkt       = _f4("usd_pen")
+    desk_rate_list = _f4("desk_rate_display") if "desk_rate_display" in df.columns else [0.0] * n
+    client_rate_list = _f4("client_rate_display") if "client_rate_display" in df.columns else [0.0] * n
     usd_pen_list = [tc_tr[i] if tc_tr[i] else tc_mkt[i] for i in range(n)]
     rof_list     = _f("rof") if "rof" in df.columns else [0.0] * n
     hierarchy = {
@@ -667,13 +695,27 @@ def _ops_from_df(df) -> list:
             "moneda": moneda_list[i],
             "tipo": tipo_list[i],
             "volumenUSD": vol_list[i],
+            "volumenDIV": vol_div_list[i],
             "spread": spread_list[i],
+            "spreadOriginal": spread_source_list[i],
+            "spreadSource": "rof_pen/volumen_usd" if spread_economic_list[i] else "archivo",
+            "currency": currency_list[i],
+            "quoteConvention": convention_list[i],
+            "deskRate": desk_rate_list[i],
+            "clientRate": client_rate_list[i],
+            "qualityFlags": quality_list[i],
             "trader": trader_list[i],
             "canal": canal_list[i],
             "ticket": ticket_list[i],
             "usd_pen": usd_pen_list[i],
             "tc_mercado": tc_mkt[i],
             "rof": rof_list[i],
+            # Una fila del detalle es una operación concretada: para el
+            # contrato comercial binario se considera Aceptada. Rechazada se
+            # reserva para cotizaciones que traen ese outcome explícitamente.
+            "recordType": "operation",
+            "status": "Aceptada",
+            "accepted": True,
             **{column: values[i] for column, values in hierarchy.items()},
         }
         for i in range(n)

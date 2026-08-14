@@ -61,7 +61,7 @@ WEEKDAY_NAMES = [
     "lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo",
 ]
 EXPORT_COLUMNS = [
-    "fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real",
+    "fecha", "dia_semana", "cu", "nombre_cliente", "canal", "operacion_real",
     "direccion_esperada", "producto_esperado", "monto_estimado_usd",
     "days_since_last", "ops_7d", "ops_30d", "ops_90d", "dow_rate",
     "month_end", "avg_gap_days", "ops_so_far", "log_avg_volume",
@@ -594,6 +594,22 @@ def _direction_and_product(group: pd.DataFrame) -> tuple[str, str, float]:
     return direction, product, amount
 
 
+def _dominant_channel(group: pd.DataFrame) -> str:
+    """Canal más frecuente; en empate conserva el de la última operación."""
+    if "canal" not in group:
+        return ""
+    values = group["canal"].astype("string").str.strip()
+    usable = values[values.notna() & values.ne("")]
+    if usable.empty:
+        return ""
+    counts = usable.value_counts()
+    candidates = set(counts[counts == counts.max()].index.astype(str))
+    for value in reversed(usable.astype(str).tolist()):
+        if value in candidates:
+            return value
+    return str(usable.iloc[-1])
+
+
 def _shift_model_months(day: date, months: int) -> date:
     total = day.year * 12 + day.month - 1 + months
     year, month0 = divmod(total, 12)
@@ -640,6 +656,7 @@ def predict_featured_calendar_detailed(
             group["volumen_usd"].dropna().mean() or 0.0
         )
         direction, product, amount = _direction_and_product(group)
+        channel = _dominant_channel(group)
         names = (
             group["nombre_cliente"].dropna().astype(str)
             if "nombre_cliente" in group else pd.Series(dtype=str)
@@ -658,6 +675,7 @@ def predict_featured_calendar_detailed(
                 "dia_semana": WEEKDAY_NAMES[day.weekday()].capitalize(),
                 "cu": cu,
                 "nombre_cliente": name,
+                "canal": channel,
                 "operacion_real": int(day in day_set),
                 "direccion_esperada": direction,
                 "producto_esperado": product,
@@ -824,7 +842,7 @@ def _build_workbook(output: Path, detail: pd.DataFrame) -> None:
             ws = writer.book["Calendario"]
             ws.sheet_view.showGridLines = False
             ws.sheet_view.zoomScale = 80
-            ws.freeze_panes = "E2"
+            ws.freeze_panes = "F2"
             ws.row_dimensions[1].height = 42
 
             for cell in ws[1]:
@@ -838,7 +856,7 @@ def _build_workbook(output: Path, detail: pd.DataFrame) -> None:
             thin = Side(style="thin", color=LINE)
             widths = {
                 "fecha": 13, "dia_semana": 13, "cu": 16,
-                "nombre_cliente": 42, "operacion_real": 15,
+                "nombre_cliente": 42, "canal": 22, "operacion_real": 15,
                 "direccion_esperada": 18, "producto_esperado": 18,
                 "monto_estimado_usd": 20, "modelo_usado": 43,
                 "clasificacion_50": 17,

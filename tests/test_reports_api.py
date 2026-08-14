@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -92,6 +93,109 @@ class ReportsApiTest(unittest.TestCase):
         self.assertIn("Resumen mensual", workbook.sheet_names)
         self.assertEqual("metas.csv", response.json()["target"]["filename"])
         self.assertNotIn("content", response.json()["target"])
+
+    def test_target_template_is_derived_from_solarized_operation_rof(self):
+        app_state.clean = _clean_frame()
+        app_state.data_status = DataStatus.READY
+        app_state.filename = "operaciones.xlsx"
+
+        response = self.client.get("/api/reports/target-template?dimension=executive")
+
+        self.assertEqual(200, response.status_code, response.text)
+        payload = response.json()
+        self.assertEqual("Ejecutivo", payload["dimensionLabel"])
+        self.assertEqual("FIORELLA MATOS PACHECO", payload["entities"][0]["name"])
+        self.assertEqual(130, payload["entities"][0]["rof"])
+        self.assertEqual(130, payload["actuals"][0]["actualRof"])
+        self.assertEqual({"executive", "trader", "portfolio"}, {row["id"] for row in payload["dimensions"]})
+
+        trader = self.client.get("/api/reports/target-template?dimension=trader")
+        self.assertEqual(200, trader.status_code, trader.text)
+        self.assertEqual("Trader A", trader.json()["entities"][0]["name"])
+
+    def test_target_template_uses_all_channel_snapshot_not_pricing_subset(self):
+        mesa_only = _clean_frame()
+        electronic = _clean_frame().copy()
+        electronic.loc[:, "canal"] = "WEB"
+        electronic.loc[:, "rof"] = 270
+        electronic.loc[:, "volumen_usd"] = 2400
+        app_state.clean = mesa_only
+        app_state.report_clean = pd.concat([mesa_only, electronic], ignore_index=True)
+        app_state.data_status = DataStatus.READY
+        app_state.filename = "operaciones.xlsx"
+
+        response = self.client.get("/api/reports/target-template?dimension=executive")
+
+        self.assertEqual(200, response.status_code, response.text)
+        payload = response.json()
+        self.assertEqual(2, payload["entities"][0]["operations"])
+        self.assertEqual(400, payload["entities"][0]["rof"])
+        self.assertEqual(400, payload["actuals"][0]["actualRof"])
+
+    def test_editable_target_matrix_persists_by_portfolio_and_dimension(self):
+        app_state.clean = _clean_frame()
+        app_state.data_status = DataStatus.READY
+        app_state.filename = "detalle-agosto.xlsx"
+        values = {
+            "FIORELLA MATOS PACHECO|2025|1": 900,
+            "FIORELLA MATOS PACHECO|2026|1": 1000,
+        }
+
+        saved = self.client.post("/api/reports/target-matrix", json={
+            "cartera": "Cartera A", "dimension": "executive", "values": values,
+        })
+        self.assertEqual(200, saved.status_code, saved.text)
+
+        # El nombre del nuevo Excel no forma parte de la clave persistente.
+        app_state.filename = "detalle-setiembre.xlsx"
+        loaded = self.client.get(
+            "/api/reports/target-template?cartera=Cartera%20A&dimension=executive"
+        )
+        self.assertEqual(200, loaded.status_code, loaded.text)
+        self.assertEqual(values, loaded.json()["savedTargets"])
+        self.assertIsNotNone(loaded.json()["targetsUpdatedAt"])
+
+        trader = self.client.get(
+            "/api/reports/target-template?cartera=Cartera%20A&dimension=trader"
+        )
+        self.assertEqual({}, trader.json()["savedTargets"])
+
+    def test_editable_monthly_matrix_generates_report_without_upload(self):
+        app_state.clean = _clean_frame()
+        app_state.data_status = DataStatus.READY
+        app_state.filename = "operaciones.xlsx"
+        matrix = [
+            {"name": "FIORELLA MATOS PACHECO", "year": 2025, "month": 1, "target": 900},
+            {"name": "FIORELLA MATOS PACHECO", "year": 2026, "month": 1, "target": 1000},
+        ]
+
+        response = self.client.post("/api/reports/analyze", data={
+            "targets_json": json.dumps(matrix),
+            "dimension": "executive",
+            "cutoff": "2026-01-31",
+        })
+
+        self.assertEqual(200, response.status_code, response.text)
+        payload = response.json()
+        self.assertEqual("banca_negocio_mensual", payload["source_schema"])
+        self.assertEqual("Ejecutivo", payload["dimensionLabel"])
+        january = payload["dashboard"]["charts"]["rof"]["rows"][0]
+        self.assertEqual(900, january["target_2025"])
+        self.assertEqual(1000, january["target_2026"])
+        self.assertEqual(130, january["rof_2026"])
+        self.assertEqual(130, payload["dashboard"]["summary"]["current_rof"])
+
+    def test_editable_matrix_requires_at_least_one_entered_target(self):
+        app_state.clean = _clean_frame()
+        app_state.data_status = DataStatus.READY
+        response = self.client.post("/api/reports/analyze", data={
+            "targets_json": json.dumps([
+                {"name": "FIORELLA MATOS PACHECO", "year": 2026, "month": 1, "target": None},
+            ]),
+            "dimension": "executive",
+        })
+        self.assertEqual(400, response.status_code)
+        self.assertIn("al menos una meta mensual", response.json()["detail"])
 
     def test_target_history_upload_deduplicate_list_and_delete(self):
         first = self.client.post(

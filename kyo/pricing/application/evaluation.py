@@ -14,9 +14,20 @@ from typing import Any
 from kyo.pricing.application.acceptance import acceptance_probabilities
 from kyo import settings as config
 from kyo.pricing.application.benchmark import (
+    benchmark_details,
     benchmark_for,
     benchmark_source_for,
     client_band,
+)
+from kyo.shared.domain.fx import (
+    canonical_from_display,
+    client_rate_from_spread,
+    currency_code,
+    display_from_canonical,
+    is_divisa,
+    market_pair,
+    quote_amounts,
+    quote_convention,
 )
 from kyo.pricing.domain.constants import spread_candidates
 from kyo.pricing.domain.profile import (
@@ -131,16 +142,64 @@ def build_pricing_context(*, profiles, payload, model_results, acceptance_state,
 
 def _normalise_item(item: dict, context: PricingContext) -> dict:
     data = item if isinstance(item, dict) else {}
-    spread_value = data.get("proposedSpread") or data.get("spread") or 20.0
+    spread_value = data.get("proposedSpread")
+    if spread_value is None:
+        spread_value = data.get("spread")
+    if spread_value is None:
+        spread_value = 20.0
     amount_value = (data.get("amount") or data.get("volumeUSD")
                     or data.get("volumen_usd") or 100_000.0)
+    product = _text(data.get("product") or data.get("producto"), "Spot")
+    currency = currency_code(data.get("currency") or data.get("pair") or data.get("moneda"))
+    spread = _finite(spread_value, 20.0)
+    if spread < 0:
+        spread = 20.0
+    amount_usd = _finite(amount_value, 100_000.0, positive=True)
+    volume_div = _finite(data.get("volumeDIV") or data.get("volumen_div"), 0.0, positive=True)
+    basis = _text(data.get("volumeBasis"), "USD").upper()
+    desk_display = _finite(data.get("deskRate") or data.get("div_usd_tr"), 0.0, positive=True)
+    usd_pen = _finite(data.get("usdPenReference") or data.get("usd_pen_reference"), 0.0, positive=True)
+    divisa = is_divisa(currency, product)
+    fx_error = None
+    desk_canonical = canonical_from_display(desk_display, currency) if divisa else None
+    client_canonical = None
+    if divisa:
+        try:
+            client_canonical = client_rate_from_spread(
+                desk_canonical, spread, usd_pen, data.get("tipo"),
+            )
+            amounts = quote_amounts(
+                client_rate_canonical=client_canonical,
+                spread_bps=spread,
+                volume_usd=amount_usd,
+                volume_div=volume_div,
+                volume_basis=basis,
+            )
+            amount_usd = amounts["volume_usd"]
+            volume_div = amounts["volume_div"]
+            basis = amounts["volume_basis"]
+        except ValueError as exc:
+            fx_error = str(exc)
     return {
         "id": data.get("id"),
         "cu": canonical_cu(data.get("cu")),
-        "proposed_spread": _finite(spread_value, 20.0, positive=True),
-        "amount_usd": _finite(amount_value, 100_000.0, positive=True),
-        "product": _text(data.get("product") or data.get("producto"), "Spot"),
+        "proposed_spread": spread,
+        "amount_usd": amount_usd,
+        "volume_div": volume_div,
+        "volume_basis": basis if basis in {"USD", "DIV"} else "USD",
+        "product": product,
         "tipo": _text(data.get("tipo"), "N/A"),
+        "currency": currency,
+        "pair": market_pair(currency),
+        "quote_convention": quote_convention(currency),
+        "is_divisa": divisa,
+        "desk_rate": desk_display,
+        "desk_rate_canonical": desk_canonical,
+        "usd_pen_reference": usd_pen,
+        "desk_rate_source": _text(data.get("deskRateSource")),
+        "usd_pen_source": _text(data.get("usdPenSource")),
+        "client_rate_canonical": client_canonical,
+        "fx_error": fx_error,
         "market_context": _text(data.get("marketContext"), context.market_context),
         "client_profile": _normalise_profile(data.get("clientProfile")),
     }
@@ -151,7 +210,8 @@ def _offer_signature(item: dict, profile: dict) -> tuple:
     # la firma aunque el contrato minimo destaque CU/producto/monto/spread.
     return (
         item["cu"], item["proposed_spread"], item["amount_usd"],
-        item["product"], item["tipo"], item["market_context"],
+        item["volume_div"], item["volume_basis"], item["product"], item["tipo"],
+        item["currency"], item["desk_rate"], item["usd_pen_reference"], item["market_context"],
         _profile_fingerprint(profile),
     )
 
@@ -196,6 +256,20 @@ def _effective_benchmark(item: dict, profile: dict, context: PricingContext):
     escalon que gane. Antes se sumaba al lookup y a la cartera pero no a
     ``profile.median_spread``, de modo que ese escalon quedaba sin prima.
     """
+    if item.get("is_divisa"):
+        details = benchmark_details(
+            context.benchmark_index, item["cu"], item["amount_usd"],
+            currency=item["currency"], tipo=item["tipo"], product=item["product"],
+        )
+        effective = optional_finite(details.get("value"))
+        if effective is None or effective <= 0:
+            effective = 20.0
+            details = {**details, "source": "fallback_default", "insufficient": True,
+                       "data_sufficiency": "fallback", "confidence": "baja"}
+        # La prima disponible hoy está calibrada para USD/PEN. Aplicarla a un
+        # spread económico de divisas mezclaría unidades y queda deshabilitada.
+        return effective, None, None, effective, details.get("source"), details
+
     raw_rf = context.benchmarks_by_cu.get(item["cu"])
     rf = optional_finite(raw_rf)
     # La validez se decide sobre la salida cruda. Un cero, negativo o NaN no
@@ -215,11 +289,88 @@ def _effective_benchmark(item: dict, profile: dict, context: PricingContext):
     if conditioned is not None:
         effective = conditioned + context.volatility_premium
         source = benchmark_source_for(context.benchmark_index, item["cu"])
-        return effective, raw_rf, benchmark_arg, adjusted_portfolio, source
+        details = {
+            "source": source, "valid_operations": 0, "effective_n": None,
+            "confidence": "baja", "data_sufficiency": "fallback",
+            "insufficient": source in {"cartera", "fallback_default"}, "profile": {},
+        }
+        return effective, raw_rf, benchmark_arg, adjusted_portfolio, source, details
 
     effective = resolve_benchmark(profile, benchmark_arg, adjusted_portfolio)
     source = benchmark_source(benchmark_arg, profile, adjusted_portfolio)
-    return effective, raw_rf, benchmark_arg, adjusted_portfolio, source
+    details = {
+        "source": source, "valid_operations": 0, "effective_n": None,
+        "confidence": "baja", "data_sufficiency": "fallback",
+        "insufficient": source in {"cartera", "fallback_default"}, "profile": {},
+    }
+    return effective, raw_rf, benchmark_arg, adjusted_portfolio, source, details
+
+
+def _fx_quote_for_spread(item: dict, spread: float) -> dict:
+    if not item.get("is_divisa"):
+        return {}
+    if item.get("fx_error"):
+        return {"error": item["fx_error"]}
+    try:
+        client_canonical = client_rate_from_spread(
+            item["desk_rate_canonical"], spread,
+            item["usd_pen_reference"], item["tipo"],
+        )
+        amounts = quote_amounts(
+            client_rate_canonical=client_canonical,
+            spread_bps=spread,
+            volume_usd=item["amount_usd"],
+            volume_div=item["volume_div"],
+            volume_basis=item["volume_basis"],
+        )
+        return {
+            "clientRate": display_from_canonical(client_canonical, item["currency"]),
+            "clientRateCanonical": client_canonical,
+            "volumeUSD": amounts["volume_usd"],
+            "volumeDIV": amounts["volume_div"],
+            "volumeBasis": amounts["volume_basis"],
+            "rofPen": amounts["rof_pen"],
+        }
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+
+def _apply_fx_result(item: dict, result: dict, scenarios: list[dict], meta: dict) -> None:
+    if not item.get("is_divisa"):
+        return
+    proposed = _fx_quote_for_spread(item, item["proposed_spread"])
+    scenario_rates = {}
+    labels = {
+        "minimumChargeable": result.get("minimumChargeable", result.get("conservative")),
+        "recommended": result.get("recommended"),
+        "maximumChargeable": result.get("maximumChargeable", result.get("aggressive")),
+    }
+    for label, spread in labels.items():
+        scenario_rates[label] = _fx_quote_for_spread(item, float(spread))
+    for scenario in scenarios:
+        scenario.update(_fx_quote_for_spread(item, float(scenario.get("spread") or 0)))
+    result.update({
+        "currency": item["currency"],
+        "pair": item["pair"],
+        "quoteConvention": item["quote_convention"],
+        "deskRate": item["desk_rate"],
+        "usdPenReference": item["usd_pen_reference"],
+        "deskRateSource": item["desk_rate_source"],
+        "usdPenSource": item["usd_pen_source"],
+        "clientRate": proposed.get("clientRate"),
+        "volumeUSD": proposed.get("volumeUSD", item["amount_usd"]),
+        "volumeDIV": proposed.get("volumeDIV", item["volume_div"]),
+        "volumeBasis": proposed.get("volumeBasis", item["volume_basis"]),
+        "rofPen": proposed.get("rofPen"),
+        "fxError": proposed.get("error"),
+        "scenarioRates": scenario_rates,
+        "pricingSource": meta.get("source"),
+        "dataSufficiency": meta.get("data_sufficiency"),
+        "dataConfidence": meta.get("confidence"),
+        "validOperations": int(meta.get("valid_operations") or 0),
+        "effectiveOperations": meta.get("effective_n"),
+        "insufficientData": bool(meta.get("insufficient")),
+    })
 
 
 def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
@@ -241,21 +392,28 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
     for signature, (item, profile) in unique.items():
         cu = item["cu"]
         client = context.clients_by_cu.get(cu) or {}
-        benchmark, raw_rf, model_benchmark, portfolio, bench_source = _effective_benchmark(
+        benchmark, raw_rf, model_benchmark, portfolio, bench_source, benchmark_meta = _effective_benchmark(
             item, profile, context,
         )
+        if item.get("is_divisa") and benchmark_meta.get("profile"):
+            profile = _normalise_profile({**profile, **benchmark_meta["profile"], "cu": item["cu"]})
         offer = {
             "proposed_spread": item["proposed_spread"],
             "amount_usd": item["amount_usd"],
             "product": item["product"],
             "tipo": item["tipo"],
+            "currency": item["currency"],
+            "pair": item["pair"],
             "market_context": item["market_context"],
             "portfolio_median": portfolio,
             "client_at_risk": bool((client.get("activity") or {}).get("risk")),
             "months_since_last": (client.get("activity") or {}).get("monthsSinceLast"),
             "risk_reason": (client.get("activity") or {}).get("riskReason"),
         }
-        band = client_band(context.benchmark_index, cu, item["amount_usd"])
+        band = client_band(
+            context.benchmark_index, cu, item["amount_usd"],
+            currency=item["currency"], tipo=item["tipo"], product=item["product"],
+        )
         candidates = list(spread_candidates(profile, benchmark, band))
         pricing_floor = float(math.ceil(commercial_spread_floor(
             profile, benchmark, portfolio,
@@ -283,6 +441,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "model_benchmark": model_benchmark,
             "portfolio": portfolio,
             "benchmark_source": bench_source,
+            "benchmark_meta": benchmark_meta,
             "offer": offer,
             "candidates": candidates,
             "positions": probability_positions,
@@ -317,6 +476,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             row["client"], row["profile"], row["offer"], proposed_probability,
             recommendation, scenarios, row["benchmark"], recommended_probability,
         )
+        _apply_fx_result(row["item"], result, scenarios, row["benchmark_meta"])
         cu = row["item"]["cu"]
         profile_cu = canonical_cu(row["profile"].get("cu")) or cu
         evaluated[row["signature"]] = {
@@ -334,9 +494,16 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
             "acceptance_source": acceptance_source,
             "recommended_probability": recommended_probability,
             "client_data_points": {
-                "transactions": int(_finite(row["profile"].get("total_transactions"), 0.0)),
+                "transactions": int(
+                    row["benchmark_meta"].get("valid_operations")
+                    if row["item"].get("is_divisa")
+                    else _finite(row["profile"].get("total_transactions"), 0.0)
+                ),
                 "labeled_quotes": int(_finite(client_counts.get(profile_cu), 0.0)),
             },
+            "currency": row["item"]["currency"],
+            "pair": row["item"]["pair"],
+            "data_sufficiency": row["benchmark_meta"].get("data_sufficiency"),
         }
 
     output = []
@@ -347,7 +514,7 @@ def evaluate_pricing_items(items, context: PricingContext) -> list[dict]:
 
 def compact_result(evaluation: dict) -> dict:
     result = evaluation["result"]
-    return {
+    compact = {
         "id": evaluation.get("id"),
         "cu": evaluation.get("cu"),
         "conservative": result.get("conservative"),
@@ -366,6 +533,16 @@ def compact_result(evaluation: dict) -> dict:
         "benchmarkSource": evaluation.get("benchmark_source"),
         "acceptanceSource": evaluation.get("acceptance_source"),
     }
+    for key in (
+        "currency", "pair", "quoteConvention", "deskRate", "usdPenReference",
+        "deskRateSource", "usdPenSource",
+        "clientRate", "volumeUSD", "volumeDIV", "volumeBasis", "rofPen",
+        "scenarioRates", "pricingSource", "dataSufficiency", "dataConfidence",
+        "validOperations", "effectiveOperations", "insufficientData", "fxError",
+    ):
+        if key in result:
+            compact[key] = result.get(key)
+    return compact
 
 
 def frontend_result(client: dict, profile: dict, offer: dict, prob: float,

@@ -13,6 +13,7 @@ from kyo.forecasting.application.detailed_export import (
 )
 from kyo.forecasting.application.service import (
     FEATURES,
+    _dominant_channel,
     predict_featured_calendar,
     predict_featured_calendar_detailed,
     train_featured_models,
@@ -150,7 +151,7 @@ def test_export_calendar_is_a_single_detailed_sheet(tmp_path):
     ).abs().max() < 1e-12
 
 
-def test_data_tab_calendar_export_preserves_the_27_columns(tmp_path):
+def test_data_tab_calendar_export_preserves_the_28_columns(tmp_path):
     clean = _operations()
     model = train_featured_models(clean, incremental=False, persist=False)
     predictions = predict_featured_calendar_detailed(
@@ -163,11 +164,21 @@ def test_data_tab_calendar_export_preserves_the_27_columns(tmp_path):
     assert workbook.sheet_names == ["Calendario"]
     exported = pd.read_excel(output, sheet_name="Calendario")
     assert exported.columns.tolist() == APP_EXPORT_COLUMNS
-    assert len(APP_EXPORT_COLUMNS) == 27
+    assert len(APP_EXPORT_COLUMNS) == 28
+    assert APP_EXPORT_COLUMNS[4] == "canal"
     assert len(exported) == len(predictions)
     assert set(exported["clasificacion_50"]) <= {
         "Probable", "No probable"
     }
+
+
+def test_dominant_channel_breaks_ties_with_most_recent_operation():
+    group = pd.DataFrame({
+        "fecha_laboral": pd.to_datetime(["2026-06-01", "2026-06-02", "2026-07-01", "2026-07-03"]),
+        "canal": ["MD", "CE", "MD", "CE"],
+    }).sort_values("fecha_laboral")
+
+    assert _dominant_channel(group) == "CE"
 
 
 def test_data_tab_calendar_endpoint_reports_rows_and_range():

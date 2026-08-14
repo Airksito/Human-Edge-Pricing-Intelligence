@@ -16,21 +16,32 @@ function historyRowToFile(row) {
 const TX_SCHEMA_OPTIONS = [
   { value: "auto", label: "Auto" },
   { value: "banca_empresa", label: "Banca Empresa" },
-  { value: "banca_corpo", label: "Banca Corpo" },
+  { value: "banca_corpo", label: "Banca Corporativa" },
   { value: "banca_negocio", label: "Banca Negocio" },
-  { value: "banca_negocio_real_estate", label: "Real Estate" },
+  { value: "banca_negocio_real_estate", label: "Banca Inmobiliaria" },
   { value: "banca_institucional", label: "Banca Institucional" },
   { value: "empresa_corporativa", label: "Empresa / Corpo (genérico)" },
 ];
 
 const CONSOLIDATION_PORTFOLIOS = [
-  { value: "empresa", label: "Empresa" },
-  { value: "corpo", label: "Corpo" },
-  { value: "institucional", label: "Institucional" },
+  { value: "empresa", label: "Banca Empresa" },
+  { value: "corpo", label: "Banca Corporativa" },
+  { value: "institucional", label: "Banca Institucional" },
   { value: "vpc", label: "VPC" },
   { value: "banca_negocio", label: "Banca Negocio" },
-  { value: "real_estate", label: "Real Estate" },
+  { value: "real_estate", label: "Banca Inmobiliaria" },
   { value: "otra", label: "Otra" },
+];
+
+const CONSOLIDATION_CHANNELS = [
+  { value: "mesa", label: "Mesa de dinero" },
+  { value: "banca_negocio", label: "Banca negocio" },
+  { value: "electronico", label: "Electrónico / digital" },
+  { value: "agencia", label: "Tienda / agencia" },
+  { value: "telefonico", label: "Telefónico" },
+  { value: "otros", label: "Otros" },
+  { value: "sin_canal", label: "Sin canal" },
+  { value: "todos", label: "Todos" },
 ];
 
 const CALENDAR_IDENTITY_COLUMNS = ["fecha", "dia_semana", "cu", "nombre_cliente", "operacion_real", "direccion_esperada", "producto_esperado", "monto_estimado_usd"];
@@ -39,9 +50,9 @@ const CALENDAR_MODEL_COLUMNS = ["prob_logreg", "prob_gradient_boosting", "prob_e
 
 function inferPortfolioType(filename) {
   const name = String(filename || "").toLowerCase();
-  if (name.includes("real") && name.includes("estate")) return "real_estate";
+  if (name.includes("inmobiliaria") || (name.includes("real") && name.includes("estate"))) return "real_estate";
   if (name.includes("vpc")) return "vpc";
-  if (name.includes("corpo")) return "corpo";
+  if (name.includes("corpo") || name.includes("corporativa")) return "corpo";
   if (name.includes("negocio")) return "banca_negocio";
   if (name.includes("institucional")) return "institucional";
   if (name.includes("empresa")) return "empresa";
@@ -49,7 +60,7 @@ function inferPortfolioType(filename) {
 }
 
 function txSchemaLabel(schema) {
-  if (schema === "banca_negocio_real_estate") return "Real Estate";
+  if (schema === "banca_negocio_real_estate") return "Banca Inmobiliaria";
   if (schema === "banca_negocio") return "Banca Negocio";
   if (schema === "banca_empresa") return "Banca Empresa";
   if (schema === "banca_corpo") return "Banca Corpo";
@@ -83,6 +94,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
   const [modelTraining, setModelTraining] = useStateDS(false);
   const [uploadSchema, setUploadSchema] = useStateDS("auto");
   const [consolidationFiles, setConsolidationFiles] = useStateDS([]);
+  const [consolidationChannels, setConsolidationChannels] = useStateDS(["mesa"]);
   const [consolidationDragOver, setConsolidationDragOver] = useStateDS(false);
   const [consolidating, setConsolidating] = useStateDS(false);
   const [consolidationResult, setConsolidationResult] = useStateDS(null);
@@ -381,6 +393,18 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     setConsolidationResult(null);
   }, []);
 
+  const toggleConsolidationChannel = useCbDS((value) => {
+    setConsolidationChannels(previous => {
+      if (value === "todos") return ["todos"];
+      const base = previous.includes("todos") ? [] : previous;
+      const next = base.includes(value)
+        ? base.filter(channel => channel !== value)
+        : [...base, value];
+      return next.length ? next : ["mesa"];
+    });
+    setConsolidationResult(null);
+  }, []);
+
   const downloadConsolidated = useCbDS(async (activate = false) => {
     if (!consolidationFiles.length) return;
     setConsolidating(true);
@@ -394,6 +418,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
         form.append("portfolio_types", entry.portfolioType);
         form.append("schemas", entry.schema);
       });
+      consolidationChannels.forEach(channel => form.append("channels", channel));
       form.append("activate", activate ? "true" : "false");
       const response = await fetch("/api/data/consolidate", { method: "POST", body: form });
       if (!response.ok) {
@@ -452,7 +477,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
     } finally {
       setConsolidating(false);
     }
-  }, [consolidationFiles]);
+  }, [consolidationFiles, consolidationChannels]);
 
   const downloadCalendarModel = useCbDS(async () => {
     setCalendarExporting(true);
@@ -641,8 +666,8 @@ function DataSourcesView({ navigate, viewParams = {} }) {
             <div className="card" style={{ padding: 0, overflow: "hidden" }}>
               <div style={{ padding: "20px 22px", borderBottom: "1px solid var(--line)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
                 <div>
-                  <h2 style={{ margin: "0 0 4px", fontSize: 17, fontWeight: 850 }}>Detalles por cartera</h2>
-                  <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>Agrega los archivos, indica a qué cartera pertenecen y confirma el formato de cada detalle.</p>
+                  <h2 style={{ margin: "0 0 4px", fontSize: 17, fontWeight: 850 }}>Detalles por banca y canal</h2>
+                  <p style={{ margin: 0, fontSize: 12.5, color: "var(--muted)", lineHeight: 1.45 }}>Agrega los archivos, elige la banca de cada uno y define qué canales entran al procesamiento.</p>
                 </div>
                 <button onClick={() => consolidationFileRef.current?.click()} disabled={consolidationFiles.length >= 12 || consolidating} style={{ height: 38, padding: "0 14px", borderRadius: 9, display: "inline-flex", alignItems: "center", gap: 7, background: "var(--green-tint)", border: "1px solid var(--green-soft)", color: "var(--green-700)", fontSize: 12.5, fontWeight: 800, opacity: consolidationFiles.length >= 12 || consolidating ? .5 : 1 }}>
                   <Icon name="upload" size={15} strokeWidth={2.2} />Agregar archivos
@@ -658,6 +683,18 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                     event.target.value = "";
                   }}
                 />
+                <div style={{ flexBasis: "100%", display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", paddingTop: 3 }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 850, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".05em", marginRight: 3 }}>Canales a procesar</span>
+                  {CONSOLIDATION_CHANNELS.map(option => {
+                    const active = consolidationChannels.includes(option.value);
+                    return (
+                      <button key={option.value} type="button" onClick={() => toggleConsolidationChannel(option.value)} aria-pressed={active}
+                        style={{ height: 30, padding: "0 10px", borderRadius: 8, border: `1px solid ${active ? "var(--green)" : "var(--line)"}`, background: active ? "var(--green-soft)" : "var(--surface)", color: active ? "var(--green-700)" : "var(--muted)", fontSize: 11.5, fontWeight: 800 }}>
+                        {active ? "✓ " : ""}{option.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {consolidationFiles.length === 0 ? (
@@ -676,12 +713,12 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                     <Icon name="database" size={23} strokeWidth={1.8} />
                   </div>
                   <div style={{ fontSize: 14.5, fontWeight: 800, marginBottom: 5 }}>Arrastra todos los detalles de operaciones</div>
-                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Empresa, Corpo, VPC u otras carteras · Excel o CSV · hasta 12 archivos</div>
+                  <div style={{ fontSize: 12.5, color: "var(--muted)" }}>Empresa, Corporativa, Inmobiliaria, Negocio, Institucional o VPC · Excel o CSV · hasta 12 archivos</div>
                 </div>
               ) : (
                 <div>
                   {consolidationFiles.map((entry, index) => (
-                    <div key={entry.id} style={{ padding: "15px 20px", display: "grid", gridTemplateColumns: "minmax(190px, 1fr) 145px 175px 34px", gap: 10, alignItems: "end", borderBottom: index < consolidationFiles.length - 1 ? "1px solid var(--line-2)" : "none" }}>
+                    <div key={entry.id} style={{ padding: "15px 20px", display: "grid", gridTemplateColumns: "minmax(190px, 1fr) 185px 185px 34px", gap: 10, alignItems: "end", borderBottom: index < consolidationFiles.length - 1 ? "1px solid var(--line-2)" : "none" }}>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
                           <span style={{ width: 34, height: 34, borderRadius: 9, display: "grid", placeItems: "center", flexShrink: 0, background: "var(--surface-2)", color: "var(--green-700)" }}><Icon name="doc" size={16} strokeWidth={1.8} /></span>
@@ -692,7 +729,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                         </div>
                       </div>
                       <label style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                        <span style={{ fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Cartera</span>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>Banca / perfil</span>
                         <select value={entry.portfolioType} onChange={event => updateConsolidationFile(entry.id, { portfolioType: event.target.value })} style={{ height: 36, padding: "0 9px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--surface)", fontSize: 12, fontWeight: 700 }}>
                           {CONSOLIDATION_PORTFOLIOS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
@@ -714,7 +751,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               <div style={{ padding: "16px 20px", borderTop: "1px solid var(--line)", background: "var(--surface-2)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
                 <div style={{ fontSize: 12.5, color: "var(--muted)" }}>
                   {consolidationFiles.length
-                    ? `${consolidationFiles.length} archivo${consolidationFiles.length === 1 ? "" : "s"} listo${consolidationFiles.length === 1 ? "" : "s"} · cada perfil conserva su propia cartera`
+                    ? `${consolidationFiles.length} archivo${consolidationFiles.length === 1 ? "" : "s"} listo${consolidationFiles.length === 1 ? "" : "s"} · ${consolidationChannels.includes("todos") ? "todos los canales" : consolidationChannels.length + " canal" + (consolidationChannels.length === 1 ? "" : "es")} seleccionado${consolidationChannels.length === 1 ? "" : "s"}`
                     : "Agrega los detalles que quieras homologar o cargar por separado."}
                 </div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -740,7 +777,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                   <h2 style={{ margin: "0 0 4px", fontSize: 17, fontWeight: 850 }}>Export Calendar Model</h2>
                   <p style={{ margin: 0, fontSize: 12.6, color: "var(--muted)", lineHeight: 1.5 }}>Genera la matriz auditable con una fila por cada combinación cliente × fecha hábil, usando el detalle de operaciones activo.</p>
                 </div>
-                <span className="pill" style={{ background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 11, fontWeight: 850, flexShrink: 0 }}>27 columnas</span>
+                <span className="pill" style={{ background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 11, fontWeight: 850, flexShrink: 0 }}>28 columnas</span>
               </div>
 
               <div style={{ padding: "18px 22px" }}>
@@ -940,7 +977,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
                   "Lee cada Excel o CSV por separado.",
                   "Homologa encabezados y formatos.",
                   "Conserva solo operaciones de Canal = MD.",
-                  "Real Estate conserva su perfil propio y usa Grupo Económico como cliente principal.",
+                  "Banca Inmobiliaria conserva su perfil propio y usa Cliente / Proyecto cuando Grupo Económico está vacío o vale 0.",
                   "Agrega tipo_cartera y archivo_origen.",
                   "Elimina filas exactamente duplicadas.",
                   "Con VPC entrega Consolidado, Operaciones_Unificadas, VPC_Limpia y Resumen.",
@@ -1057,7 +1094,7 @@ function DataSourcesView({ navigate, viewParams = {} }) {
               <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Negocio
             </button>
             <button onClick={() => downloadTemplate("banca_negocio_real_estate")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
-              <Icon name="download" size={16} strokeWidth={2} />Plantilla Real Estate
+              <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Inmobiliaria
             </button>
             <button onClick={() => downloadTemplate("banca_institucional")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 700, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--line)", width: "100%", marginBottom: 8 }}>
               <Icon name="download" size={16} strokeWidth={2} />Plantilla Banca Institucional
