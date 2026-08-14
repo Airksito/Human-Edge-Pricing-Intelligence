@@ -1,18 +1,31 @@
-# Human Edge — dependencias
-fastapi>=0.111.0
-uvicorn[standard]>=0.29.0
-python-multipart>=0.0.9
+# Human Edge — dependencias de runtime.
+#
+# Cada linea lleva piso Y TECHO. Sin techo, pip resuelve siempre a lo mas nuevo
+# publicado: asi fue como `numpy>=1.26` paso a resolver a numpy 2.5 (que exige
+# Python >=3.12) y `pandas>=2.2` salto a pandas 3.x, dejando builds que antes
+# funcionaban sin poder resolver. El techo no congela el proyecto — sube cuando
+# alguien lo sube a proposito y corre los tests — pero impide que una version
+# publicada manana rompa una maquina que no ha cambiado nada.
+#
+# Las versiones EXACTAS con las que se construye el .exe estan en
+# docs/constraints-build.txt. build.py las aplica para que dos builds del mismo
+# commit produzcan lo mismo aunque pasen meses.
+#
+# La ventana native de escritorio es opcional y vive aparte, en
+# requirements-desktop.txt: arrastra pythonnet (necesita .NET) y proxy-tools
+# (que no publica wheel), y no hace falta para usar Human Edge.
 
-pandas>=2.2.0
-numpy>=1.26.0
-openpyxl>=3.1.2
-python-calamine>=0.2.0
+fastapi>=0.111,<1
+uvicorn[standard]>=0.29,<1
+python-multipart>=0.0.9,<0.1
 
-scikit-learn>=1.4.0
-joblib>=1.4.0
+pandas>=2.2,<4
+numpy>=1.26,<3
+openpyxl>=3.1.2,<4
+python-calamine>=0.2,<1
 
-httpx>=0.27.0
-requests>=2.31.0
+scikit-learn>=1.4,<2
+joblib>=1.4,<2
 
-# App de escritorio (ventana nativa WebView2 en Windows)
-pywebview>=5.0
+httpx>=0.27,<1
+requests>=2.31,<3

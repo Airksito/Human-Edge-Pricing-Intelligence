@@ -4,10 +4,22 @@ cd /d "%~dp0"
 REM Liberar el puerto 8502 si quedo un proceso colgado de un arranque anterior
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8502" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 
-REM Usar el "py launcher" si esta disponible: en algunos equipos "python" es el
-REM stub de Microsoft Store (no el interprete real) y "python -m venv" falla en
-REM silencio, dejando el entorno virtual a medio crear.
-where py >nul 2>&1 && (set "PYEXE=py") || (set "PYEXE=python")
+REM Elegir un Python del rango soportado (3.12-3.14), igual que docs\build.bat.
+REM No basta con "el primero que haya": numpy 2.5 y pandas 3 no publican ruedas
+REM para Windows en versiones anteriores, asi que con 3.10/3.11 pip retrocede
+REM entre decenas de combinaciones y la instalacion falla. Se prueba de la mas
+REM nueva a la mas vieja; no hay que desinstalar nada.
+set "PYEXE="
+for /l %%v in (14,-1,12) do (
+    if not defined PYEXE (
+        py -3.%%v -c "import sys" >nul 2>&1
+        if not errorlevel 1 set "PYEXE=py -3.%%v"
+    )
+)
+REM Sin launcher: caer al python del PATH y dejar que build/pip avisen si no sirve.
+if not defined PYEXE (
+    where py >nul 2>&1 && (set "PYEXE=py") || (set "PYEXE=python")
+)
 
 REM Redes corporativas (proxy con inspeccion SSL, ej. Netskope/Zscaler) rompen
 REM la descarga de paquetes porque su certificado raiz no esta en la lista de

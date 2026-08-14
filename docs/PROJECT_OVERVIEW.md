@@ -135,6 +135,12 @@ orden de carga de scripts: [`web/README.md`](../web/README.md).
 
 ## Cómo correrlo
 
+Requiere **Python 3.12–3.14 de 64 bits**. El piso no es arbitrario: numpy 2.5 y
+pandas 3 —las versiones sobre las que corre el proyecto— no publican ruedas para
+Windows en versiones anteriores, así que en 3.10/3.11 pip no puede resolver las
+dependencias. `run.bat` y `docs/build.bat` recorren las versiones instaladas y
+eligen una que sirva, sin que haya que desinstalar nada.
+
 ```bash
 uvicorn main:app --port 8502
 # abrir http://localhost:8502/HE.html
@@ -143,6 +149,26 @@ uvicorn main:app --port 8502
 En Windows, `run.bat` arranca el servidor (vía `launcher.py`) y abre el
 navegador automáticamente; maneja proxys corporativos y certificados SSL
 propios del entorno.
+
+La ventana nativa de escritorio (WebView2) es **opcional**: vive en
+`requirements-desktop.txt` y solo se usa con `HE_DESKTOP=1`. Se separó porque en
+Windows arrastra `pythonnet` (necesita .NET) y `proxy-tools` (sin wheel, hay que
+compilarlo), y su fallo detenía la construcción entera de una función que el
+modo por defecto ni usa. Sin ella, el ejecutable abre el navegador del sistema.
+
+### Construir el .exe
+
+```bat
+docs\build.bat              REM construcción normal
+docs\build.bat --skip-deps  REM sin tocar pip (red que bloquea PyPI)
+docs\build.bat --latest     REM ignora las versiones fijadas, instala lo último
+```
+
+Las versiones exactas con las que se empaqueta están en
+`docs/constraints-build.txt`, para que el mismo commit produzca el mismo
+ejecutable meses después. `tests/test_build_config.py` vigila que esa
+configuración no se desincronice (rangos con techo, pines dentro de rango, y el
+mismo rango de Python en `build.bat` y `build.py`).
 
 ## Mapa de documentación
 

@@ -4,6 +4,7 @@
 Construir con:   .venv\\Scripts\\pyinstaller docs\\HE.spec --noconfirm
 Salida:          dist\\HE\\HE.exe
 """
+import importlib.util
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -21,35 +22,37 @@ hiddenimports = []
 
 # Paquetes pesados o con extensiones nativas: recolectar TODO (módulos, datos
 # y binarios) para evitar imports faltantes en runtime.
-for pkg in ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
-            'webview', 'pythonnet', 'clr_loader',
-            'python_calamine', 'openpyxl', 'uvicorn']:
+REQUIRED_PKGS = ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
+                 'python_calamine', 'openpyxl', 'uvicorn']
+# Opcionales: solo existen si se instaló requirements-desktop.txt. Su ausencia
+# es normal y no debe ensuciar el log con avisos que parecen errores.
+OPTIONAL_PKGS = ['webview', 'pythonnet', 'clr_loader']
+
+for pkg in REQUIRED_PKGS + OPTIONAL_PKGS:
+    if pkg in OPTIONAL_PKGS and importlib.util.find_spec(pkg) is None:
+        print(f"[HE.spec] {pkg} no instalado (opcional): se omite")
+        continue
     try:
         d, b, h = collect_all(pkg)
         datas += d
         binaries += b
         hiddenimports += h
     except Exception as exc:           # noqa: BLE001
-        print(f"[HE.spec] aviso: collect_all({pkg}) falló: {exc}")
+        if pkg in OPTIONAL_PKGS:
+            print(f"[HE.spec] {pkg} no empaquetado (opcional): {exc}")
+        else:
+            raise SystemExit(
+                f"[HE.spec] ERROR: {pkg} es obligatorio y no se pudo recolectar: {exc}\n"
+                f"          Instala las dependencias:  build.bat  (sin --skip-deps)"
+            )
 
-# Submódulos que se importan dinámicamente.
+# Submódulos que se importan dinámicamente. `collect_submodules('kyo')` recorre
+# el paquete entero, así que un módulo nuevo entra solo: no hay lista a mano que
+# actualizar (la que había aquí quedaba desfasada en cada refactor y el fallo se
+# veía recién en runtime, como un ImportError dentro del .exe ya distribuido).
 hiddenimports += collect_submodules('uvicorn')
-hiddenimports += [
-    'main', 'kyo.bootstrap', 'kyo.settings',
-    'kyo.shared.application.state',
-    'kyo.shared.infrastructure.database',
-    'kyo.operations.application.orchestrator',
-    'kyo.operations.presentation.api',
-    'kyo.pricing.application.model',
-    'kyo.pricing.domain.service',
-    'kyo.pricing.presentation.api',
-    'kyo.quotes.infrastructure.repository',
-    'kyo.quotes.presentation.api',
-    'kyo.market.presentation.market_api',
-    'kyo.forecasting.application.service',
-    'kyo.forecasting.presentation.api',
-]
 hiddenimports += collect_submodules('kyo')
+hiddenimports += ['main', 'kyo.bootstrap', 'kyo.settings']
 hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(

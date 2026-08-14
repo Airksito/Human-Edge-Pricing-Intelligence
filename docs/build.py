@@ -44,7 +44,16 @@ STRATEGY_MEMO = VENV / ".he-pip-strategy"
 
 TOTAL_STEPS = 8
 KEEP_LOGS = 5
-MIN_PYTHON = (3, 10)
+
+# Rango soportado. El piso lo fija el set de dependencias, no un gusto: numpy
+# 2.5 (al que resuelve `numpy>=1.26`) exige Python >=3.12, asi que en 3.10/3.11
+# pip retrocede entre decenas de combinaciones numpy/pandas/scikit-learn y acaba
+# en ResolutionImpossible tras varios minutos. El techo lo fija pythonnet
+# (<3.15) y PyInstaller (<3.16).
+# ESTE es el rango que build.bat replica: si cambias uno, cambia el otro.
+MIN_PYTHON = (3, 12)
+MAX_PYTHON = (3, 14)
+CONSTRAINTS = None  # docs/constraints-build.txt, salvo con --latest
 
 # Carpetas que nunca se recorren al limpiar caches ni al medir el codigo fuente.
 SKIP_DIRS = {".venv", "venv", ".git", "node_modules", "dist", "build",
@@ -233,6 +242,7 @@ REQUIRED_INPUTS = [
     ("requirements.txt", "dependencias de runtime"),
     ("docs/HE.spec", "receta de PyInstaller"),
     ("docs/requirements-build.txt", "dependencias de construccion"),
+    ("docs/constraints-build.txt", "versiones exactas con las que se construye"),
     ("docs/he.ico", "icono del ejecutable"),
     ("web", "interfaz (se empaqueta dentro del exe)"),
     ("data/demo_operations.xlsx", "datos demo (se empaquetan dentro del exe)"),
@@ -245,8 +255,25 @@ def stage_preflight(rep: Reporter) -> None:
         raise BuildError(
             "Python %d.%d o superior es necesario (este es %d.%d)"
             % (MIN_PYTHON[0], MIN_PYTHON[1], *sys.version_info[:2]),
-            "Instala Python desde https://www.python.org/downloads/windows/\n"
-            "y marca 'Add python.exe to PATH' durante la instalacion.",
+            "Las dependencias actuales (numpy 2.5, pandas 3) no publican ruedas\n"
+            "para Python %d.%d en Windows, asi que pip no puede resolverlas.\n\n"
+            "Que hacer:\n"
+            "  1. Instala Python %d.%d desde https://www.python.org/downloads/windows/\n"
+            "     (elige 'Windows installer (64-bit)').\n"
+            "  2. Marca 'Add python.exe to PATH' durante la instalacion.\n"
+            "  3. Puedes dejar la version vieja instalada: build.bat elige sola la\n"
+            "     que sirve.\n"
+            "  4. Cierra esta ventana, abre una nueva y vuelve a correr build.bat."
+            % (*sys.version_info[:2], MIN_PYTHON[0], MIN_PYTHON[1]),
+        )
+    if sys.version_info[:2] > MAX_PYTHON:
+        raise BuildError(
+            "Python %d.%d es mas nuevo de lo que este proyecto soporta (hasta %d.%d)"
+            % (*sys.version_info[:2], MAX_PYTHON[0], MAX_PYTHON[1]),
+            "PyInstaller y pythonnet aun no publican soporte para esta version.\n\n"
+            "Que hacer: instala Python %d.%d (puedes tener varias a la vez;\n"
+            "build.bat elige sola la que sirve) y vuelve a lanzar."
+            % (MAX_PYTHON[0], MAX_PYTHON[1]),
         )
     if sys.maxsize <= 2 ** 32:
         raise BuildError(
@@ -471,11 +498,35 @@ def _diagnose_pip(output: str) -> str:
             "Que hacer: reintenta (a veces basta), o usa otra red. La descarga\n"
             "completa ronda los 300 MB."
         )
+    if "resolutionimpossible" in low or "conflicting dependencies" in low:
+        return (
+            "Causa: pip no encontro un conjunto de versiones que encaje entre si.\n"
+            "Casi siempre es la version de Python: numpy 2.5 y pandas 3 exigen\n"
+            "Python %d.%d o superior, y en versiones anteriores pip retrocede entre\n"
+            "decenas de combinaciones hasta rendirse.\n"
+            "Que hacer:\n"
+            "  1. Comprueba con que Python corrio (la linea 'Interprete:' arriba).\n"
+            "  2. Si es anterior a %d.%d, instala esa version y relanza build.bat:\n"
+            "     elige sola la que sirve entre las instaladas.\n"
+            "  3. Si ya usa la correcta, prueba  build.bat --latest  por si un pin\n"
+            "     de docs\\constraints-build.txt quedo viejo."
+            % (MIN_PYTHON[0], MIN_PYTHON[1], MIN_PYTHON[0], MIN_PYTHON[1])
+        )
     if "no matching distribution" in low or "could not find a version" in low:
         return (
             "Causa: PyPI no ofrece una version compatible con este Python.\n"
-            "Que hacer: revisa la version de Python (se necesita 3.10-3.12; en 3.13+\n"
-            "algunas ruedas de scikit-learn/scipy aun no existen para Windows)."
+            "Que hacer: se necesita Python %d.%d-%d.%d. Instala esa version y\n"
+            "relanza build.bat, que elige sola la que sirve entre las instaladas."
+            % (MIN_PYTHON[0], MIN_PYTHON[1], MAX_PYTHON[0], MAX_PYTHON[1])
+        )
+    if "pythonnet" in low or "clr_loader" in low or "proxy_tools" in low \
+            or "proxy-tools" in low:
+        return (
+            "Causa: fallo una dependencia de la ventana nativa (pywebview).\n"
+            "Que hacer: nada. Esa parte es OPCIONAL y ya no detiene la\n"
+            "construccion; el .exe abre el navegador del sistema, que es el modo\n"
+            "por defecto de Human Edge. Si ves este mensaje como error fatal, el\n"
+            "build es de una version anterior a esta separacion."
         )
     if "access is denied" in low or "winerror 5" in low or "permissionerror" in low:
         return (
@@ -507,6 +558,15 @@ def stage_dependencies(rep: Reporter, bundle: Path | None) -> None:
         "-r", str(ROOT / "requirements.txt"),
         "-r", str(DOCS / "requirements-build.txt"),
     ]
+    # Fijar las versiones exactas evita que pip retroceda entre decenas de
+    # combinaciones (lo que hacia el build lento y fragil) y que dos builds del
+    # mismo commit instalen cosas distintas con meses de diferencia.
+    if CONSTRAINTS is not None and CONSTRAINTS.exists():
+        base += ["--constraint", str(CONSTRAINTS)]
+        rep.info("Versiones fijadas por %s (usa --latest para ignorarlas)"
+                 % CONSTRAINTS.name)
+    else:
+        rep.warn("Sin fijar versiones: pip instalara lo mas nuevo publicado hoy.")
     strategies = _pip_strategies(bundle)
 
     # Probar primero la estrategia que funciono la vez pasada: en una red que
@@ -535,6 +595,7 @@ def stage_dependencies(rep: Reporter, bundle: Path | None) -> None:
             except OSError:
                 pass
             rep.ok("Dependencias instaladas (%s)" % name)
+            _install_optional_desktop(rep, extra)
             return
         rep.warn("Fallo con %s. Probando la siguiente forma de conectar..." % name)
 
@@ -544,6 +605,33 @@ def stage_dependencies(rep: Reporter, bundle: Path | None) -> None:
         + "\n\nUltimas lineas de pip:\n"
         + "\n".join("  " + ln for ln in last_output.splitlines()[-12:]),
     )
+
+
+def _install_optional_desktop(rep: Reporter, extra: list[str]) -> None:
+    """Ventana nativa (pywebview). Su fallo NO puede detener la construccion.
+
+    En Windows arrastra pythonnet (necesita .NET) y proxy-tools (sin wheel, hay
+    que compilarlo desde el sdist). Cualquiera de los dos falla en redes
+    corporativas, y antes eso mataba el build entero por una funcion opcional
+    que el modo por defecto ni usa: launcher._run_browser abre el navegador del
+    sistema con la stdlib.
+    """
+    req = ROOT / "requirements-desktop.txt"
+    if not req.exists():
+        return
+    cmd = [
+        str(VENV_PY), "-m", "pip", "install",
+        "--disable-pip-version-check", "--no-input",
+        "--timeout", "60", "--retries", "1",
+        "-r", str(req),
+    ] + extra
+    code, _ = stream(cmd, rep, label="ventana nativa (opcional)...",
+                     surface=_surface_pip)
+    if code == 0:
+        rep.ok("Ventana nativa disponible (pywebview)")
+    else:
+        rep.warn("No se instalo pywebview: el .exe abrira el navegador del sistema.")
+        rep.info("Es el modo por defecto de Human Edge; no se pierde ninguna pantalla.")
 
 
 def verify_toolchain(rep: Reporter) -> None:
@@ -919,7 +1007,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="vuelca toda la salida de pip y PyInstaller a la consola")
     parser.add_argument("--skip-deps", action="store_true",
                         help="no toca pip; usa el entorno virtual tal como esta")
+    parser.add_argument("--latest", action="store_true",
+                        help="ignora docs/constraints-build.txt e instala lo mas "
+                             "nuevo publicado (para probar versiones nuevas)")
     args = parser.parse_args(argv)
+
+    global CONSTRAINTS
+    CONSTRAINTS = None if args.latest else (DOCS / "constraints-build.txt")
 
     started = datetime.now()
     rep = Reporter(_rotate_logs(), args.verbose)

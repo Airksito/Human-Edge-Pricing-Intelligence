@@ -1,0 +1,18 @@
+# OPCIONAL — ventana nativa de escritorio (WebView2), solo con HE_DESKTOP=1.
+#
+# Human Edge NO necesita esto: por defecto levanta el servidor y abre el
+# navegador del sistema (launcher._run_browser usa `webbrowser`, de la stdlib).
+#
+# Se separo del set obligatorio porque en Windows arrastra dos dependencias
+# fragiles que rompian la construccion sin aportar nada al modo por defecto:
+#   - pythonnet   : necesita el runtime .NET instalado en la maquina.
+#   - proxy-tools : no publica wheel, asi que pip tiene que compilarlo desde el
+#                   sdist (falla si la red corporativa bloquea el sdist o si la
+#                   maquina no tiene herramientas de compilacion).
+#
+# Instalar solo si quieres la ventana embebida:
+#   .venv\Scripts\pip install -r requirements-desktop.txt
+# y luego arrancar con:
+#   set HE_DESKTOP=1 && .venv\Scripts\python launcher.py
+
+pywebview>=5,<7

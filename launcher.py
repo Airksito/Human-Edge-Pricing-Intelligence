@@ -168,7 +168,21 @@ def _run_browser() -> None:
 
 
 def _run_desktop() -> None:
-    """Modo ventana nativa (WebView2). Opcional: HE_DESKTOP=1."""
+    """Modo ventana nativa (WebView2). Opcional: HE_DESKTOP=1.
+
+    pywebview no forma parte de las dependencias obligatorias (ver
+    requirements-desktop.txt), así que puede no estar instalado. En ese caso se
+    cae al modo navegador en vez de morir: perder la ventana embebida no puede
+    dejar sin app a quien solo quería usar Human Edge.
+    """
+    try:
+        import webview  # noqa: F401
+    except ImportError:
+        print("Ventana nativa no disponible (falta pywebview): abriendo en el navegador.")
+        print("Para la ventana embebida:  pip install -r requirements-desktop.txt")
+        _run_browser()
+        return
+
     os.environ.setdefault(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
         '--proxy-server="direct://" --proxy-bypass-list="<-loopback>;localhost;127.0.0.1"',
