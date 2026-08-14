@@ -9,16 +9,22 @@ REM stub de Microsoft Store (no el interprete real) y "python -m venv" falla en
 REM silencio, dejando el entorno virtual a medio crear.
 where py >nul 2>&1 && (set "PYEXE=py") || (set "PYEXE=python")
 
+REM Redes corporativas (proxy con inspeccion SSL, ej. Netskope/Zscaler) rompen
+REM la descarga de paquetes porque su certificado raiz no esta en la lista de
+REM confianza de pip. En vez de desactivar la verificacion, generamos un bundle
+REM con los certificados raiz que Windows ya confia (incluido el del proxy) y
+REM se lo pasamos a pip.
+REM
+REM OJO: esta asignacion va FUERA del bloque "if (...)" a proposito. cmd expande
+REM las variables al leer el bloque entero, antes de ejecutarlo, asi que un
+REM "set" y su "%uso%" dentro del mismo bloque dejan la variable vacia y pip
+REM terminaba recibiendo --cert "".
+set "PIP_CERT=.venv\win_ca_bundle.pem"
+
 if not exist ".venv\Scripts\uvicorn.exe" (
     echo Creando entorno virtual...
     %PYEXE% -m venv .venv
 
-    REM Redes corporativas (proxy con inspeccion SSL, ej. Netskope/Zscaler) rompen
-    REM la descarga de paquetes porque su certificado raiz no esta en la lista de
-    REM confianza de pip. En vez de desactivar la verificacion, generamos un bundle
-    REM con los certificados raiz que Windows ya confia (incluido el del proxy) y
-    REM se lo pasamos a pip.
-    set "PIP_CERT=.venv\win_ca_bundle.pem"
     .venv\Scripts\python.exe -c "import ssl, pathlib; pathlib.Path(r'.venv\win_ca_bundle.pem').write_text(''.join(ssl.DER_cert_to_PEM_cert(c[0]) for c in ssl.enum_certificates('ROOT')))"
 
     echo Instalando dependencias...
