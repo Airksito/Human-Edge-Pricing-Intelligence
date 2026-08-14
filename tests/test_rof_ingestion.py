@@ -127,3 +127,65 @@ def test_avisa_cuando_la_columna_rof_existe_pero_no_trae_numeros():
     )
 
     assert any("ROF" in warning for warning in result.warnings), result.warnings
+
+
+def test_avisa_cuando_el_libro_no_trae_columna_rof():
+    """Sin columna ROF el margen se vacía en toda la app; debe decirlo."""
+    columns, row = _LAYOUTS["banca_institucional"]
+    columns = [c for i, c in enumerate(columns) if i != 6]
+    row = [v for i, v in enumerate(row) if i != 6]
+    frame = pd.DataFrame([row], columns=columns)
+
+    result = clean.normalize(
+        IngestResult(df=frame, filename="inst.xlsx", row_count=1),
+        schema_hint="banca_institucional",
+        selected_channels=["todos"],
+    )
+
+    assert "rof" not in result.df.columns
+    assert any("ROF" in warning for warning in result.warnings), result.warnings
+
+
+# --- El ROF ausente no puede viajar como cero ------------------------------
+
+def _clean_frame(schema: str, rof_value) -> pd.DataFrame:
+    columns, row = _LAYOUTS[schema]
+    row = list(row)
+    row[columns.index("ROF")] = rof_value
+    return clean.normalize(
+        IngestResult(df=pd.DataFrame([row], columns=columns),
+                     filename=f"{schema}.xlsx", row_count=1),
+        schema_hint=schema,
+        selected_channels=["todos"],
+    ).df
+
+
+@pytest.mark.parametrize("rof_value", ["", None])
+def test_el_rof_vacio_viaja_como_nulo_en_las_cotizaciones_del_perfil(rof_value):
+    """``S/ 0`` en el perfil se leía como margen cero real, no como sin dato."""
+    from kyo.operations.application.payload import _build_all_quotes
+
+    df = _clean_frame("banca_empresa", rof_value)
+    quotes = _build_all_quotes(df, {"0000000123": "CLI"})
+
+    assert quotes and quotes[0]["rofPen"] is None
+
+
+@pytest.mark.parametrize("rof_value", ["", None])
+def test_el_rof_vacio_viaja_como_nulo_en_api_operations(rof_value):
+    """Mismo contrato para el detalle paginado que consume Operaciones."""
+    from kyo.operations.presentation.api import _ops_from_df
+
+    operations = _ops_from_df(_clean_frame("banca_negocio", rof_value))
+
+    assert operations and operations[0]["rof"] is None
+
+
+def test_el_rof_del_libro_sigue_llegando_a_las_dos_vistas():
+    from kyo.operations.application.payload import _build_all_quotes
+    from kyo.operations.presentation.api import _ops_from_df
+
+    df = _clean_frame("banca_empresa", "S/ 1,116.00")
+
+    assert _build_all_quotes(df, {"0000000123": "CLI"})[0]["rofPen"] == pytest.approx(1116.0)
+    assert _ops_from_df(df)[0]["rof"] == pytest.approx(1116.0)

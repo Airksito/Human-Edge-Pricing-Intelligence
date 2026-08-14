@@ -316,6 +316,15 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
             warnings.append(f"Columnas canónicas duplicadas resueltas: {sorted(set(dropped))}")
         df = df.iloc[:, sorted(keep_idx)]
 
+    # El ROF no es obligatorio (el layout reducido histórico no lo trae), pero
+    # perderlo vacía el margen en todas las vistas. Antes desaparecía sin avisar.
+    if "rof" not in df.columns:
+        warnings.append(
+            "El libro no trae una columna ROF reconocible (ROF, ROF PEN, "
+            "UTILIDAD…): el margen en PEN quedará vacío en perfiles, "
+            "cotizaciones y Cotizador"
+        )
+
     required = {"fecha_laboral", "cu", "volumen_usd", "spread"}
     missing = [c for c in required if c not in df.columns]
     if not any(column in df.columns for column in CHANNEL_FIELDS):

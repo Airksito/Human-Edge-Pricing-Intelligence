@@ -1560,7 +1560,7 @@ function ClientPairOperations({ c, pair, limit = 8 }) {
         const spread = Number(q.spreadEconomic ?? q.spreadQuoted ?? q.spread);
         const volumeUsd = Number(q.volumeUSD ?? q.volumenUSD ?? q.volumen_usd ?? q.amountUsd);
         const volumeDiv = Number(q.volumeDIV ?? q.volumenDIV ?? q.volumen_div);
-        const rof = Number(q.rofPen ?? q.rof_pen ?? q.rof);
+        const rof = window.KYO.quoteRofPen(q);
         const meta = window.KYO.fx?.currency ? window.KYO.fx.currency(pair) : { currency: pair.split("/")[0] };
         return <div key={q.id || index} style={{ display: "grid", gridTemplateColumns: "105px 1fr 90px 120px 100px 80px", gap: 8, alignItems: "center", padding: "10px 11px", borderBottom: index < rows.length - 1 ? "1px solid var(--line-2)" : "none", fontSize: 11.5 }}>
           <span className="mono" style={{ color: "var(--muted)" }}>{fmt.date(q.fecha || q.date)}</span><strong>{q.product || q.producto || "Spot"} · {q.tipo || ""}</strong><span className="mono">{pair}</span><span className="mono" style={{ lineHeight: 1.3 }}>{Number.isFinite(volumeDiv) && volumeDiv > 0 && pair !== "USD/PEN" ? <>{clientCompactNative(volumeDiv, meta.currency)}<br /><small style={{ color: "var(--blue)", fontWeight: 750 }}>{Number.isFinite(volumeUsd) && volumeUsd > 0 ? fmt.usd(volumeUsd) + " USD" : "—"}</small></> : (Number.isFinite(volumeUsd) && volumeUsd > 0 ? fmt.usd(volumeUsd) + " USD" : "—")}</span><span className="mono" style={{ color: "var(--green-700)", fontWeight: 800 }}>{Number.isFinite(rof) ? fmt.sol(rof) : "—"}</span><span className="mono" style={{ fontWeight: 850 }}>{Number.isFinite(spread) && spread > 0 ? spread.toFixed(1) + " bps" : "—"}</span>

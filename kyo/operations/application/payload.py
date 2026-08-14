@@ -205,6 +205,17 @@ def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: i
         v = pd.to_numeric(df[name], errors="coerce").fillna(0.0).replace([np.inf, -np.inf], 0.0)
         return (v.round(nd) if nd is not None else v).astype(float).tolist()
 
+    def _num_opt(name, nd=None):
+        """Importe que puede faltar. Un ROF ausente o ilegible viaja como None,
+        no como 0.0: la UI necesita distinguir "el libro no trae ROF" (muestra
+        "—" y recalcula por la relación canónica) de "el margen fue cero"."""
+        if name not in df.columns:
+            return [None] * n
+        v = pd.to_numeric(df[name], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if nd is not None:
+            v = v.round(nd)
+        return [None if pd.isna(x) else float(x) for x in v]
+
     def _safe_float(v):
         try:
             f = float(v)
@@ -221,7 +232,7 @@ def _build_all_quotes(tx_features: pd.DataFrame, name_by_cu: dict, per_client: i
     prod, pair, tipo = _str("producto","Spot"), _str("moneda","USD/PEN"), _str("tipo_ope","Compra")
     vol, spread      = _num("volumen_usd"), _num("spread", 1)
     vol_div          = _num("volumen_div")
-    rof_pen          = _num("rof", 2)
+    rof_pen          = _num_opt("rof", 2)
     spread_source    = _num("spread_source", 2)
     currency         = _str("currency_code", "USD")
     convention       = _str("quote_convention", "pen_per_usd")

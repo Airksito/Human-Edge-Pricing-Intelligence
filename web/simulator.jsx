@@ -288,6 +288,7 @@ function simNormalizeOperation(q) {
 }
 
 function simQuoteRofPen(q) {
+  if (window.KYO.quoteRofPen) return window.KYO.quoteRofPen(q);
   const rawSaved = q && (q.rofPen ?? q.rof_pen ?? q.rof);
   const saved = Number(rawSaved);
   if (rawSaved !== null && rawSaved !== undefined && rawSaved !== "" && Number.isFinite(saved)) return saved;

@@ -1,8 +1,9 @@
 """Canal de atención: normalización compartida para los universos comerciales.
 
 La selección general del libro continúa usando Mesa de Dinero por defecto.
-El orquestador arma aparte el universo multimoneda: USD/PEN conserva esa
-selección y las Divisas distintas de USD/PEN usan exclusivamente canal OA.
+El orquestador arma aparte el universo multimoneda: conserva íntegra la
+selección del trader —incluidas sus Divisas— y le suma las Divisas del canal
+OA, que es la mesa operativa de esas filas en el detalle Empresa.
 Mantener la clasificación aquí evita comparar aliases incompatibles entre la
 limpieza, los filtros y la calibración de aceptación.
 """

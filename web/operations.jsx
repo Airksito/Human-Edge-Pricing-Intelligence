@@ -1,6 +1,11 @@
 // operations.jsx — Detalles de operaciones (raw Excel-like data table)
 const { useState: useStateOp, useMemo: useMemoOp, useEffect: useEffectOp, useRef: useRefOp } = React;
 
+/* ROF del libro; si la fila no lo trae, la relación canónica del proyecto. */
+function opRofPen(op) {
+  return window.KYO.quoteRofPen ? window.KYO.quoteRofPen(op) : (Number(op && op.rof) || null);
+}
+
 function OperationsView({ navigate, embedded, initialSearch }) {
   const store = window.KYO.dataStore;
   const isUploaded = store && store.mode === "uploaded";
@@ -262,7 +267,7 @@ function OperationsView({ navigate, embedded, initialSearch }) {
             <span className="mono" style={{ fontSize: 11, color: op.ticket && op.ticket !== "0" ? "var(--ink-2)" : "var(--muted-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{op.ticket && op.ticket !== "0" ? op.ticket : "—"}</span>
             <span style={{ fontSize: 12, color: "var(--muted)" }}>{op.trader}</span>
             {hierarchyColumns.map(item => <span key={item.key} style={{ fontSize: 11.5, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={op[item.key] || ""}>{op[item.key] || "—"}</span>)}
-            <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{op.rof ? fmt.sol(op.rof) : "—"}</span>
+            <span className="mono" style={{ fontSize: 11, color: "var(--green-700)", fontWeight: 600 }}>{opRofPen(op) != null ? fmt.sol(opRofPen(op)) : "—"}</span>
           </div>
         ))}
       </div>}

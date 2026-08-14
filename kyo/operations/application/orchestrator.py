@@ -11,27 +11,36 @@ import pandas as pd
 from kyo import settings as config
 from kyo.operations.application import ingest, clean, features, profile, payload
 from kyo.shared.application.state import app_state, DataStatus, ModelStatus
-from kyo.shared.domain.channel import channel_key
+from kyo.shared.domain.channel import channel_key, channel_matches_selection
 
 logger = logging.getLogger("kyo.pipeline")
 
 
-def _fx_commercial_scope(selected_df: pd.DataFrame, all_channels_df: pd.DataFrame) -> pd.DataFrame:
-    """Universo del cliente/cotizador: USD/PEN seleccionado + Divisas OA.
+def _fx_commercial_scope(
+    selected_df: pd.DataFrame,
+    all_channels_df: pd.DataFrame,
+    selected_channels: object = None,
+) -> pd.DataFrame:
+    """Universo del cliente/cotizador: lo seleccionado + Divisas OA.
 
-    OA es la mesa operativa de las filas ``DIVISAS`` del detalle Empresa. No se
-    mezclan CE, agencia u otros canales en los benchmarks de moneda extranjera.
+    OA es la mesa operativa de las filas ``DIVISAS`` del detalle Empresa, así
+    que se suma aunque el trader no lo haya seleccionado. Lo que el trader SÍ
+    seleccionó se conserva completo: recortarlo a USD/PEN borraba del perfil
+    —ROF, cotizaciones y actividad— cada divisa operada por Mesa, y dejaba sin
+    historial a los clientes que solo operan divisas.
     """
     selected = selected_df.copy() if selected_df is not None else pd.DataFrame()
     full = all_channels_df.copy() if all_channels_df is not None else pd.DataFrame()
     if len(full) == 0 or "moneda" not in full.columns:
         return selected
-    selected_pair = selected["moneda"].fillna("USD/PEN").astype(str).str.strip().str.upper() if "moneda" in selected.columns else pd.Series("USD/PEN", index=selected.index)
-    usd_pen = selected[selected_pair == "USD/PEN"]
+    # Con OA ya dentro de la selección, `selected` es el universo completo y
+    # volver a agregarlo duplicaría cada operación en divisas.
+    if channel_matches_selection("OA", selected_channels):
+        return selected
     full_pair = full["moneda"].fillna("USD/PEN").astype(str).str.strip().str.upper()
     oa = full["canal"].apply(channel_key).eq("OA") if "canal" in full.columns else pd.Series(False, index=full.index)
     divisas_oa = full[(full_pair != "USD/PEN") & oa]
-    return pd.concat([usd_pen, divisas_oa], ignore_index=True, sort=False)
+    return pd.concat([selected, divisas_oa], ignore_index=True, sort=False)
 
 
 def run_upload(
@@ -117,10 +126,12 @@ def _fast_phase(
         f"[pipeline] report clean {time.perf_counter()-t1:.2f}s "
         f"rows={report_cl.row_count} channels=all"
     )
-    fx_commercial = _fx_commercial_scope(cl.df, report_cl.df)
+    fx_commercial = _fx_commercial_scope(
+        cl.df, report_cl.df, selected_channels=selected_channels
+    )
     logger.info(
         f"[pipeline] client FX scope rows={len(fx_commercial)} "
-        "usdpen=selected divisas=OA"
+        "canales=seleccionados+divisas OA"
     )
 
     t1 = time.perf_counter()

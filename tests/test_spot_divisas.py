@@ -196,7 +196,13 @@ def test_benchmark_segmenta_cliente_moneda_flujo_y_hace_fallback():
     assert fallback["insufficient"]
 
 
-def test_universo_fx_conserva_usdpen_seleccionado_y_solo_divisas_oa():
+def test_universo_fx_conserva_lo_seleccionado_y_agrega_divisas_oa():
+    """Las divisas del canal seleccionado son del cliente y deben quedarse.
+
+    Recortar la selección a USD/PEN borraba del perfil el ROF, las cotizaciones
+    y la actividad de cada divisa operada por Mesa, y dejaba sin historial a los
+    clientes que solo operan divisas. OA se suma porque no está seleccionado.
+    """
     selected = pd.DataFrame([
         {"cu": "A", "moneda": "USD/PEN", "canal": "Mesa de dinero", "ticket": "usd-md"},
         {"cu": "A", "moneda": "EUR/USD", "canal": "Mesa de dinero", "ticket": "eur-md"},
@@ -207,10 +213,23 @@ def test_universo_fx_conserva_usdpen_seleccionado_y_solo_divisas_oa():
         {"cu": "A", "moneda": "GBP/USD", "canal": "CE", "ticket": "gbp-ce"},
     ])
 
-    result = _fx_commercial_scope(selected, all_channels)
+    result = _fx_commercial_scope(selected, all_channels, selected_channels={"mesa"})
+
+    assert result["ticket"].tolist() == ["usd-md", "eur-md", "eur-oa"]
+    assert result["moneda"].tolist() == ["USD/PEN", "EUR/USD", "EUR/USD"]
+
+
+def test_universo_fx_no_duplica_divisas_cuando_oa_ya_esta_seleccionado():
+    """Con OA dentro de la selección, ``selected`` ya es el universo completo."""
+    selected = pd.DataFrame([
+        {"cu": "A", "moneda": "USD/PEN", "canal": "Mesa de dinero", "ticket": "usd-md"},
+        {"cu": "A", "moneda": "EUR/USD", "canal": "OA", "ticket": "eur-oa"},
+    ])
+    all_channels = selected.copy()
+
+    result = _fx_commercial_scope(selected, all_channels, selected_channels={"todos"})
 
     assert result["ticket"].tolist() == ["usd-md", "eur-oa"]
-    assert result["moneda"].tolist() == ["USD/PEN", "EUR/USD"]
 
 
 def test_api_operations_puede_recuperar_divisas_oa_sin_mezclar_canales():

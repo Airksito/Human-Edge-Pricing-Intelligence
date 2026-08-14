@@ -72,17 +72,29 @@ COLUMN_MAP: dict[str, str] = {
     # (ROF_PEN = volumen_usd × spread / 10.000). Cada banca lo rotula distinto
     # en su export, así que se aceptan las variantes conocidas: perderlo vacía
     # el margen en perfiles, cotizaciones y Cotizador sin que nada avise.
+    # ``_column_key`` no toca guiones, guiones bajos ni puntos, así que las
+    # variantes con separador se listan una a una.
     "rof": "rof",
     "rof pen": "rof",
+    "rof_pen": "rof",
+    "rof-pen": "rof",
     "rof (pen)": "rof",
     "rof s/": "rof",
+    "rof s/.": "rof",
     "rof (s/)": "rof",
+    "rof (s/.)": "rof",
     "rof soles": "rof",
+    "rof en soles": "rof",
     "rof total": "rof",
     "r.o.f.": "rof",
+    "r.o.f": "rof",
     "utilidad": "rof",
     "utilidad pen": "rof",
+    "utilidad_pen": "rof",
     "utilidad (pen)": "rof",
+    "utilidad s/": "rof",
+    "utilidad soles": "rof",
+    "utilidad total": "rof",
     "flag": "flag",
 }
 

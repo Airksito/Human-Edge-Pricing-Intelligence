@@ -1992,6 +1992,20 @@
     return "Pendiente";
   }
 
+  /* ROF PEN de una fila (operación del libro o cotización guardada). El valor
+     del libro manda; si no vino —columna ausente, celda vacía, cotización
+     capturada sin ROF— se reconstruye con la relación canónica del proyecto
+     (ROF_PEN = volumen_usd × spread / 10.000) en vez de mostrar S/ 0. */
+  function quoteRofPen(row) {
+    const raw = row && (row.rofPen ?? row.rof_pen ?? row.rof);
+    const saved = Number(raw);
+    if (raw !== null && raw !== undefined && raw !== "" && Number.isFinite(saved)) return saved;
+    const volume = Number(row && (row.volumeUSD ?? row.volumenUSD ?? row.volumen_usd ?? row.amountUsd ?? row.amount_usd));
+    const spread = Number(row && (row.spreadEconomic ?? row.spreadQuoted ?? row.spread ?? row.finalSpread));
+    if (!Number.isFinite(volume) || volume <= 0 || !Number.isFinite(spread) || spread <= 0) return null;
+    return volume * spread / 10000;
+  }
+
   function agendaCanonicalDirection(value) {
     const normalized = String(value == null ? "" : value).trim().toLowerCase().replace(/[\s_\-/]+/g, " ");
     const compact = normalized.replace(/\s/g, "");
@@ -2145,7 +2159,7 @@
     saveUserProfile, hasUserProfile, logoutUser, initials, agendaOwner,
     canonicalBankProfileName,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
-    dbQuoteToClientQuote, syncClientQuotes, quoteStatus,
+    dbQuoteToClientQuote, syncClientQuotes, quoteStatus, quoteRofPen,
     clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,

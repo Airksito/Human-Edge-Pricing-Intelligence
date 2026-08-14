@@ -15,7 +15,7 @@ function AccountView({ navigate, viewParams = {} }) {
     const acceptedQuotes = quotes.filter(q => /acept/i.test(q.status || q.estado || "")).length;
     const acceptanceRate = quotes.length ? Math.round((acceptedQuotes / Math.max(quotes.length, 1)) * 100) : Math.round(assigned.reduce((s, c) => s + (c.stats?.acceptanceRate || 0), 0) / Math.max(assigned.length, 1));
     const avgSpread = assigned.length ? +(assigned.reduce((s, c) => s + (c.stats?.avgAcceptedSpread || c.stats?.medianAccepted || 0), 0) / assigned.length).toFixed(1) : 0;
-    const revenue = operations.reduce((sum, op) => sum + (Number(op.rofPen ?? op.rof ?? 0) || 0), 0);
+    const revenue = operations.reduce((sum, op) => sum + (Number(window.KYO.quoteRofPen(op)) || 0), 0);
     return {
       totalQuotes,
       acceptedQuotes,

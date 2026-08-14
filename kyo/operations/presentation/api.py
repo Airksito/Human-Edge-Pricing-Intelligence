@@ -621,6 +621,15 @@ def _ops_from_df(df) -> list:
             return [0.0] * n
         return pd.to_numeric(df[col], errors="coerce").fillna(0.0).round(2).tolist()
 
+    def _f_opt(col):
+        """Importe que puede faltar. Rellenar el ROF con 0.0 hacía que un libro
+        sin columna ROF —o con la celda vacía— mostrara "S/ 0" en Operaciones,
+        en el perfil y en Últimas cotizaciones como si el margen fuera cero."""
+        if col not in df.columns:
+            return [None] * n
+        values = pd.to_numeric(df[col], errors="coerce").round(2)
+        return [None if pd.isna(value) else float(value) for value in values]
+
     def _s_first(cols, d=""):
         """First non-empty value across a list of candidate columns, per row.
         Las cuatro bancas ya normalizan trader; cartera y ejecutivo quedan
@@ -688,7 +697,7 @@ def _ops_from_df(df) -> list:
     desk_rate_list = _f4("desk_rate_display") if "desk_rate_display" in df.columns else [0.0] * n
     client_rate_list = _f4("client_rate_display") if "client_rate_display" in df.columns else [0.0] * n
     usd_pen_list = [tc_tr[i] if tc_tr[i] else tc_mkt[i] for i in range(n)]
-    rof_list     = _f("rof") if "rof" in df.columns else [0.0] * n
+    rof_list     = _f_opt("rof")
     hierarchy = {
         column: _s(column, "")
         for column in (
