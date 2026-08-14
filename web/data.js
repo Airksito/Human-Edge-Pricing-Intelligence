@@ -1955,17 +1955,18 @@
       fetchOptions.headers = { "Content-Type": "application/json" };
       fetchOptions.body = JSON.stringify(options.body);
     }
+    const label = options.label || "Agenda";
     const response = await fetch(path, fetchOptions);
     let data;
     try { data = await response.json(); }
-    catch (_) { throw new Error("La Agenda devolvió una respuesta inválida."); }
+    catch (_) { throw new Error("La " + label + " devolvió una respuesta inválida."); }
     if (!response.ok || !data || typeof data !== "object" || Array.isArray(data) || data.ok !== true) {
       const detail = data && (data.detail || data.error);
       const message = typeof detail === "string"
         ? detail
         : Array.isArray(detail) && detail.length
           ? detail.map(entry => entry?.msg || String(entry)).join(" · ")
-          : "No se pudo completar la operación de Agenda.";
+          : "No se pudo completar la operación de " + label + ".";
       throw new Error(message);
     }
     return data;
@@ -1974,6 +1975,44 @@
   function agendaMutationDone(detail) {
     window.dispatchEvent(new CustomEvent("kyo:agenda-updated", { detail: detail || {} }));
     return detail;
+  }
+
+  /* ---- Checklist de seguimiento del Calendario ----
+     Marca por cliente y día a quién ya contactó / cotizó el trader. Vive en
+     SQLite scopeado por el mismo profileId estable que la Agenda (agendaOwner),
+     no en localStorage: la mesa necesita que sobreviva a recargar el libro.
+     Se emite un evento propio y no `kyo:agenda-updated` porque ese dispara un
+     refetch completo de compromisos en el Calendario. */
+  function followupKey(date, cu) {
+    return String(date || "").slice(0, 10) + ":" + String(cu == null ? "" : cu);
+  }
+
+  async function loadClientFollowups(filters = {}) {
+    const query = agendaQuery({
+      ownerId: agendaOwnerId(filters.ownerId),
+      dateFrom: filters.dateFrom,
+      dateTo: filters.dateTo,
+    });
+    const data = await agendaJsonRequest("/api/clients/followups" + query, {
+      signal: filters.signal, label: "lista de seguimiento",
+    });
+    const byKey = {};
+    (Array.isArray(data.followups) ? data.followups : []).forEach(item => {
+      byKey[followupKey(item.date, item.cu)] = item;
+    });
+    return { items: data.followups || [], byKey };
+  }
+
+  async function setClientFollowup(followup = {}, options = {}) {
+    const body = { ownerId: agendaOwnerId(followup.ownerId), cu: String(followup.cu || ""), date: String(followup.date || "").slice(0, 10) };
+    // Sólo viajan las casillas que el trader tocó: el backend conserva la otra.
+    if (followup.contacted !== undefined) body.contacted = !!followup.contacted;
+    if (followup.quoted !== undefined) body.quoted = !!followup.quoted;
+    const data = await agendaJsonRequest("/api/clients/followups", {
+      method: "POST", body, signal: options.signal, label: "lista de seguimiento",
+    });
+    window.dispatchEvent(new CustomEvent("kyo:followups-updated", { detail: data.followup || {} }));
+    return data.followup;
   }
 
   /* Estado comercial binario. Una operación del detalle fue concretada y por
@@ -2160,6 +2199,7 @@
     canonicalBankProfileName,
     getVisibleClients, getVisibleOperations, getVisibleQuotes,
     dbQuoteToClientQuote, syncClientQuotes, quoteStatus, quoteRofPen,
+    loadClientFollowups, setClientFollowup, followupKey,
     clearEngineCaches,
     refreshTradeSense, getVisibleTradeSenseLeads,
     togglePinnedClient, isClientPinned, currentTraderName, currentPortfolioName, getPortfolioOptions, setActivePortfolio,

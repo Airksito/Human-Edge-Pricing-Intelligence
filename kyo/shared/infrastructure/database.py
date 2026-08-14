@@ -181,6 +181,21 @@ MIGRATIONS = [
       contact_id TEXT, contact_name TEXT, actor_name TEXT,
       FOREIGN KEY(item_id) REFERENCES agenda_items(id) ON DELETE CASCADE)""",
     "CREATE INDEX IF NOT EXISTS idx_agenda_interactions_item ON agenda_interactions(item_id, occurred_at DESC)",
+    # Checklist del Calendario: a quien ya contacto/cotizo el trader ESE dia.
+    # Entidad propia y no una interaccion de agenda porque una interaccion exige
+    # un compromiso padre, y aqui la fila del calendario es un pronostico sin id.
+    # La llave (owner_id, cu, fecha) es la misma identidad que ya usa la UI.
+    # `contacted`/`quoted` admiten NULL a proposito: NULL en `quoted` significa
+    # "usa la evidencia de la tabla quotes"; 0/1 es una decision explicita del
+    # trader que vence a esa evidencia en ambos sentidos.
+    """CREATE TABLE IF NOT EXISTS client_followups (
+      owner_id TEXT NOT NULL, cu TEXT NOT NULL, followup_date TEXT NOT NULL,
+      contacted INTEGER, quoted INTEGER, updated_at TEXT NOT NULL,
+      PRIMARY KEY (owner_id, cu, followup_date))""",
+    "CREATE INDEX IF NOT EXISTS idx_client_followups_owner_date ON client_followups(owner_id, followup_date)",
+    # La evidencia automatica de "cotizado" barre `quotes` por rango de fecha y
+    # hasta ahora el unico indice era por CU.
+    "CREATE INDEX IF NOT EXISTS idx_quotes_fecha ON quotes(fecha)",
 ]
 
 

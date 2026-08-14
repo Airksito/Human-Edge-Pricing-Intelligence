@@ -90,6 +90,16 @@ cartera para que el trader sepa a quién llamar primero.
   reproducible.
 - Es, de los tres pilares, el que la mesa adoptó más rápido en el uso
   diario.
+- **Checklist de seguimiento**: cada fila lleva dos casillas —Contactado y
+  Cotizado— por cliente **y día**, para cerrar la otra mitad de la pregunta:
+  ya sé a quién llamar primero, ¿a quién ya llamé? Se persisten en
+  `client_followups` por `profileId` del trader (el mismo de Agenda), así
+  que sobreviven a recargar el libro y a limpiar el navegador. "Cotizado" se
+  deriva solo de una cotización guardada en `quotes` ese día; el trader puede
+  forzarla o quitarla y su decisión vence al automático. La celda de cada día
+  y el KPI muestran el avance (`3/8 contactados`).
+  Salvedad: `quotes` no está scopeada por trader, así que esa evidencia
+  automática es de la instalación, no del perfil.
 - Documentación completa: [`FORECASTING_CALENDARIO_GUIA.md`](FORECASTING_CALENDARIO_GUIA.md).
 
 ### Reporte FX — cierre del ciclo

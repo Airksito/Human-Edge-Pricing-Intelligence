@@ -217,7 +217,9 @@ class HashRouterWiringTest(unittest.TestCase):
     def test_calendar_channel_column_and_he_comparison_charts_are_wired(self):
         self.assertIn('{ id: "canal", label: "Canal" }', CALENDAR)
         self.assertIn('"moneda", "amountUsd", "pricingResult", "historicalSpread", "probability"', CALENDAR)
-        self.assertIn('"kyo_calendar_columns_v4:"', CALENDAR)
+        # v5: la columna Seguimiento entro a los principales y quien ya tenia
+        # columnas guardadas no la veria sin subir la version de la llave.
+        self.assertIn('"kyo_calendar_columns_v5:"', CALENDAR)
         self.assertIn('metric="rofPen"', SIMULATOR)
         self.assertIn('title="ROF mensual"', SIMULATOR)
         self.assertIn('gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))"', SIMULATOR)

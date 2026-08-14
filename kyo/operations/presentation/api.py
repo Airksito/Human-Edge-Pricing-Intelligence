@@ -6,7 +6,7 @@ import math
 import re
 from datetime import datetime
 from fastapi.concurrency import run_in_threadpool
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile, File, Form
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, UploadFile, File, Form
 from fastapi.responses import Response
 
 from kyo.shared.application.state import app_state, DataStatus
@@ -15,6 +15,7 @@ from kyo.operations.application.orchestrator import run_upload, restore_last_upl
 from kyo.shared.infrastructure.database import connection_scope
 from kyo.shared.infrastructure import upload_history_repository as history_db
 from kyo.clients.infrastructure import overrides_repository as overrides_db
+from kyo.clients.infrastructure import followups_repository as followups_db
 from kyo import settings as config
 from kyo.operations.domain import catalog
 from kyo.pricing.application.benchmark import (
@@ -370,6 +371,57 @@ async def client_override(request: Request):
     except Exception:
         pass
     return {"ok": True, "override": saved}
+
+
+@router.get("/api/clients/followups")
+async def list_client_followups(
+    ownerId: str = Query(..., min_length=1),
+    dateFrom: str = Query(...),
+    dateTo: str = Query(...),
+):
+    """Checklist del Calendario para un rango de días.
+
+    Devuelve el estado efectivo por cliente y día: ``quoted`` ya resuelve la
+    precedencia entre la decisión manual del trader y la evidencia automática de
+    la tabla ``quotes``, que viaja aparte como ``quotedAuto``.
+    """
+    date_from = followups_db.clean_day(dateFrom)
+    date_to = followups_db.clean_day(dateTo)
+    if not date_from or not date_to:
+        raise HTTPException(400, "dateFrom y dateTo deben ser fechas YYYY-MM-DD")
+    if date_from > date_to:
+        raise HTTPException(400, "dateFrom no puede ser posterior a dateTo")
+    with connection_scope() as conn:
+        followups = followups_db.range_state(conn, ownerId, date_from, date_to)
+    return {"ok": True, "followups": followups, "total": len(followups)}
+
+
+@router.post("/api/clients/followups")
+async def save_client_followup(request: Request):
+    """Marca/desmarca un cliente en el checklist de un día.
+
+    Sólo se escriben las casillas presentes en el cuerpo: marcar "contactado" no
+    puede borrar un "cotizado" que el trader ya forzó a mano.
+    """
+    data = await request.json()
+    owner_id = str(data.get("ownerId") or "").strip()
+    cu = str(data.get("cu") or "").strip()
+    day = followups_db.clean_day(data.get("date"))
+    if not owner_id:
+        raise HTTPException(400, "ownerId required")
+    if not cu:
+        raise HTTPException(400, "cu required")
+    if not day:
+        raise HTTPException(400, "date debe ser una fecha YYYY-MM-DD")
+    changes = {field: data[field] for field in followups_db.FIELDS if field in data}
+    if not changes:
+        raise HTTPException(400, "Envia al menos una casilla: contacted o quoted")
+
+    with connection_scope() as conn:
+        followups_db.upsert(conn, owner_id, cu, day, changes)
+        state = followups_db.range_state(conn, owner_id, day, day)
+    saved = next((item for item in state if item["cu"] == cu), None)
+    return {"ok": True, "followup": saved}
 
 
 @router.post("/api/clients/profile-export")

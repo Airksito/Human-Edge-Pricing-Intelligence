@@ -22,6 +22,7 @@ const CAL_DEFAULT_FILTERS = {
   segment: "all",
   risk: "all",
   recurrence: "all",
+  seguimiento: "all",
   volumeMin: "",
   volumeMax: "",
   spreadMin: "",
@@ -43,6 +44,7 @@ const CAL_COLUMNS = {
     { id: "date", label: "Fecha" },
     { id: "weekday", label: "Dia" },
     { id: "name", label: "Cliente" },
+    { id: "seguimiento", label: "Seguimiento" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
     { id: "grupoEconomico", label: "Grupo Económico" },
@@ -61,6 +63,7 @@ const CAL_COLUMNS = {
     { id: "date", label: "Fecha" },
     { id: "weekday", label: "Dia" },
     { id: "name", label: "Cliente" },
+    { id: "seguimiento", label: "Seguimiento" },
     { id: "cu", label: "CU" },
     { id: "ejecutivo", label: "Ejecutivo" },
     { id: "grupoEconomico", label: "Grupo Económico" },
@@ -77,11 +80,12 @@ const CAL_COLUMNS = {
   ],
 };
 
-const CAL_PRIMARY_COLUMNS = ["date", "name", "direction", "moneda", "amountUsd", "pricingResult", "historicalSpread", "probability"];
+const CAL_PRIMARY_COLUMNS = ["date", "name", "seguimiento", "direction", "moneda", "amountUsd", "pricingResult", "historicalSpread", "probability"];
 const CAL_COLUMN_WIDTHS = {
   date: 72,
   weekday: 92,
   name: 170,
+  seguimiento: 132,
   cu: 118,
   ejecutivo: 150,
   grupoEconomico: 160,
@@ -107,7 +111,7 @@ function calDefaultVisibleColumns() {
 function calColumnsStorageKey() {
   const profile = String(window.KYO?.user?.team || window.KYO?.user?.desk || "general")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_");
-  return "kyo_calendar_columns_v4:" + (profile || "general");
+  return "kyo_calendar_columns_v5:" + (profile || "general");
 }
 
 function calStoredVisibleColumns() {
@@ -192,6 +196,47 @@ function calAgendaByClientDate(items) {
     if (date && cu) (grouped[date + ":" + cu] = grouped[date + ":" + cu] || []).push(item);
   });
   return grouped;
+}
+
+/* ---- Checklist de seguimiento (contactado / cotizado) ----
+   Misma identidad `fecha:cu` que ya usan el dedupe de filas y el cruce con la
+   Agenda: la fila del pronóstico se deriva en cada request y no tiene id. */
+function calFollowupKey(date, cu) {
+  return String(date || "").slice(0, 10) + ":" + String(cu == null ? "" : cu);
+}
+
+/* Estado efectivo de una fila. `quoted` manual vence a la evidencia automática
+   de la tabla `quotes` en ambos sentidos; sin marca manual, manda el automático. */
+function calFollowupState(row) {
+  const followup = (row && row.followup) || {};
+  const auto = !!followup.quotedAuto;
+  const contacted = !!followup.contacted;
+  const quoted = followup.quoted == null ? auto : !!followup.quoted;
+  const label = quoted ? "Cotizado" : contacted ? "Contactado" : "Pendiente";
+  return { contacted, quoted, quotedAuto: auto, label, rank: quoted ? 2 : contacted ? 1 : 0 };
+}
+
+function calFollowupProgress(rows) {
+  const list = rows || [];
+  let contacted = 0;
+  let quoted = 0;
+  list.forEach(row => {
+    const state = calFollowupState(row);
+    if (state.contacted) contacted += 1;
+    if (state.quoted) quoted += 1;
+  });
+  const total = list.length;
+  return { contacted, quoted, total, pct: total ? Math.round((contacted / total) * 100) : 0 };
+}
+
+function calFollowupMatchesFilter(row, value) {
+  if (!value || value === "all") return true;
+  const state = calFollowupState(row);
+  if (value === "pendiente") return !state.contacted && !state.quoted;
+  if (value === "contactado") return state.contacted;
+  if (value === "cotizado") return state.quoted;
+  if (value === "sin_cotizar") return !state.quoted;
+  return true;
 }
 
 function calAgendaCreateParams(row) {
@@ -488,6 +533,12 @@ function calField(row, id, fmt) {
   if (id === "historicalSpread") return row.activity && row.activity.spreadAvg?.bps != null ? Number(row.activity.spreadAvg.bps).toFixed(1) + " bps" : "Sin datos";
   if (id === "hour") return row.peakHour != null ? String(row.peakHour).padStart(2, "0") + ":00" : "Sin datos";
   if (id === "canal") return calSafe(row.canal);
+  // Texto del checklist: alimenta el tooltip de la celda y el export a Excel.
+  if (id === "seguimiento") {
+    const state = calFollowupState(row);
+    if (state.contacted && state.quoted) return "Contactado y cotizado";
+    return state.quoted ? "Cotizado" : state.contacted ? "Contactado" : "Pendiente";
+  }
   return row[id] == null || row[id] === "" ? "Sin datos" : row[id];
 }
 
@@ -523,6 +574,7 @@ function applyCalendarFilters(rows, filters) {
     if (filters.recurrence === "high" && !(Number(row.ops30d || 0) >= 4 || row.signal === "fuerte")) return false;
     if (filters.recurrence === "stable" && !(Number(row.avgGapDays || 999) <= 35 || row.signal === "media")) return false;
     if (filters.recurrence === "weak" && row.signal !== "debil") return false;
+    if (!calFollowupMatchesFilter(row, filters.seguimiento)) return false;
     if (!calPassRange(row.amountUsd, filters.volumeMin, filters.volumeMax)) return false;
     if (!calPassRange(row.pricing && row.pricing.recommended, filters.spreadMin, filters.spreadMax)) return false;
     if (!calPassRange(row.rofEsperado, filters.rofMin, filters.rofMax)) return false;
@@ -549,6 +601,7 @@ function calSortValue(row, key) {
   if (key === "prob" || key === "probability") {
     return Number(row.probability ?? row.weeklyProb ?? 0);
   }
+  if (key === "seguimiento") return calFollowupState(row).rank;
   if (key === "rof") return Number(row.rofEsperado || 0);
   if (key === "volume" || key === "amountUsd") return Number(row.amountUsd || 0);
   if (key === "spread") return Number(row.pricing && row.pricing.recommended || 0);
@@ -601,6 +654,7 @@ function calFilterChips(filters) {
     segment: "Segmento",
     risk: "Riesgo",
     recurrence: "Recurrencia",
+    seguimiento: "Seguimiento",
     volumeMin: "Volumen min",
     volumeMax: "Volumen max",
     spreadMin: "Spread recomendado min",
@@ -624,6 +678,7 @@ function calFilterChips(filters) {
     if (k === "weekday") value = weekdayNames[v] || v;
     if (k === "risk") value = v === "risk" ? "Con riesgo" : "Sin riesgo";
     if (k === "recurrence") value = { high: "Alta", stable: "Estable", weak: "Debil" }[v] || v;
+    if (k === "seguimiento") value = { pendiente: "Pendientes", contactado: "Contactados", cotizado: "Cotizados", sin_cotizar: "Sin cotizar" }[v] || v;
     return [{ key: k, label: labels[k] + ": " + value }];
   });
 }
@@ -689,6 +744,12 @@ function CalendarFilterPanel({ filters, setFilter, resetFilters, options, showMo
           <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Recurrencia</span>
             <select value={filters.recurrence} onChange={e => setFilter("recurrence", e.target.value)} style={input}>
               <option value="all">Todas</option><option value="high">Alta</option><option value="stable">Estable</option><option value="weak">Debil</option>
+            </select>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Seguimiento</span>
+            <select value={filters.seguimiento} onChange={e => setFilter("seguimiento", e.target.value)} style={input}>
+              <option value="all">Todos</option><option value="pendiente">Pendientes</option><option value="contactado">Contactados</option>
+              <option value="cotizado">Cotizados</option><option value="sin_cotizar">Sin cotizar</option>
             </select>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 5 }}><span style={label}>Ultima operacion</span>{range("lastOpMin", "lastOpMax", "Min meses", "Max meses")}</div>
@@ -840,8 +901,66 @@ function CalendarClientAgendaCell({ row, fmt, navigate }) {
   );
 }
 
-function CalendarDetailCell({ row, column, fmt, navigate }) {
+/* Checklist de la fila. Vive dentro de un <tr>/tarjeta que navega al perfil con
+   click y con Enter/Espacio, así que cada chip corta la propagación igual que el
+   botón "Agendar". */
+function CalendarFollowupChip({ active, label, title, tone, onToggle, compact }) {
+  const palette = tone === "quoted"
+    ? { on: "var(--green-700)", bg: "var(--green-soft)", border: "var(--green)" }
+    : { on: "var(--blue)", bg: "var(--blue-soft)", border: "var(--blue)" };
+  return (
+    <button type="button" role="switch" aria-checked={active} aria-label={title} title={title}
+      onClick={event => { event.preventDefault(); event.stopPropagation(); onToggle(!active); }}
+      onKeyDown={event => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
+      className="pill" style={{
+        gap: 3, padding: compact ? "2px 6px" : "3px 7px", fontSize: compact ? 9 : 9.8, fontWeight: 900,
+        whiteSpace: "nowrap", cursor: "pointer",
+        background: active ? palette.bg : "var(--surface-3)",
+        color: active ? palette.on : "var(--muted)",
+        border: "1px solid " + (active ? palette.border : "var(--line)"),
+      }}>
+      <Icon name="check" size={compact ? 9 : 10} strokeWidth={active ? 3 : 2} />{label}
+    </button>
+  );
+}
+
+function CalendarFollowupCell({ row, onToggle, compact = false }) {
+  const state = calFollowupState(row);
+  const autoHint = state.quotedAuto ? " (marcado por una cotización guardada)" : "";
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+      <CalendarFollowupChip active={state.contacted} label="Contactado" tone="contacted" compact={compact}
+        title={(state.contacted ? "Desmarcar" : "Marcar") + " como contactado hoy"}
+        onToggle={next => onToggle(row, { contacted: next })} />
+      <CalendarFollowupChip active={state.quoted} label="Cotizado" tone="quoted" compact={compact}
+        title={(state.quoted ? "Desmarcar" : "Marcar") + " como cotizado hoy" + autoHint}
+        onToggle={next => onToggle(row, { quoted: next })} />
+    </div>
+  );
+}
+
+/* Avance del día: cuántos clientes de la lista ya fueron contactados. */
+function CalendarFollowupProgress({ rows, compact = false }) {
+  const progress = calFollowupProgress(rows);
+  if (!progress.total) return null;
+  const done = progress.contacted >= progress.total;
+  const color = done ? "var(--green-700)" : progress.contacted ? "var(--blue)" : "var(--muted-2)";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}
+      title={progress.contacted + " de " + progress.total + " clientes contactados · " + progress.quoted + " cotizados"}>
+      <span className="mono" style={{ fontSize: compact ? 9 : 10, fontWeight: 900, color }}>
+        {progress.contacted}/{progress.total} contactados
+      </span>
+      <span style={{ height: 4, borderRadius: 99, background: "var(--surface-3)", overflow: "hidden" }}>
+        <span style={{ display: "block", height: "100%", width: Math.max(progress.contacted ? 4 : 0, progress.pct) + "%", background: color, borderRadius: 99, transition: "width .3s" }} />
+      </span>
+    </div>
+  );
+}
+
+function CalendarDetailCell({ row, column, fmt, navigate, onToggleFollowup }) {
   if (column === "pricingResult") return <CalendarPricingCell row={row} />;
+  if (column === "seguimiento") return <CalendarFollowupCell row={row} onToggle={onToggleFollowup} />;
   if (column === "historicalSpread") return <CalendarHistoricalSpreadCell activity={row.activity} />;
   if (column === "date") {
     const fullDate = calField(row, column, fmt);
@@ -853,9 +972,9 @@ function CalendarDetailCell({ row, column, fmt, navigate }) {
   return calField(row, column, fmt);
 }
 
-function CalendarDetailTable({ rows, columns, schema = "month", fmt, navigate, sort, sortDir, onSort, emptyMessage }) {
+function CalendarDetailTable({ rows, columns, schema = "month", fmt, navigate, sort, sortDir, onSort, onToggleFollowup, emptyMessage }) {
   const visible = columns.map(id => CAL_COLUMNS[schema].find(c => c.id === id)).filter(Boolean);
-  const sortable = new Set(["date", "weekday", "name", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "rof", "probability"]);
+  const sortable = new Set(["date", "weekday", "name", "seguimiento", "cu", "ejecutivo", "product", "direction", "moneda", "amountUsd", "rof", "probability"]);
   const activeKey = sort === "prob" ? "probability" : sort === "volume" ? "amountUsd" : sort;
   const tableMinWidth = visible.reduce((total, column) => total + (CAL_COLUMN_WIDTHS[column.id] || 120), 0);
   return (
@@ -897,7 +1016,7 @@ function CalendarDetailTable({ rows, columns, schema = "month", fmt, navigate, s
                 onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
                 {visible.map(c => (
                   <td key={c.id} style={{ width: CAL_COLUMN_WIDTHS[c.id] || 120, minWidth: CAL_COLUMN_WIDTHS[c.id] || 120, maxWidth: CAL_COLUMN_WIDTHS[c.id] || 120, padding: c.id === "date" ? "7px 8px" : "7px 10px", fontSize: 12, color: "var(--ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: c.id === "historicalSpread" || c.id === "pricingResult" ? "normal" : "nowrap", verticalAlign: "middle" }} title={["date", "pricingResult", "historicalSpread"].includes(c.id) ? undefined : calField(r, c.id, fmt)}>
-                    <CalendarDetailCell row={r} column={c.id} fmt={fmt} navigate={navigate} />
+                    <CalendarDetailCell row={r} column={c.id} fmt={fmt} navigate={navigate} onToggleFollowup={onToggleFollowup} />
                   </td>
                 ))}
               </tr>
@@ -973,7 +1092,7 @@ function calDedupeClientDates(rows) {
   return picked;
 }
 
-function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate, agendaItems = [] }) {
+function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt, navigate, onToggleFollowup, agendaItems = [] }) {
   const byDay = {};
   weekIsos.forEach(iso => { byDay[iso] = []; });
   rows.forEach(r => {
@@ -1010,6 +1129,7 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                 <span>{fmt.usd(vol)}</span>
                 <span style={{ color: rof.status === "complete" ? "var(--green-700)" : "var(--muted)", fontWeight: 800 }}>{calRofAggregateLabel(rof)}</span>
               </div>
+              <div style={{ marginTop: 6 }}><CalendarFollowupProgress rows={dayRows} compact /></div>
             </div>
           );
         })}
@@ -1062,7 +1182,10 @@ function CalendarWeekAgenda({ rows, weekIsos, expandedDays, setExpandedDays, fmt
                       <span className="mono" style={{ color: "var(--green-700)", fontWeight: 900 }}>{calField(r, "rof", fmt)}</span>
                       <span style={{ color: "var(--muted)" }}>{r.ejecutivo || "Sin ejecutivo"}</span>
                     </div>
-                    <button type="button" onClick={event => { event.preventDefault(); event.stopPropagation(); navigate("agenda", calAgendaCreateParams(r)); }} style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, fontWeight: 850, color: "var(--blue)" }}><Icon name="calendar" size={11} strokeWidth={2.2} />Agendar</button>
+                    <div style={{ marginTop: 7, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <CalendarFollowupCell row={r} onToggle={onToggleFollowup} compact />
+                      <button type="button" onClick={event => { event.preventDefault(); event.stopPropagation(); navigate("agenda", calAgendaCreateParams(r)); }} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10, fontWeight: 850, color: "var(--blue)" }}><Icon name="calendar" size={11} strokeWidth={2.2} />Agendar</button>
+                    </div>
                   </div>
                 ))}
                 {!dayRows.length && <div style={{ padding: "12px 8px", textAlign: "center", color: "var(--muted-2)", fontSize: 12 }}>Sin operaciones esperadas</div>}
@@ -1140,6 +1263,7 @@ function CalendarMonthGrid({ anchor, rows, selectedDays, onToggleDay, fmt, agend
                     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                       <span style={{ fontSize: 10.5, color: "var(--muted)" }}>{fmt.usd(vol)}</span>
                       <span style={{ fontSize: 10.5, color: rof.status === "complete" ? "var(--green-700)" : "var(--muted)", fontWeight: 800 }}>{calRofAggregateLabel(rof)}</span>
+                      <CalendarFollowupProgress rows={dayRows} compact />
                       <span style={{ fontSize: 10.5, color: "var(--muted-2)" }}>{dayRows.slice(0, 2).map(r => r.name).join(", ")}{dayRows.length > 2 ? " +" + (dayRows.length - 2) : ""}</span>
                     </div>
                   ) : inMonth ? <span style={{ fontSize: 11, color: "var(--muted-2)" }}>{dayAgenda.length ? "Compromiso sin señal predictiva" : "Sin señal"}</span> : null}
@@ -1288,6 +1412,9 @@ function CalendarView({ navigate, viewParams }) {
   const [agendaItems, setAgendaItems] = useStateCal([]);
   const [agendaError, setAgendaError] = useStateCal("");
   const [agendaRevision, setAgendaRevision] = useStateCal(0);
+  const [followups, setFollowups] = useStateCal({});
+  const [followupsRevision, setFollowupsRevision] = useStateCal(0);
+  const [followupError, setFollowupError] = useStateCal("");
   const [version, setVersion] = useStateCal(0);
   const [showAllDates, setShowAllDates] = useStateCal(false);
   const selectionMonthRef = useRefCal(calMonthKey(initialAnchor));
@@ -1372,6 +1499,26 @@ function CalendarView({ navigate, viewParams }) {
     return () => window.removeEventListener("kyo:agenda-updated", refresh);
   }, []);
 
+  // Checklist del periodo visible. Su fallo no puede tumbar el calendario: si no
+  // carga, las filas simplemente aparecen sin marcar.
+  useEffectCal(() => {
+    let cancelled = false;
+    if (!window.KYO.loadClientFollowups) {
+      setFollowups({});
+      return () => { cancelled = true; };
+    }
+    window.KYO.loadClientFollowups(agendaRange).then(data => {
+      if (!cancelled) setFollowups(data.byKey || {});
+    }).catch(() => { if (!cancelled) setFollowups({}); });
+    return () => { cancelled = true; };
+  }, [agendaRange.dateFrom, agendaRange.dateTo, followupsRevision, version]);
+
+  useEffectCal(() => {
+    const refresh = () => setFollowupsRevision(value => value + 1);
+    window.addEventListener("kyo:followups-updated", refresh);
+    return () => window.removeEventListener("kyo:followups-updated", refresh);
+  }, []);
+
   useEffectCal(() => {
     const onUser = () => {
       setVisibleColumns(calStoredVisibleColumns());
@@ -1427,15 +1574,17 @@ function CalendarView({ navigate, viewParams }) {
   const calendarRows = useMemoCal(() => calendarRowsBase.map(row => {
     const id = calPricingSignature(row);
     const pricing = id ? pricingById[id] || null : null;
+    const key = calFollowupKey(row.date, row.cu);
     const enriched = {
       ...row,
-      agendaItems: agendaByClientDate[String(row.date || "") + ":" + String(row.cu == null ? "" : row.cu)] || [],
+      agendaItems: agendaByClientDate[key] || [],
+      followup: followups[key] || null,
       pricing,
       pricingStatus: pricing ? "ready" : pricingLoading && id ? "loading" : "unavailable",
     };
     enriched.rofEsperado = calEstimateRof(enriched);
     return enriched;
-  }), [calendarRowsBase, pricingById, pricingLoading, agendaByClientDate]);
+  }), [calendarRowsBase, pricingById, pricingLoading, agendaByClientDate, followups]);
 
   const weekIsos = useMemoCal(() => calWeekIsos(anchor), [anchor]);
 
@@ -1458,6 +1607,7 @@ function CalendarView({ navigate, viewParams }) {
   const optionBase = view === "week" ? weekBase : monthBase;
   const options = useMemoCal(() => calFilterOptions(optionBase), [optionBase]);
   const chips = useMemoCal(() => calFilterChips(filters), [filters]);
+  const followupKpis = useMemoCal(() => calFollowupProgress(currentRows), [currentRows]);
 
   const setFilter = (key, value) => setFilters(prev => ({ ...prev, [key]: value }));
   const clearFilter = (key) => setFilters(prev => ({ ...prev, [key]: CAL_DEFAULT_FILTERS[key] }));
@@ -1473,6 +1623,25 @@ function CalendarView({ navigate, viewParams }) {
     } else {
       chooseSort(key);
     }
+  };
+
+  /* Marcar es la accion mas repetida del dia, asi que pinta al instante y el
+     POST corrige despues. Si el guardado falla se revierte la casilla para no
+     dejar al trader creyendo que registro una llamada que no quedo. */
+  const toggleFollowup = (row, changes) => {
+    const key = calFollowupKey(row?.date, row?.cu);
+    const current = followups[key] || { cu: String(row?.cu || ""), date: String(row?.date || "").slice(0, 10), contacted: false, quoted: false, quotedAuto: false };
+    setFollowups(prev => ({ ...prev, [key]: { ...current, ...changes } }));
+    setFollowupError("");
+    if (!window.KYO.setClientFollowup) return;
+    window.KYO.setClientFollowup({ cu: current.cu, date: current.date, ...changes })
+      .then(saved => {
+        if (saved) setFollowups(prev => ({ ...prev, [key]: saved }));
+      })
+      .catch(saveError => {
+        setFollowups(prev => ({ ...prev, [key]: current }));
+        setFollowupError(saveError.message || "No se pudo guardar el seguimiento.");
+      });
   };
 
   const shift = (amount) => {
@@ -1630,8 +1799,9 @@ function CalendarView({ navigate, viewParams }) {
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 10, marginBottom: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 10, marginBottom: 12 }}>
         <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Predicciones visibles" value={kpis.count.toLocaleString()} sub={view === "week" ? "filas semanales" : "cliente por dia"} /></div>
+        <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Seguimiento" value={followupKpis.contacted + "/" + followupKpis.total} sub={followupKpis.quoted + " ya cotizados"} color={followupKpis.total && followupKpis.contacted >= followupKpis.total ? "var(--green-700)" : undefined} /></div>
         <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Volumen esperado" value={fmt.usd(kpis.vol)} sub="filtrado" /></div>
         <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="ROF esperado" value={calRofAggregateLabel(kpis.rofAggregate)} sub={calRofAggregateSub(kpis.rofAggregate)} /></div>
         <div className="card" style={{ padding: 13, boxShadow: "none" }}><Stat label="Prob. operacion promedio" value={Math.round(kpis.prob * 100) + "%"} sub="dias seleccionados" /></div>
@@ -1644,10 +1814,11 @@ function CalendarView({ navigate, viewParams }) {
       {error && <div style={{ marginBottom: 12, padding: "11px 14px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 13, fontWeight: 700 }}>{error}</div>}
       {pricingError && <div style={{ marginBottom: 12, padding: "10px 13px", borderRadius: 10, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 12.5, fontWeight: 750 }}>El calendario sigue disponible. {pricingError} Las filas muestran "Resultado no disponible".</div>}
       {agendaError && <div style={{ marginBottom: 12, padding: "10px 13px", borderRadius: 10, background: "var(--gold-soft)", color: "var(--gold-600)", fontSize: 12.5, fontWeight: 750 }}>Las predicciones siguen disponibles. {agendaError}</div>}
+      {followupError && <div style={{ marginBottom: 12, padding: "10px 13px", borderRadius: 10, background: "var(--reject-soft)", color: "var(--reject)", fontSize: 12.5, fontWeight: 750 }}>{followupError} La marca se revirtio para no dar por hecho un contacto que no quedo guardado.</div>}
       {loading && <div style={{ padding: 18, fontSize: 13, color: "var(--muted)" }}>Calculando calendario...</div>}
 
       {!loading && view === "week" && (
-        <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} agendaItems={agendaItems} />
+        <CalendarWeekAgenda rows={weekAgendaRows} weekIsos={weekIsos} expandedDays={expandedDays} setExpandedDays={setExpandedDays} fmt={fmt} navigate={navigate} onToggleFollowup={toggleFollowup} agendaItems={agendaItems} />
       )}
       {!loading && view === "month" && (
         <>
@@ -1658,7 +1829,7 @@ function CalendarView({ navigate, viewParams }) {
           <CalendarMonthGrid anchor={anchor} rows={monthGridRows} selectedDays={selectedDays} onToggleDay={toggleSelectedDay} fmt={fmt} agendaItems={agendaItems} navigate={navigate} />
           <CalendarAgendaSummary items={agendaItems} selectedDays={selectedDays} navigate={navigate} fmt={fmt} />
           <div style={{ marginTop: 12 }}>
-            <CalendarDetailTable rows={monthDetailRows} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn}
+            <CalendarDetailTable rows={monthDetailRows} columns={visibleColumns.month} schema="month" fmt={fmt} navigate={navigate} sort={sort} sortDir={sortDir} onSort={sortFromColumn} onToggleFollowup={toggleFollowup}
               emptyMessage={!selectedDays.length ? "Selecciona uno o mas dias habiles del calendario para ver el detalle." : "Sin clientes para los dias y filtros seleccionados."} />
           </div>
         </>
@@ -1669,8 +1840,15 @@ function CalendarView({ navigate, viewParams }) {
 
 Object.assign(window, {
   CalendarView,
+  CalendarFollowupCell,
+  CalendarFollowupChip,
+  CalendarFollowupProgress,
   buildCalendarExport,
   calAggregateRof,
+  calFollowupKey,
+  calFollowupMatchesFilter,
+  calFollowupProgress,
+  calFollowupState,
   calBuildPricingOffers,
   calCalendarKpis,
   calCompactDate,

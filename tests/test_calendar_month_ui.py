@@ -93,9 +93,11 @@ vm.createContext(ctx);
 let source = fs.readFileSync('web/calendar.jsx', 'utf8');
 source += `\nObject.assign(window.__calendarTest = {}, {
   CAL_COLUMNS, CAL_DEFAULT_FILTERS, CalendarColumnPicker, CalendarDetailCell,
-  CalendarDetailTable, CalendarMonthGrid, applyCalendarFilters,
+  CalendarDetailTable, CalendarFollowupCell, CalendarFollowupChip, CalendarFollowupProgress,
+  CalendarMonthGrid, applyCalendarFilters,
   calAggregateRof, calDefaultVisibleColumns, calEstimateRof, calFilterOptions,
-  calCompactDate, calMonthFilteredRows, calRofAggregateLabel, calSortRows,
+  calCompactDate, calFollowupKey, calFollowupMatchesFilter, calFollowupProgress,
+  calFollowupState, calField, calMonthFilteredRows, calRofAggregateLabel, calSortRows,
   calVisibleColumnsFor
 });`;
 const compiled = Babel.transform(source, {presets: ['react']}).code;
@@ -269,7 +271,54 @@ walk(oneColumnTable, node => {
   if (node.tag === 'table') oneColumnTableNode = node;
 });
 
+// ---- Checklist de seguimiento ----
+const followupRows = [
+  {date: '2026-08-03', cu: 'CU1', followup: {contacted: true, quoted: null, quotedAuto: false}},
+  {date: '2026-08-03', cu: 'CU2', followup: {contacted: false, quoted: null, quotedAuto: true}},
+  {date: '2026-08-03', cu: 'CU3', followup: {contacted: true, quoted: false, quotedAuto: true}},
+  {date: '2026-08-03', cu: 'CU4', followup: {contacted: false, quoted: true, quotedAuto: false}},
+  {date: '2026-08-03', cu: 'CU5'},
+];
+const followupStates = followupRows.map(row => {
+  const state = api.calFollowupState(row);
+  return {cu: row.cu, contacted: state.contacted, quoted: state.quoted, rank: state.rank,
+          text: api.calField(row, 'seguimiento', windowObject.KYO.fmt)};
+});
+const followupFilters = {};
+['all', 'pendiente', 'contactado', 'cotizado', 'sin_cotizar'].forEach(value => {
+  followupFilters[value] = api.applyCalendarFilters(followupRows, {
+    ...api.CAL_DEFAULT_FILTERS, seguimiento: value,
+  }).map(row => row.cu);
+});
+const followupToggles = [];
+const followupCell = api.CalendarFollowupCell({
+  row: followupRows[1],
+  onToggle: (row, changes) => followupToggles.push({cu: row.cu, changes}),
+});
+// El React falso del harness no ejecuta componentes hijos, asi que el chip se
+// renderea a mano para poder inspeccionar el <button> real.
+const followupChips = [];
+walk(followupCell, node => { if (node.component === 'CalendarFollowupChip') followupChips.push(node); });
+const followupSwitches = followupChips.map(node => api.CalendarFollowupChip(node.props));
+let followupPropagationStopped = 0;
+followupSwitches.forEach(node => node.props.onClick({
+  preventDefault() {}, stopPropagation() { followupPropagationStopped += 1; },
+}));
+
 process.stdout.write(JSON.stringify({
+  followups: {
+    key: api.calFollowupKey('2026-08-03T00:00:00', 'CU1'),
+    states: followupStates,
+    progress: api.calFollowupProgress(followupRows),
+    filters: followupFilters,
+    emptyProgress: api.calFollowupProgress([]),
+    switchLabels: followupSwitches.map(node => node.props['aria-label']),
+    switchChecked: followupSwitches.map(node => node.props['aria-checked']),
+    toggles: followupToggles,
+    propagationStopped: followupPropagationStopped,
+    progressText: textOf(api.CalendarFollowupProgress({rows: followupRows})),
+    emptyProgressNode: api.CalendarFollowupProgress({rows: []}),
+  },
   selection: {afterFirst, afterSecond, afterRemoveOne, afterRemoveLast, validated},
   nearest: {
     sameMonthWeekend: api.calNearestBusinessDay('2026-08-08'),
@@ -366,6 +415,76 @@ process.stdout.write(JSON.stringify({
         self.assertIn("No disponible", rof["gridText"])
         self.assertNotIn("S/ 0", rof["gridText"])
 
+    # --- Checklist de seguimiento ---------------------------------------
+
+    def test_la_marca_manual_de_cotizado_vence_a_la_evidencia_automatica(self):
+        """Sin esto, desmarcar lo que una cotizacion guardada marco seria imposible."""
+        states = {item["cu"]: item for item in self.result["followups"]["states"]}
+        # CU2: sin decision manual, manda la evidencia automatica.
+        self.assertTrue(states["CU2"]["quoted"])
+        # CU3: el trader lo desmarco pese al automatico.
+        self.assertFalse(states["CU3"]["quoted"])
+        # CU4: lo marco sin evidencia automatica.
+        self.assertTrue(states["CU4"]["quoted"])
+        # CU5: fila sin checklist, todo apagado y sin reventar.
+        self.assertFalse(states["CU5"]["contacted"])
+        self.assertFalse(states["CU5"]["quoted"])
+
+    def test_el_texto_del_checklist_alimenta_tooltip_y_export(self):
+        states = {item["cu"]: item for item in self.result["followups"]["states"]}
+        self.assertEqual("Contactado", states["CU1"]["text"])
+        self.assertEqual("Cotizado", states["CU2"]["text"])
+        self.assertEqual("Contactado", states["CU3"]["text"])
+        self.assertEqual("Pendiente", states["CU5"]["text"])
+
+    def test_el_orden_por_seguimiento_escala_pendiente_contactado_cotizado(self):
+        states = {item["cu"]: item for item in self.result["followups"]["states"]}
+        self.assertEqual(0, states["CU5"]["rank"])
+        self.assertEqual(1, states["CU1"]["rank"])
+        self.assertEqual(2, states["CU2"]["rank"])
+
+    def test_el_avance_del_dia_cuenta_contactados_sobre_el_total(self):
+        progress = self.result["followups"]["progress"]
+        self.assertEqual(5, progress["total"])
+        self.assertEqual(2, progress["contacted"])
+        self.assertEqual(2, progress["quoted"])
+        self.assertEqual(40, progress["pct"])
+        self.assertIn("2/5 contactados", self.result["followups"]["progressText"])
+
+    def test_un_dia_sin_filas_no_muestra_avance(self):
+        self.assertEqual(
+            {"contacted": 0, "quoted": 0, "total": 0, "pct": 0},
+            self.result["followups"]["emptyProgress"],
+        )
+        self.assertIsNone(self.result["followups"]["emptyProgressNode"])
+
+    def test_el_filtro_de_seguimiento_separa_pendientes_de_trabajados(self):
+        filters = self.result["followups"]["filters"]
+        self.assertEqual(["CU1", "CU2", "CU3", "CU4", "CU5"], filters["all"])
+        self.assertEqual(["CU5"], filters["pendiente"])
+        self.assertEqual(["CU1", "CU3"], filters["contactado"])
+        self.assertEqual(["CU2", "CU4"], filters["cotizado"])
+        self.assertEqual(["CU1", "CU3", "CU5"], filters["sin_cotizar"])
+
+    def test_la_llave_del_checklist_es_fecha_cu_como_el_resto_del_calendario(self):
+        self.assertEqual("2026-08-03:CU1", self.result["followups"]["key"])
+
+    def test_marcar_no_navega_al_perfil_y_solo_envia_la_casilla_tocada(self):
+        """La fila entera es un enlace al perfil; los chips deben cortar el click."""
+        followups = self.result["followups"]
+        self.assertEqual(2, followups["propagationStopped"])
+        self.assertEqual(
+            [{"cu": "CU2", "changes": {"contacted": True}},
+             {"cu": "CU2", "changes": {"quoted": False}}],
+            followups["toggles"],
+        )
+        self.assertEqual([False, True], followups["switchChecked"])
+        self.assertEqual(
+            ["Marcar como contactado hoy",
+             "Desmarcar como cotizado hoy (marcado por una cotización guardada)"],
+            followups["switchLabels"],
+        )
+
     def test_columns_and_export_include_pricing_and_historical_triplets(self):
         self.assertTrue(
             {"date", "weekday", "pricingResult", "historicalSpread"}.issubset(
@@ -396,7 +515,7 @@ process.stdout.write(JSON.stringify({
 
     def test_month_defaults_are_compact_primary_columns_and_week_matches(self):
         expected = [
-            "date", "name", "direction", "moneda", "amountUsd",
+            "date", "name", "seguimiento", "direction", "moneda", "amountUsd",
             "pricingResult", "historicalSpread", "probability",
         ]
         self.assertEqual(expected, self.result["defaults"]["month"])
@@ -418,7 +537,7 @@ process.stdout.write(JSON.stringify({
         self.assertEqual("fixed", compact["tableLayout"])
         self.assertEqual(72, compact["dateHeaderWidth"])
         self.assertEqual(72, compact["dateCellWidth"])
-        self.assertEqual(1168, compact["tableMinWidth"])
+        self.assertEqual(1300, compact["tableMinWidth"])  # +132 de Seguimiento
         self.assertEqual(72, compact["oneColumnTableMinWidth"])
 
     def test_month_is_rendered_by_default_without_day_button(self):
