@@ -38,7 +38,7 @@ Los cuatro archivos bancarios representan una fila por operación FX ejecutada. 
 | `rof` | ROF | número | Resultado/ingreso financiero atribuido a la operación |
 | `volumen_div` | Volumen DIV | número | Monto expresado en la divisa de la operación |
 | `volumen_usd` | Volumen USD, Monto USD | número | Nocional equivalente en USD; debe ser mayor que cero |
-| `spread` | Spread | número | Spread observado de la operación, usado por pricing y perfiles |
+| `spread` | Spread | número | Spread observado de la operación, usado por pricing y perfiles. En USD/PEN se toma tal cual del libro; en divisas se recalcula desde ROF (ver regla 11) |
 | `usd_pen` | USD/PEN, TC, Tipo de Cambio | número | Tipo de cambio de referencia USD/PEN |
 | `div_usd` | DIV/USD | número | Tipo de cambio de referencia divisa/USD |
 | `usd_pen_tr` | USD/PENTR | número | Tipo de cambio USD/PEN transado |
@@ -198,6 +198,7 @@ No contiene ROF, jerarquías de cartera, ejecutivo ni identificadores de sistema
 8. **Moneda:** EUR se lleva a `EUR/PEN`; cualquier otro valor, incluso vacío, termina actualmente en `USD/PEN`.
 9. **Texto corrupto conocido:** se corrigen ciertos caracteres dañados del export en nombre de cliente, cartera y ejecutivo.
 10. **Dataset activo:** una nueva carga reemplaza el archivo activo. La bitácora registra metadatos, pero no guarda una versión restaurable de cada archivo.
+11. **Spread efectivo:** en operaciones **USD/PEN** manda la columna `Spread` del libro en las cuatro bancas; ya viene en la unidad canónica del proyecto (ROF PEN por USD ×10.000) y no se recalcula. En **divisas** esa columna está en la convención del par y no es comparable entre monedas, así que `spread` se recalcula como `ROF / Volumen USD × 10.000`; si el ROF de esa fila es negativo o vacío, la fila queda sin spread en lugar de reutilizar el valor del libro. El valor original siempre se conserva en `spread_source` y el recálculo en `spread_bps_economic`, ambos para auditoría.
 
 ## 9. Cotizaciones rechazadas
 

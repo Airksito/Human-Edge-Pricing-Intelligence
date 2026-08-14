@@ -72,6 +72,49 @@ def test_limpieza_preserva_spread_original_y_usa_rof_sobre_volumen():
     assert result.loc[0, "eligible_divisa_rate"]
 
 
+def test_usd_pen_usa_el_spread_del_libro_y_divisas_lo_recalcula_por_rof():
+    """La columna Spread manda en USD/PEN; el recálculo por ROF es solo divisas.
+
+    En USD/PEN el libro ya publica el spread en la unidad canónica del proyecto
+    (ROF PEN por USD ×10.000), así que recalcularlo desde ROF sustituye un dato
+    bueno por uno derivado. En divisas la columna Spread está en la convención
+    del par y no es comparable: ahí sí manda el ROF.
+    """
+    frame = pd.DataFrame([
+        {"moneda": "USD", "producto": "TRADING", "tipo_ope": "Compra",
+         "rof": 400.0, "volumen_usd": 100_000.0, "volumen_div": 0.0,
+         "spread": 10.7, "usd_pen": 3.75, "usd_pen_tr": 3.7540,
+         "div_usd": None, "div_usd_tr": None},
+        {"moneda": "15 - EUR", "producto": "Spot", "tipo_ope": "Venta",
+         "rof": 1116.0, "volumen_usd": 28_124.0, "volumen_div": 24_161.32,
+         "spread": 999.0, "usd_pen": 0.0, "usd_pen_tr": 0.0,
+         "div_usd": 1.1640, "div_usd_tr": 1.1504},
+    ])
+
+    result = _derive_fx_economics(_normalize_pairs(frame), [])
+
+    # USD/PEN: el spread efectivo es el del libro, no 400/100.000×10.000 = 40.
+    assert result.loc[0, "spread"] == pytest.approx(10.7)
+    assert result.loc[0, "spread_source"] == pytest.approx(10.7)
+    assert result.loc[0, "spread_bps_economic"] == pytest.approx(40.0)
+    # Divisas: sigue mandando el ROF sobre el volumen.
+    assert result.loc[1, "spread"] == pytest.approx(1116 / 28124 * 10_000)
+
+
+def test_usd_pen_sin_spread_en_el_libro_cae_al_calculo_por_rof():
+    """Si el libro no trae Spread utilizable, el ROF es el único dato posible."""
+    frame = pd.DataFrame([
+        {"moneda": "USD", "producto": "TRADING", "tipo_ope": "Compra",
+         "rof": 400.0, "volumen_usd": 100_000.0, "volumen_div": 0.0,
+         "spread": None, "usd_pen": 3.75, "usd_pen_tr": 3.7540,
+         "div_usd": None, "div_usd_tr": None},
+    ])
+
+    result = _derive_fx_economics(_normalize_pairs(frame), [])
+
+    assert result.loc[0, "spread"] == pytest.approx(40.0)
+
+
 def test_producto_divisas_pertenece_a_spot_sin_perder_su_etiqueta_original():
     frame = pd.DataFrame([{
         "cu": "A", "moneda": "15 - EUR", "producto": "DIVISAS", "tipo_ope": "Venta",

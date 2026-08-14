@@ -656,8 +656,20 @@ def _ops_from_df(df) -> list:
     vol_div_list = _f("volumen_div")
     spread_list  = _f("spread")
     spread_source_list = _f("spread_source")
-    spread_economic_list = _f("spread_bps_economic")
     currency_list = _s("currency_code", "USD")
+    # El origen efectivo replica la regla de clean._derive_fx_economics: en
+    # USD/PEN manda la columna Spread del libro y sólo se recalcula si viene
+    # vacía; en divisas siempre manda ROF/volumen. Se mira spread_source sin
+    # redondear para no confundir un spread de 0 del libro con una celda vacía.
+    if "spread_source" in df.columns:
+        has_book_spread = pd.to_numeric(df["spread_source"], errors="coerce").notna().tolist()
+    else:
+        has_book_spread = [False] * n
+    spread_origin_list = [
+        "archivo" if currency_list[i] == "USD" and has_book_spread[i]
+        else "rof_pen/volumen_usd"
+        for i in range(n)
+    ]
     convention_list = _s("quote_convention", "pen_per_usd")
     quality_list = _s("fx_quality_flags", "")
     # Trader es canónico; los respaldos solo cubren archivos históricos.
@@ -698,7 +710,7 @@ def _ops_from_df(df) -> list:
             "volumenDIV": vol_div_list[i],
             "spread": spread_list[i],
             "spreadOriginal": spread_source_list[i],
-            "spreadSource": "rof_pen/volumen_usd" if spread_economic_list[i] else "archivo",
+            "spreadSource": spread_origin_list[i],
             "currency": currency_list[i],
             "quoteConvention": convention_list[i],
             "deskRate": desk_rate_list[i],

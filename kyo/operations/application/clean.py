@@ -519,10 +519,19 @@ def _derive_fx_economics(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         rof.loc[economic_mask] / volume_usd.loc[economic_mask] * 10_000.0
     )
     df["spread_bps_economic"] = economic
-    # Cuando el archivo trae ROF, ese dato manda: una fila con ROF inválido no
-    # debe volver silenciosamente al spread legado. El fallback solo mantiene
-    # compatibilidad con formatos históricos que no incluyen ROF en absoluto.
-    df["spread"] = economic if "rof" in df.columns else source_spread
+    # En USD/PEN la columna Spread del libro ya está en la unidad canónica del
+    # proyecto (ROF PEN por USD ×10.000), así que es el dato bueno y manda en
+    # las cuatro bancas. Recalcularla desde ROF sustituía un dato publicado por
+    # uno derivado y dejaba sin spread las filas con ROF vacío o negativo.
+    # En divisas la columna Spread viene en la convención del par y no es
+    # comparable entre monedas: ahí el ROF sobre el volumen es la única medida
+    # homogénea, y una fila con ROF inválido se queda sin spread en vez de
+    # reutilizar silenciosamente el valor del libro.
+    is_divisa_row = df["currency_code"].ne("USD")
+    effective = source_spread.where(~is_divisa_row, economic)
+    # Formatos sin columna Spread —o con la celda vacía— sólo pueden apoyarse
+    # en el ROF; no hay dato de libro que preservar.
+    df["spread"] = effective.where(effective.notna(), economic)
 
     for source, audit in (("div_usd", "div_usd_source"),
                           ("div_usd_tr", "div_usd_tr_source")):
@@ -574,7 +583,6 @@ def _derive_fx_economics(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         df["usd_pen_tr"] if "usd_pen_tr" in df.columns else pd.Series(index=df.index, dtype=float),
         errors="coerce",
     )
-    is_divisa_row = df["currency_code"].ne("USD")
     mixed_leg = is_divisa_row & usd_pen.gt(0) & usd_pen_tr.gt(0)
     df["mixed_leg"] = mixed_leg.fillna(False)
 
