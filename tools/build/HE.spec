@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """Receta de PyInstaller para empaquetar Human Edge.
 
-Construir con:   build.bat                    (Windows, proceso completo)
-A mano:          .venv\\Scripts\\pyinstaller docs\\HE.spec --noconfirm
+Construir con:   tools\\build\\build.bat       (Windows, proceso completo)
+A mano:          .venv\\Scripts\\pyinstaller tools\\build\\HE.spec --noconfirm
 Salida:          dist\\HE\\HE.exe  +  dist\\HE\\_internal\\
 """
 import importlib.util
@@ -11,7 +11,8 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-ROOT = Path(SPECPATH).resolve().parent
+# SPECPATH es tools\build; la raiz del proyecto esta dos niveles mas arriba.
+ROOT = Path(SPECPATH).resolve().parent.parent
 
 # Recursos de solo lectura que viajan dentro del bundle.
 datas = [

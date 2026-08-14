@@ -1,7 +1,20 @@
 # Diseño — Reconstrucción del proceso de build de Windows
 
 Fecha: 2026-08-14
-Estado: aprobado
+Estado: **SUPERSEDIDO** (2026-08-14, mismo día)
+
+> Este diseño se implementó y **se retiró**. El driver de 8 etapas que describe
+> (`docs/build.py`, ~1100 líneas) nunca llegaba a ejecutarse: la construcción
+> moría antes, en la detección del intérprete, porque sólo miraba el lanzador
+> `py` y el `PATH`, y no ofrecía forma de indicar la ruta a mano.
+>
+> Lo reemplaza un `build.bat` autocontenido en
+> [`tools/build/`](../../../tools/build/) — cuatro pasos, sin capa intermedia
+> de Python, con `--python` como salida de emergencia. Ver
+> [`tools/build/README.md`](../../../tools/build/README.md).
+>
+> Se conserva como registro histórico del razonamiento; **no describe el
+> sistema actual**.
 
 ## Problema
 

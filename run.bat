@@ -4,14 +4,14 @@ cd /d "%~dp0"
 REM Liberar el puerto 8502 si quedo un proceso colgado de un arranque anterior
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8502" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 
-REM Elegir un Python del rango soportado (3.12-3.14), igual que build.bat.
-REM Si build.bat ya creo .venv\, este bloque ni se ejecuta.
-REM No basta con "el primero que haya": numpy 2.5 y pandas 3 no publican ruedas
-REM para Windows en versiones anteriores, asi que con 3.10/3.11 pip retrocede
-REM entre decenas de combinaciones y la instalacion falla. Se prueba de la mas
-REM nueva a la mas vieja; no hay que desinstalar nada.
+REM Elegir un Python del rango soportado (3.11-3.14), el mismo que usa
+REM tools\build\build.bat. Si build.bat ya creo .venv\, este bloque ni se
+REM ejecuta. No basta con "el primero que haya": por debajo de 3.11 los
+REM paquetes nativos (numpy, scipy, pandas, scikit-learn) no publican ruedas
+REM para Windows, pip retrocede entre decenas de combinaciones y la
+REM instalacion falla. No hay que desinstalar nada.
 set "PYEXE="
-for /l %%v in (14,-1,12) do (
+for /l %%v in (14,-1,11) do (
     if not defined PYEXE (
         py -3.%%v -c "import sys" >nul 2>&1
         if not errorlevel 1 set "PYEXE=py -3.%%v"
@@ -41,7 +41,9 @@ if not exist ".venv\Scripts\uvicorn.exe" (
     .venv\Scripts\python.exe -c "import ssl, pathlib; pathlib.Path(r'.venv\win_ca_bundle.pem').write_text(''.join(ssl.DER_cert_to_PEM_cert(c[0]) for c in ssl.enum_certificates('ROOT')))"
 
     echo Instalando dependencias...
-    .venv\Scripts\pip install --cert "%PIP_CERT%" -r requirements.txt
+    REM Las mismas versiones exactas que usa la construccion del .exe, para que
+    REM lo que se prueba aqui sea lo que se acaba distribuyendo.
+    .venv\Scripts\pip install --cert "%PIP_CERT%" -r requirements.txt --constraint tools\build\constraints-build.txt
 )
 
 echo Iniciando Human Edge... (espera a ver "Uvicorn running"; el navegador se abre solo en unos segundos)

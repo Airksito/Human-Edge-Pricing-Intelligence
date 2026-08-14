@@ -3,11 +3,14 @@ REM ============================================================
 REM  build.bat - Construye Human Edge para Windows.
 REM  Resultado:  dist\HE\HE.exe  (carpeta lista para distribuir)
 REM
+REM  Se lanza desde cualquier sitio (doble clic incluido): el script se
+REM  situa solo en la raiz del proyecto, dos niveles mas arriba.
+REM
 REM  Proceso estandar de PyInstaller, en 4 pasos visibles:
-REM     1. Elegir un Python 3.12-3.14 de 64 bits
+REM     1. Elegir un Python 3.11-3.14 de 64 bits
 REM     2. Crear el entorno virtual .venv
 REM     3. Instalar las dependencias con pip
-REM     4. Empaquetar con PyInstaller usando docs\HE.spec
+REM     4. Empaquetar con PyInstaller usando tools\build\HE.spec
 REM
 REM  Uso:
 REM     build.bat
@@ -18,14 +21,15 @@ REM
 REM  Requisito: Windows. PyInstaller no genera .exe desde macOS ni Linux.
 REM ============================================================
 setlocal EnableExtensions
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 
-set "ROOT=%~dp0"
-set "PYMIN=12"
+set "ROOT=%CD%\"
+set "BUILDDIR=tools\build"
+set "PYMIN=11"
 set "PYMAX=14"
 set "VENV=.venv"
 set "VPY=%VENV%\Scripts\python.exe"
-set "SPEC=docs\HE.spec"
+set "SPEC=%BUILDDIR%\HE.spec"
 
 set "PYCMD="
 set "SKIPDEPS="
@@ -67,6 +71,7 @@ goto parse_args
 echo.
 echo ============================================================
 echo   Human Edge - construccion del ejecutable para Windows
+echo   Proyecto: %CD%
 echo ============================================================
 
 REM ------------------------------------------------------------
@@ -74,7 +79,7 @@ REM  Paso 1/4 - Interprete de Python
 REM
 REM  Todo candidato se normaliza a la ruta real de su python.exe, para
 REM  que despues siempre se pueda entrecomillar (el proyecto puede vivir
-REM  en una carpeta con espacios, y "py -3.12" no es una ruta).
+REM  en una carpeta con espacios, y "py -3.11" no es una ruta).
 REM ------------------------------------------------------------
 echo.
 echo [1/4] Buscando Python 3.%PYMIN% - 3.%PYMAX% de 64 bits...
@@ -82,8 +87,8 @@ echo [1/4] Buscando Python 3.%PYMIN% - 3.%PYMAX% de 64 bits...
 if defined PYCMD goto forced_python
 
 REM 1) El lanzador "py" conoce todas las versiones instaladas. Se prueba de la
-REM    mas antigua a la mas nueva: los pines de docs\constraints-build.txt se
-REM    validan sobre 3.12, que es la que tiene el ecosistema mas maduro.
+REM    mas antigua a la mas nueva: los pines de constraints-build.txt cubren
+REM    3.11-3.14 entero, y 3.11 es la que hay en la maquina de construccion.
 for /l %%v in (%PYMIN%,1,%PYMAX%) do call :try_launcher 3.%%v
 
 REM 2) Sin lanzador: los python.exe que esten en el PATH.
@@ -156,7 +161,7 @@ if exist "%CERTFILE%" (
 if errorlevel 1 echo    AVISO: no se pudo actualizar pip; se sigue con el que hay.
 
 echo    Instalando requirements.txt + PyInstaller...
-"%VPY%" -m pip install --disable-pip-version-check --no-input --timeout 60 --retries 3 -r requirements.txt -r docs\requirements-build.txt --constraint docs\constraints-build.txt
+"%VPY%" -m pip install --disable-pip-version-check --no-input --timeout 60 --retries 3 -r requirements.txt -r "%BUILDDIR%\requirements-build.txt" --constraint "%BUILDDIR%\constraints-build.txt"
 if errorlevel 1 goto deps_failed
 :deps_done
 
@@ -258,8 +263,8 @@ echo.
 echo    B) Si YA lo tienes instalado pero no aparece arriba, no hace falta
 echo       reinstalar nada: pasale la ruta directamente.
 echo       Suele estar en una de estas:
-echo          %%LocalAppData%%\Programs\Python\Python312\python.exe
-echo          C:\Python312\python.exe
+echo          %%LocalAppData%%\Programs\Python\Python311\python.exe
+echo          C:\Python311\python.exe
 echo       y se usa asi:
 echo          build.bat --python "C:\ruta\a\python.exe"
 echo.
@@ -297,8 +302,8 @@ echo    - "403 Forbidden" / "ProxyError" / "407"
 echo         El proxy bloquea PyPI. Define el proxy y reintenta:
 echo            set HTTPS_PROXY=http://usuario:clave@proxy.empresa.com:8080
 echo    - "Could not find a version" / "No matching distribution"
-echo         Ese paquete no publica ruedas para este Python. Usa 3.%PYMIN%:
-echo            build.bat --python "C:\ruta\a\python312\python.exe"
+echo         Ese paquete no publica ruedas para este Python. El rango probado
+echo         es 3.%PYMIN%-3.%PYMAX%; fuera de ahi los pines no resuelven.
 echo.
 echo  Si las dependencias YA estaban instaladas, puedes saltarte este paso:
 echo     build.bat --skip-deps

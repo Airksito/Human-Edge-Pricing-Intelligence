@@ -6,11 +6,13 @@ __pycache__/
 venv/
 *.egg-info/
 
-# PyInstaller (artefactos de empaquetado — se regeneran con build.bat)
-dist/
-build/
+# PyInstaller (artefactos de empaquetado — se regeneran con tools\build\build.bat).
+# Las barras iniciales son necesarias: un patrón `build/` suelto casa a
+# CUALQUIER profundidad y dejaba tools/build/ (el proceso de construcción)
+# fuera del repositorio.
+/dist/
+/build/
 *.zip
-docs/build-logs/
 
 # Data / runtime
 data/*.db

@@ -19,10 +19,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_BAT = (ROOT / "build.bat").read_text(encoding="utf-8")
-SPEC = (ROOT / "docs" / "HE.spec").read_text(encoding="utf-8")
+BUILD_DIR = ROOT / "tools" / "build"
+BUILD_BAT = (BUILD_DIR / "build.bat").read_text(encoding="utf-8")
+SPEC = (BUILD_DIR / "HE.spec").read_text(encoding="utf-8")
 REQUIREMENTS = ROOT / "requirements.txt"
-CONSTRAINTS = ROOT / "docs" / "constraints-build.txt"
+CONSTRAINTS = BUILD_DIR / "constraints-build.txt"
 
 
 def _requirements(path: Path) -> list[str]:
@@ -40,19 +41,40 @@ def _name(requirement: str) -> str:
 
 # --- El proceso de construccion vive en un solo archivo -------------------
 
-def test_build_bat_esta_en_la_raiz_junto_a_run_bat():
-    """build.bat y run.bat son los dos puntos de entrada del proyecto y se
-    esperan en el mismo sitio: la raiz."""
-    assert (ROOT / "build.bat").is_file()
-    assert (ROOT / "run.bat").is_file()
+def test_todo_el_build_vive_en_tools_build():
+    """Un unico sitio para la construccion. Antes estaba repartida entre la raiz
+    y docs/, y cada archivo se actualizaba por su cuenta."""
+    for archivo in ("build.bat", "HE.spec", "constraints-build.txt",
+                    "requirements-build.txt"):
+        assert (BUILD_DIR / archivo).is_file(), f"falta tools/build/{archivo}"
 
 
 def test_no_quedan_restos_del_constructor_anterior():
     """El build era un build.bat que delegaba en 1100 lineas de docs/build.py.
     Si alguno reaparece, hay dos procesos de construccion conviviendo."""
-    assert not (ROOT / "docs" / "build.py").exists()
-    assert not (ROOT / "docs" / "build.bat").exists()
+    for resto in (ROOT / "docs" / "build.py", ROOT / "docs" / "build.bat",
+                  ROOT / "build.bat", ROOT / "docs" / "HE.spec",
+                  ROOT / "docs" / "constraints-build.txt"):
+        assert not resto.exists(), f"quedo un resto del build anterior: {resto}"
     assert "build.py" not in BUILD_BAT
+
+
+def test_git_no_ignora_la_carpeta_de_construccion():
+    """`.gitignore` traia un patron `build/` suelto, que casa a cualquier
+    profundidad: dejaba tools/build/ entero fuera del repositorio."""
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    sueltos = [ln.strip() for ln in gitignore.splitlines()
+               if ln.strip() in ("build/", "build")]
+    assert not sueltos, (
+        "un patron 'build/' sin barra inicial excluye tools/build/; "
+        "usa '/build/' para limitarlo a la raiz"
+    )
+
+
+def test_el_spec_apunta_a_la_raiz_del_proyecto():
+    """HE.spec vive dos niveles por debajo de la raiz (tools/build/). Si se
+    mueve sin ajustar SPECPATH, empaqueta rutas que no existen."""
+    assert "Path(SPECPATH).resolve().parent.parent" in SPEC
 
 
 # --- Rango de Python ------------------------------------------------------
@@ -68,11 +90,33 @@ def test_el_rango_de_python_es_coherente():
     assert low <= high
 
 
-def test_el_piso_de_python_soporta_las_dependencias_fijadas():
-    """numpy 2.5 exige Python >=3.12. Si alguien baja PYMIN sin bajar los pines,
-    pip no encuentra ruedas y el build muere en el paso 3."""
+def test_el_piso_de_python_es_coherente_con_los_pines_nativos():
+    """La maquina de construccion tiene Python 3.11, y el piso de numpy/scipy es
+    justo lo que lo deja fuera:
+
+        numpy  2.5.x  exige Python >=3.12
+        scipy  1.18.x exige Python >=3.12
+
+    Subir uno de esos pines sin subir tambien PYMIN rompe la construccion en el
+    paso 3 con un "No matching distribution", a varios minutos de distancia del
+    cambio que lo causo. Este test lo dice al instante."""
+    packaging = pytest.importorskip("packaging")
+    from packaging.version import Version
+
     low, _ = _bat_range()
-    assert low >= 12
+    pinned = {}
+    for item in _requirements(CONSTRAINTS):
+        name, version = item.split("==")
+        pinned[_name(name)] = Version(version)
+
+    if low <= 11:
+        assert pinned["numpy"] < Version("2.5"), (
+            f"numpy=={pinned['numpy']} exige Python >=3.12, pero PYMIN es 3.{low}"
+        )
+        assert pinned["scipy"] < Version("1.18"), (
+            f"scipy=={pinned['scipy']} exige Python >=3.12, pero PYMIN es 3.{low}"
+        )
+    assert low >= 11, "por debajo de 3.11 ningun pin nativo publica ruedas"
 
 
 # --- La deteccion de interprete tiene salida de emergencia ----------------

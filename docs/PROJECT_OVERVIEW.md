@@ -158,17 +158,28 @@ modo por defecto ni usa. Sin ella, el ejecutable abre el navegador del sistema.
 
 ### Construir el .exe
 
+Todo el proceso vive en [`tools/build/`](../tools/build/) — ver su
+[README](../tools/build/README.md).
+
 ```bat
-docs\build.bat              REM construcción normal
-docs\build.bat --skip-deps  REM sin tocar pip (red que bloquea PyPI)
-docs\build.bat --latest     REM ignora las versiones fijadas, instala lo último
+tools\build\build.bat                              REM construcción normal
+tools\build\build.bat --python "C:\...\python.exe" REM forzar el intérprete
+tools\build\build.bat --skip-deps                  REM sin tocar pip
+tools\build\build.bat --clean                      REM reconstrucción total
 ```
 
+Requiere Python **3.11–3.14** de 64 bits en Windows. `build.bat` lo busca solo
+(lanzador `py`, `PATH`, y las rutas de instalación habituales de python.org); si
+aun así no lo encuentra, `--python` acepta la ruta a mano. El resultado es la
+carpeta `dist\HE\`, que se distribuye comprimida en un ZIP: `HE.exe` no funciona
+separado de `_internal\`.
+
 Las versiones exactas con las que se empaqueta están en
-`docs/constraints-build.txt`, para que el mismo commit produzca el mismo
+`tools/build/constraints-build.txt`, para que el mismo commit produzca el mismo
 ejecutable meses después. `tests/test_build_config.py` vigila que esa
-configuración no se desincronice (rangos con techo, pines dentro de rango, y el
-mismo rango de Python en `build.bat` y `build.py`).
+configuración no se desincronice: rangos con techo, pines dentro de rango, el
+rango de Python coherente entre `build.bat` y `run.bat`, y que los pines nativos
+(numpy, scipy) no suban su piso de Python por encima de `PYMIN` sin avisar.
 
 ## Mapa de documentación
 
