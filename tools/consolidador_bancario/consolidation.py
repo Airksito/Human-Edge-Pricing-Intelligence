@@ -172,8 +172,18 @@ COLUMN_MAP = {
     "importe usd": "volumen_usd",
     "notional usd": "volumen_usd",
     "volumen div": "volumen_div",
+    # Mismos alias de ROF que el pipeline principal (kyo/operations/domain/catalog.py).
     "rof": "rof",
+    "rof pen": "rof",
+    "rof (pen)": "rof",
+    "rof s/": "rof",
+    "rof (s/)": "rof",
+    "rof soles": "rof",
+    "rof total": "rof",
+    "r.o.f.": "rof",
     "utilidad": "rof",
+    "utilidad pen": "rof",
+    "utilidad (pen)": "rof",
     "spread": "spread",
     "spread bps": "spread",
     "canal": "canal",
@@ -845,11 +855,15 @@ def parse_dates(values: pd.Series) -> pd.Series:
 def parse_numbers(values: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(values):
         return pd.to_numeric(values, errors="coerce")
-    text = values.astype(str).str.strip().str.replace(r"[^0-9,.-]", "", regex=True)
+    raw = values.astype(str).str.strip()
+    # Negativo contable: (150) es -150, no 150.
+    accounting_negative = raw.str.match(r"^\(.*\)$", na=False)
+    text = raw.str.replace(r"[^0-9,.-]", "", regex=True)
     european = text.str.match(r"^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$", na=False)
     text.loc[european] = text.loc[european].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
     text.loc[~european] = text.loc[~european].str.replace(",", "", regex=False)
-    return pd.to_numeric(text, errors="coerce")
+    numbers = pd.to_numeric(text, errors="coerce")
+    return numbers.mask(accounting_negative & numbers.gt(0), -numbers)
 
 
 def format_cu(value):

@@ -68,8 +68,21 @@ COLUMN_MAP: dict[str, str] = {
     "cod operacion": "cod_operacion",
     "fecha cam": "fecha_cam",
     "hora": "hora",
+    # El ROF es el numerador de la relación canónica del proyecto
+    # (ROF_PEN = volumen_usd × spread / 10.000). Cada banca lo rotula distinto
+    # en su export, así que se aceptan las variantes conocidas: perderlo vacía
+    # el margen en perfiles, cotizaciones y Cotizador sin que nada avise.
     "rof": "rof",
+    "rof pen": "rof",
+    "rof (pen)": "rof",
+    "rof s/": "rof",
+    "rof (s/)": "rof",
+    "rof soles": "rof",
+    "rof total": "rof",
+    "r.o.f.": "rof",
     "utilidad": "rof",
+    "utilidad pen": "rof",
+    "utilidad (pen)": "rof",
     "flag": "flag",
 }
 

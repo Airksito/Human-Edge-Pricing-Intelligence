@@ -325,6 +325,75 @@ def _rename_columns(df: pd.DataFrame, warnings: list[str]) -> tuple[pd.DataFrame
     return df, missing
 
 
+_EMPTY_TEXT = ("", "nan", "none", "nat", "null", "-", "n/a", "na", "s/d")
+
+_NUMERIC_LABELS = {
+    "volumen_usd": "Volumen USD", "volumen_div": "Volumen DIV",
+    "spread": "Spread", "rof": "ROF", "usd_pen": "USD/PEN",
+    "usd_pen_tr": "USD/PENTR", "div_usd": "DIV/USD", "div_usd_tr": "DIV/USDTR",
+}
+
+
+def _parse_money(raw: object) -> float:
+    """Rescata un importe que ``pd.to_numeric`` no pudo interpretar.
+
+    Los exports bancarios entregan a veces las cifras como texto: con símbolo
+    de moneda (``S/ 1,116.00``), miles en convención US o ES, espacio duro como
+    separador, o negativos contables entre paréntesis.
+    """
+    text = str(raw).strip()
+    negative = text.startswith("(") and text.endswith(")")
+    if negative:
+        text = text[1:-1]
+    text = re.sub(r"[^\d,.\-]", "", text)
+    if not re.search(r"\d", text):
+        return float("nan")
+    last_comma, last_dot = text.rfind(","), text.rfind(".")
+    if last_comma > -1 and last_dot > -1:
+        # Con ambos separadores presentes, el de más a la derecha es el decimal.
+        if last_comma > last_dot:
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif last_comma > -1:
+        # Sólo comas: agrupación de miles si sigue el patrón 1,234,567.
+        text = (
+            text.replace(",", "")
+            if re.fullmatch(r"-?\d{1,3}(,\d{3})+", text)
+            else text.replace(",", ".")
+        )
+    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", text):
+        text = text.replace(".", "")
+    try:
+        value = float(text)
+    except ValueError:
+        return float("nan")
+    return -value if negative else value
+
+
+def _to_number(values: pd.Series) -> pd.Series:
+    """Numeriza una columna de importes sin cambiar lo que ya se leía bien.
+
+    Sólo se reinterpretan las celdas que ``pd.to_numeric`` descarta, así que un
+    ``3.750`` sigue siendo 3.75 y nunca se confunde con una agrupación de miles.
+    """
+    if pd.api.types.is_numeric_dtype(values):
+        return pd.to_numeric(values, errors="coerce")
+    parsed = pd.to_numeric(values, errors="coerce")
+    text = values.astype(str).str.strip().str.lower()
+    salvageable = parsed.isna() & values.notna() & ~text.isin(_EMPTY_TEXT)
+    if salvageable.any():
+        parsed.loc[salvageable] = values.loc[salvageable].map(_parse_money)
+    return parsed
+
+
+def _non_empty_mask(values: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(values):
+        return values.notna()
+    text = values.astype(str).str.strip().str.lower()
+    return values.notna() & ~text.isin(_EMPTY_TEXT)
+
+
 def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
     if "fecha_laboral" in df.columns:
         df["fecha_laboral"] = _parse_mixed_dates(df["fecha_laboral"])
@@ -337,7 +406,16 @@ def _coerce_types(df: pd.DataFrame, warnings: list[str]) -> pd.DataFrame:
         "usd_pen_tr", "div_usd", "div_usd_tr",
     ):
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+            had_value = _non_empty_mask(df[col])
+            df[col] = _to_number(df[col])
+            # Una celda con contenido que no se puede numerizar desaparece del
+            # pipeline en silencio: el margen y el spread se vacían sin señal.
+            lost = int((had_value & df[col].isna()).sum())
+            if lost:
+                warnings.append(
+                    f"{lost} filas con {_NUMERIC_LABELS.get(col, col)} no "
+                    "numérico: se ignoran en spreads y márgenes"
+                )
 
     str_cols = [
         col for col in df.columns
