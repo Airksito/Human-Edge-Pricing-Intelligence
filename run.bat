@@ -4,7 +4,8 @@ cd /d "%~dp0"
 REM Liberar el puerto 8502 si quedo un proceso colgado de un arranque anterior
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8502" ^| findstr "LISTENING"') do taskkill /F /PID %%a >nul 2>&1
 
-REM Elegir un Python del rango soportado (3.12-3.14), igual que docs\build.bat.
+REM Elegir un Python del rango soportado (3.12-3.14), igual que build.bat.
+REM Si build.bat ya creo .venv\, este bloque ni se ejecuta.
 REM No basta con "el primero que haya": numpy 2.5 y pandas 3 no publican ruedas
 REM para Windows en versiones anteriores, asi que con 3.10/3.11 pip retrocede
 REM entre decenas de combinaciones y la instalacion falla. Se prueba de la mas

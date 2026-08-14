@@ -1,17 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""Especificación de PyInstaller para empaquetar Human Edge en HE.exe.
+"""Receta de PyInstaller para empaquetar Human Edge.
 
-Construir con:   .venv\\Scripts\\pyinstaller docs\\HE.spec --noconfirm
-Salida:          dist\\HE\\HE.exe
+Construir con:   build.bat                    (Windows, proceso completo)
+A mano:          .venv\\Scripts\\pyinstaller docs\\HE.spec --noconfirm
+Salida:          dist\\HE\\HE.exe  +  dist\\HE\\_internal\\
 """
 import importlib.util
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
-# Recursos de solo lectura que deben viajar dentro del .exe.
+# Recursos de solo lectura que viajan dentro del bundle.
 datas = [
     (str(ROOT / 'web'), 'web'),
     (str(ROOT / 'data' / 'demo_operations.xlsx'), 'data'),
@@ -20,40 +22,43 @@ datas = [
 binaries = []
 hiddenimports = []
 
-# Paquetes pesados o con extensiones nativas: recolectar TODO (módulos, datos
-# y binarios) para evitar imports faltantes en runtime.
-REQUIRED_PKGS = ['sklearn', 'scipy', 'pandas', 'numpy', 'joblib',
-                 'python_calamine', 'openpyxl', 'uvicorn']
-# Opcionales: solo existen si se instaló requirements-desktop.txt. Su ausencia
-# es normal y no debe ensuciar el log con avisos que parecen errores.
-OPTIONAL_PKGS = ['webview', 'pythonnet', 'clr_loader']
+# PyInstaller ya trae hooks -- propios y de pyinstaller-hooks-contrib -- para
+# numpy, pandas, scipy, sklearn, openpyxl, uvicorn y webview. Esos hooks saben
+# exactamente que datos y extensiones nativas necesita cada paquete.
+#
+# Antes se llamaba a collect_all() sobre todos ellos "por si acaso". Eso no
+# anadia nada que el hook no hiciera ya, y ademas arrastraba sus suites de test
+# y sus datos de ejemplo: cientos de MB extra en dist\HE\ y varios minutos mas
+# de empaquetado. Aqui solo se recolectan a mano los paquetes SIN hook.
+NO_HOOK_PKGS = ['joblib', 'python_calamine']
 
-for pkg in REQUIRED_PKGS + OPTIONAL_PKGS:
-    if pkg in OPTIONAL_PKGS and importlib.util.find_spec(pkg) is None:
-        print(f"[HE.spec] {pkg} no instalado (opcional): se omite")
-        continue
-    try:
-        d, b, h = collect_all(pkg)
-        datas += d
-        binaries += b
-        hiddenimports += h
-    except Exception as exc:           # noqa: BLE001
-        if pkg in OPTIONAL_PKGS:
-            print(f"[HE.spec] {pkg} no empaquetado (opcional): {exc}")
-        else:
-            raise SystemExit(
-                f"[HE.spec] ERROR: {pkg} es obligatorio y no se pudo recolectar: {exc}\n"
-                f"          Instala las dependencias:  build.bat  (sin --skip-deps)"
-            )
+for pkg in NO_HOOK_PKGS:
+    if importlib.util.find_spec(pkg) is None:
+        raise SystemExit(
+            f"[HE.spec] ERROR: falta el paquete '{pkg}'.\n"
+            f"          Instala las dependencias con:  build.bat"
+        )
+    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    datas += pkg_datas
+    binaries += pkg_binaries
+    hiddenimports += pkg_hidden
 
-# Submódulos que se importan dinámicamente. `collect_submodules('kyo')` recorre
-# el paquete entero, así que un módulo nuevo entra solo: no hay lista a mano que
-# actualizar (la que había aquí quedaba desfasada en cada refactor y el fallo se
-# veía recién en runtime, como un ImportError dentro del .exe ya distribuido).
+# uvicorn elige su implementacion de protocolo por NOMBRE en tiempo de ejecucion
+# ("h11", "httptools", ...), asi que el analisis estatico no las ve.
 hiddenimports += collect_submodules('uvicorn')
+
+# collect_submodules recorre el paquete entero: un modulo nuevo de kyo entra
+# solo, sin lista a mano que actualizar. La lista manual que habia aqui quedaba
+# desfasada en cada refactor y el fallo se veia recien como ImportError dentro
+# del .exe ya distribuido.
 hiddenimports += collect_submodules('kyo')
 hiddenimports += ['main', 'kyo.bootstrap', 'kyo.settings']
 hiddenimports = sorted(set(hiddenimports))
+
+# El icono .ico solo lo entiende el build de Windows. Dejarlo condicionado
+# permite validar este spec en macOS/Linux (analisis e imports) aunque el .exe
+# final solo se pueda generar en Windows.
+icon = str(ROOT / 'docs' / 'he.ico') if sys.platform == 'win32' else None
 
 a = Analysis(
     [str(ROOT / 'launcher.py')],
@@ -71,8 +76,8 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-# --- Modo CARPETA (onedir): arranca en segundos, sin descomprimir en cada uso.
-#     Produce dist\HE\HE.exe + dist\HE\_internal\. Se distribuye como ZIP.
+# Modo CARPETA (onedir): arranca en segundos y no descomprime nada en cada uso.
+# Produce dist\HE\HE.exe + dist\HE\_internal\, que se distribuye como ZIP.
 exe = EXE(
     pyz,
     a.scripts,
@@ -83,13 +88,13 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,            # consola con logs (modo run.bat: server + navegador)
+    console=True,            # consola con logs; el launcher abre el navegador
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ROOT / 'docs' / 'he.ico'),
+    icon=icon,
 )
 coll = COLLECT(
     exe,

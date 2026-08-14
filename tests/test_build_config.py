@@ -1,13 +1,14 @@
 """Contratos de la construccion del .exe para Windows.
 
-La construccion se rompio porque su configuracion vivia en varios archivos que
-se desincronizaron solos con el tiempo: `requirements.txt` sin techos derivaba a
-majors nuevos, y el rango de Python estaba escrito en `build.bat` y en
-`build.py` por separado. Nadie se enteraba hasta correr build.bat en Windows, a
-diez minutos de distancia del error.
+La construccion se rompio varias veces porque su configuracion vivia repartida
+en archivos que se desincronizaban solos: `requirements.txt` sin techos derivaba
+a majors nuevos, y el rango de Python estaba escrito por duplicado. Nadie se
+enteraba hasta correr build.bat en Windows, a diez minutos de distancia del
+error.
 
-Estos tests corren en cualquier sistema operativo: leen los archivos, no
-construyen nada.
+Ahora todo el proceso vive en un unico `build.bat` en la raiz, y estos tests
+protegen sus invariantes. Corren en cualquier sistema operativo: leen los
+archivos, no construyen nada.
 """
 
 from __future__ import annotations
@@ -18,8 +19,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_BAT = (ROOT / "docs" / "build.bat").read_text(encoding="utf-8")
-BUILD_PY = (ROOT / "docs" / "build.py").read_text(encoding="utf-8")
+BUILD_BAT = (ROOT / "build.bat").read_text(encoding="utf-8")
 SPEC = (ROOT / "docs" / "HE.spec").read_text(encoding="utf-8")
 REQUIREMENTS = ROOT / "requirements.txt"
 CONSTRAINTS = ROOT / "docs" / "constraints-build.txt"
@@ -35,32 +35,79 @@ def _requirements(path: Path) -> list[str]:
 
 
 def _name(requirement: str) -> str:
-    return re.split(r"[<>=!\[]", requirement, 1)[0].strip().lower().replace("_", "-")
+    return re.split(r"[<>=!\[]", requirement, maxsplit=1)[0].strip().lower().replace("_", "-")
 
 
-# --- El rango de Python vive en dos archivos y deben coincidir -------------
+# --- El proceso de construccion vive en un solo archivo -------------------
 
-def _bat_range() -> tuple[tuple[int, int], tuple[int, int]]:
-    major = int(re.search(r'set "PYMIN_MAJOR=(\d+)"', BUILD_BAT).group(1))
-    low = int(re.search(r'set "PYMIN_MINOR=(\d+)"', BUILD_BAT).group(1))
-    high = int(re.search(r'set "PYMAX_MINOR=(\d+)"', BUILD_BAT).group(1))
-    return (major, low), (major, high)
-
-
-def _py_range() -> tuple[tuple[int, int], tuple[int, int]]:
-    low = re.search(r"^MIN_PYTHON = \((\d+), (\d+)\)", BUILD_PY, re.M)
-    high = re.search(r"^MAX_PYTHON = \((\d+), (\d+)\)", BUILD_PY, re.M)
-    return (int(low.group(1)), int(low.group(2))), (int(high.group(1)), int(high.group(2)))
+def test_build_bat_esta_en_la_raiz_junto_a_run_bat():
+    """build.bat y run.bat son los dos puntos de entrada del proyecto y se
+    esperan en el mismo sitio: la raiz."""
+    assert (ROOT / "build.bat").is_file()
+    assert (ROOT / "run.bat").is_file()
 
 
-def test_el_rango_de_python_es_el_mismo_en_el_bat_y_en_el_py():
-    """Si divergen, el .bat elige un interprete que el build rechaza despues."""
-    assert _bat_range() == _py_range()
+def test_no_quedan_restos_del_constructor_anterior():
+    """El build era un build.bat que delegaba en 1100 lineas de docs/build.py.
+    Si alguno reaparece, hay dos procesos de construccion conviviendo."""
+    assert not (ROOT / "docs" / "build.py").exists()
+    assert not (ROOT / "docs" / "build.bat").exists()
+    assert "build.py" not in BUILD_BAT
+
+
+# --- Rango de Python ------------------------------------------------------
+
+def _bat_range() -> tuple[int, int]:
+    low = int(re.search(r'set "PYMIN=(\d+)"', BUILD_BAT).group(1))
+    high = int(re.search(r'set "PYMAX=(\d+)"', BUILD_BAT).group(1))
+    return low, high
 
 
 def test_el_rango_de_python_es_coherente():
-    low, high = _py_range()
+    low, high = _bat_range()
     assert low <= high
+
+
+def test_el_piso_de_python_soporta_las_dependencias_fijadas():
+    """numpy 2.5 exige Python >=3.12. Si alguien baja PYMIN sin bajar los pines,
+    pip no encuentra ruedas y el build muere en el paso 3."""
+    low, _ = _bat_range()
+    assert low >= 12
+
+
+# --- La deteccion de interprete tiene salida de emergencia ----------------
+
+def test_build_bat_acepta_una_ruta_de_python_a_mano():
+    """El fallo mas comun era "no se encontro Python" en una maquina que SI lo
+    tenia, instalado sin "Add to PATH" y sin lanzador `py`. Sin una forma de
+    indicar la ruta a mano, ese usuario se queda sin salida."""
+    assert "--python" in BUILD_BAT
+
+
+def test_build_bat_busca_fuera_del_path():
+    """El instalador de python.org sin "Add python.exe to PATH" deja el
+    interprete en %LocalAppData%\\Programs\\Python. Si no se mira ahi, la
+    deteccion falla en una maquina perfectamente valida."""
+    assert "LocalAppData" in BUILD_BAT
+
+
+def test_build_bat_ignora_el_stub_de_la_microsoft_store():
+    """El python.exe de WindowsApps abre la Store en vez de ejecutar nada."""
+    assert "WindowsApps" in BUILD_BAT
+
+
+def test_build_bat_conserva_el_soporte_de_certificados_corporativos():
+    """La red donde se construye inspecciona TLS: sin pasarle a pip los
+    certificados raiz de Windows, la instalacion falla con SSLError."""
+    assert "enum_certificates" in BUILD_BAT
+    assert "PIP_CERT" in BUILD_BAT
+
+
+def test_build_bat_no_borra_dist_antes_de_construir():
+    """Si se borra dist\\ al empezar y el empaquetado falla, el usuario pierde
+    tambien la version anterior que le funcionaba. --noconfirm ya sobrescribe."""
+    assert "--noconfirm" in BUILD_BAT
+    assert not re.search(r"rmdir\s+/s\s+/q\s+dist", BUILD_BAT, re.I)
 
 
 # --- requirements.txt no puede volver a derivar ---------------------------
@@ -131,21 +178,32 @@ def test_el_spec_descubre_los_modulos_de_kyo_solo():
     assert "collect_submodules('kyo')" in SPEC
     manuales = re.findall(r"'kyo\.[a-z_.]+'", SPEC)
     permitidos = {"'kyo.bootstrap'", "'kyo.settings'"}
-    assert set(manuales) <= permitidos, f"modulos listados a mano: {sorted(set(manuales) - permitidos)}"
+    assert set(manuales) <= permitidos, (
+        f"modulos listados a mano: {sorted(set(manuales) - permitidos)}"
+    )
 
 
-def test_el_spec_no_muere_por_un_paquete_opcional_ausente():
-    assert "OPTIONAL_PKGS" in SPEC and "find_spec" in SPEC
+def test_el_spec_no_recolecta_a_mano_lo_que_ya_cubre_un_hook():
+    """collect_all() sobre numpy/pandas/scipy/sklearn no anade nada que su hook
+    no haga ya, y arrastra sus suites de test al bundle."""
+    con_hook = ["numpy", "pandas", "scipy", "sklearn", "openpyxl", "webview"]
+    recolectados = set(re.findall(r"NO_HOOK_PKGS = \[([^\]]*)\]", SPEC))
+    lista = " ".join(recolectados)
+    for paquete in con_hook:
+        assert f"'{paquete}'" not in lista, (
+            f"{paquete} tiene hook propio: no hace falta collect_all()"
+        )
 
 
-def test_las_entradas_que_exige_el_preflight_existen():
-    """El preflight aborta si falta cualquiera de estas rutas, asi que renombrar
-    un archivo sin actualizar la lista rompe la construccion en la etapa 1."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("_he_build", ROOT / "docs" / "build.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    faltan = [item for item, _ in module.REQUIRED_INPUTS if not (ROOT / item).exists()]
-    assert not faltan, f"el preflight exige archivos que no estan: {faltan}"
+def test_las_entradas_que_empaqueta_el_spec_existen():
+    """Renombrar un archivo sin actualizar el spec rompe la construccion recien
+    en Windows. Aqui se ve al instante."""
+    rutas = re.findall(r"ROOT / '([^']+)'(?: / '([^']+)')?", SPEC)
+    faltan = []
+    for primero, segundo in rutas:
+        destino = ROOT / primero
+        if segundo:
+            destino = destino / segundo
+        if not destino.exists():
+            faltan.append(str(destino.relative_to(ROOT)))
+    assert not faltan, f"el spec empaqueta rutas que no existen: {faltan}"
