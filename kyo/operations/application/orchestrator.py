@@ -102,6 +102,12 @@ def _fast_phase(
         app_state.data_status = DataStatus.PROCESSING
         app_state.filename    = filename
         app_state.error       = None
+        # Las predicciones del libro anterior no valen para este: sus CU no
+        # existen en el roster nuevo y Home los filtraba a todos, quedándose en
+        # "Sin clientes con probabilidad para hoy". El modelo se reentrena en la
+        # fase de fondo, así que tampoco se conserva.
+        app_state.featured_cache = None
+        app_state.featured_model = None
     t0 = time.perf_counter()
 
     t1 = time.perf_counter()

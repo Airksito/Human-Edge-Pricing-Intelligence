@@ -22,6 +22,7 @@ the same day never retrains or re-scores.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pickle
@@ -499,6 +500,7 @@ def predict_featured(clean: pd.DataFrame, model_state: dict | None,
         "trainedAt": (model_state or {}).get("trainedAt"),
         "featureSchema": list(FEATURE_SCHEMA),
         "cacheSchemaVersion": CACHE_SCHEMA_VERSION,
+        "datasetKey": dataset_key(clean),
         "clients": clients,
     }
 
@@ -783,7 +785,37 @@ def predict_client_calendar(
 # Per-date disk cache
 
 
-def load_cached_featured(today: date | None = None) -> dict | None:
+def dataset_key(clean: pd.DataFrame | None) -> str:
+    """Huella del libro activo, para no servirle a un libro el caché de otro.
+
+    Cargar un detalle nuevo el mismo día devolvía las predicciones del libro
+    anterior: sus CU no existen en el roster nuevo, así que la vista los filtraba
+    a todos y quedaba en "Sin clientes con probabilidad para hoy".
+
+    La huella incluye la lista de CU y no solo cuántos son: el caso que rompe la
+    vista es justamente el de dos libros con el mismo tamaño y clientes
+    distintos. Ordenar unos miles de CU es despreciable frente a rescorear.
+    """
+    if clean is None or not len(clean):
+        return ""
+    parts = [str(len(clean))]
+    if "cu" in clean.columns:
+        cus = sorted({str(value) for value in clean["cu"].dropna()})
+        parts.append(str(len(cus)))
+        parts.append(hashlib.sha1(",".join(cus).encode("utf-8")).hexdigest())
+    else:
+        parts.append("-")
+    if "fecha_laboral" in clean.columns:
+        dates = pd.to_datetime(clean["fecha_laboral"], errors="coerce").dropna()
+        parts.append(f"{dates.min()}|{dates.max()}" if len(dates) else "-")
+    else:
+        parts.append("-")
+    return hashlib.sha1("::".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def load_cached_featured(
+    today: date | None = None, key: str | None = None
+) -> dict | None:
     today = today or date.today()
     try:
         with open(CACHE_PATH, encoding="utf-8") as fh:
@@ -792,6 +824,9 @@ def load_cached_featured(today: date | None = None) -> dict | None:
             raw.get("date") == today.isoformat()
             and tuple(raw.get("featureSchema") or ()) == FEATURE_SCHEMA
             and raw.get("cacheSchemaVersion") == CACHE_SCHEMA_VERSION
+            # Un caché sin huella viene de una versión anterior y no se puede
+            # atribuir a ningún libro: se descarta en vez de arriesgar mezclarlo.
+            and (key is None or raw.get("datasetKey") == key)
         ):
             return raw
     except Exception:

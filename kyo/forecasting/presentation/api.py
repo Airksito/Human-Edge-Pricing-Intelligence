@@ -65,8 +65,12 @@ async def get_featured(request: Request):
         return cache
     if app_state.is_ready and app_state.clean is not None:
         try:
-            from kyo.forecasting.application.service import train_featured_models, predict_featured, load_cached_featured
-            cached = load_cached_featured()
+            from kyo.forecasting.application.service import (
+                dataset_key, train_featured_models, predict_featured, load_cached_featured,
+            )
+            # El caché de disco solo sirve si lo produjo ESTE libro: si no, sus CU
+            # no existen en el roster y la vista se queda sin predicciones.
+            cached = load_cached_featured(key=dataset_key(app_state.clean))
             if cached:
                 app_state.featured_cache = cached
                 return cached
