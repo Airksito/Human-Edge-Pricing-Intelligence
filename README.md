@@ -28,6 +28,7 @@ Cada vista del frontend habla con un contexto del backend por su propio grupo de
 rutas. `clients` y `shared` no exponen API: son consumidos por los demás.
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#F1F4F9","primaryBorderColor":"#E8ECF2","primaryTextColor":"#0E1726","lineColor":"#8A97AB","clusterBkg":"#F7F9FC","clusterBorder":"#E8ECF2","edgeLabelBackground":"#FFFFFF"}}}%%
 flowchart TB
     subgraph WEB["🖥️ web/ · React sin paso de build"]
         SIM["Cotizador<br/>simulator.jsx"]
@@ -73,12 +74,14 @@ flowchart TB
     AGD --> DB
     ST -.-> DB
 
-    classDef ui fill:#E8F1FF,stroke:#3B7DD8,color:#10243E
-    classDef api fill:#EAF7EF,stroke:#10893E,color:#0A3521
-    classDef store fill:#FFF3E0,stroke:#D98324,color:#4A2A05
+    classDef ui fill:#E8EEFB,stroke:#0039A6,color:#0E1726
+    classDef api fill:#E7F8EE,stroke:#04A745,color:#0E1726
+    classDef state fill:#F1F4F9,stroke:#8A97AB,color:#0E1726
+    classDef store fill:#FEF3DF,stroke:#E89B2E,color:#0E1726
     class SIM,CAL,QUO,CLI,REP,OPS,HOM ui
     class PRI,FOR,QTS,OPR,RPT,MKT,AGD api
-    class CLT,ST,DB store
+    class CLT,ST state
+    class DB store
 ```
 
 `kyo/bootstrap.py` es la raíz de composición: arma la app FastAPI y registra los
@@ -91,6 +94,7 @@ responde el upload; la **fase en segundo plano** reentrena benchmark y modelos
 sin dejar a la mesa esperando.
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#F1F4F9","primaryBorderColor":"#E8ECF2","primaryTextColor":"#0E1726","lineColor":"#8A97AB","clusterBkg":"#F7F9FC","clusterBorder":"#E8ECF2","edgeLabelBackground":"#FFFFFF"}}}%%
 flowchart TB
     F["📄 Excel / CSV<br/>detalle de operaciones"] --> ING
 
@@ -110,15 +114,15 @@ flowchart TB
         direction TB
         BI["benchmark_index<br/>groupby + OLS por cliente"] --> ML["modelo de spread<br/>Random Forest · diagnóstico"]
         ML --> ACC["recalibración de aceptación<br/>desde la tabla quotes"]
-        ACC --> FM["modelos del Calendario<br/>logística + Gradient Boosting"]
+        ACC --> FM["modelos del Calendario<br/>Logistic Regression + Gradient Boosting"]
     end
 
     FM -.->|actualiza| ST
 
-    classDef src fill:#FFF3E0,stroke:#D98324,color:#4A2A05
-    classDef fast fill:#EAF7EF,stroke:#10893E,color:#0A3521
-    classDef slow fill:#E8F1FF,stroke:#3B7DD8,color:#10243E
-    classDef state fill:#F1F3F5,stroke:#8A94A0,color:#1F2933
+    classDef src fill:#FEF3DF,stroke:#E89B2E,color:#0E1726
+    classDef fast fill:#E7F8EE,stroke:#04A745,color:#0E1726
+    classDef slow fill:#E8EEFB,stroke:#0039A6,color:#0E1726
+    classDef state fill:#F1F4F9,stroke:#8A97AB,color:#0E1726
     class F src
     class ING,CLN,FEA,PRO,PAY fast
     class BI,ML,ACC,FM slow
@@ -134,6 +138,7 @@ El benchmark degrada por escalones hasta el piso de 20 bps. La prima de
 volatilidad se aplica **una sola vez**, sobre el escalón que gane.
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#F1F4F9","primaryBorderColor":"#E8ECF2","primaryTextColor":"#0E1726","lineColor":"#8A97AB","edgeLabelBackground":"#FFFFFF"}}}%%
 flowchart TB
     Q["Cliente · producto · monto"] --> E1{"¿índice con<br/>elasticidad propia?"}
     E1 -->|sí| S1["cliente_ajustado"]
@@ -153,12 +158,16 @@ flowchart TB
     V --> R["Spread en 3 tramos<br/>conservador · recomendado · agresivo"]
     R --> P["Probabilidad de aceptación<br/>+ ingreso esperado"]
 
-    classDef step fill:#EAF7EF,stroke:#10893E,color:#0A3521
-    classDef out fill:#E8F1FF,stroke:#3B7DD8,color:#10243E
-    classDef fb fill:#FFF3E0,stroke:#D98324,color:#4A2A05
+    classDef ask fill:#F1F4F9,stroke:#8A97AB,color:#0E1726
+    classDef step fill:#E7F8EE,stroke:#04A745,color:#0E1726
+    classDef out fill:#E8EEFB,stroke:#0039A6,color:#0E1726
+    classDef fb fill:#FEF1DC,stroke:#E89B2E,color:#0E1726
+    classDef accept fill:#E7F8EE,stroke:#05BE50,color:#0E1726
+    class E1,E2,E3,E4 ask
+    class Q,V,R out
     class S1,S2,S3,S4 step
     class S5 fb
-    class V,R,P out
+    class P accept
 ```
 
 La lógica vive en `_effective_benchmark`
@@ -170,14 +179,15 @@ que documenta la cascada en su docstring.
 Regla de dependencias — `domain` no importa nada de las otras capas:
 
 ```mermaid
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#F1F4F9","primaryBorderColor":"#E8ECF2","primaryTextColor":"#0E1726","lineColor":"#8A97AB","edgeLabelBackground":"#FFFFFF"}}}%%
 flowchart LR
     P["presentation<br/>traduce HTTP a llamadas"] --> A["application<br/>casos de uso y modelos"]
     A --> D["domain<br/>políticas y objetos de negocio"]
     P -.-> I["infrastructure<br/>SQLite, APIs externas, archivos"]
     A -.-> I
 
-    classDef l fill:#EAF7EF,stroke:#10893E,color:#0A3521
-    classDef infra fill:#F1F3F5,stroke:#8A94A0,color:#1F2933
+    classDef l fill:#E7F8EE,stroke:#04A745,color:#0E1726
+    classDef infra fill:#F1F4F9,stroke:#8A97AB,color:#0E1726
     class P,A,D l
     class I infra
 ```
